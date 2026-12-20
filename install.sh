@@ -25,6 +25,7 @@ packages=(
   brightnessctl playerctl pulseaudio-utils x11-xserver-utils x11-utils xdotool
   btop
   picom autorandr gammastep copyq     # no tearing, monitors, night light, clipboard
+  udiskie                             # USB drives: auto-mount, eject from the tray
 )
 
 if [[ ${1:-} != --no-apt ]]; then
@@ -117,6 +118,6 @@ cat <<'EOF'
 
 Done. Log out, pick "XMonad" on the login screen (gear icon), log in.
 Wallpaper: put images in ~/Pictures/Wallpapers, then Super+S.
-Shortcuts: Alt+Shift+/ or Alt+F1. Programs: Super+letter. Keyboard layout: Super+Space. Window layouts: Alt+Space.
+Shortcuts: hold Ctrl+Shift+/, or Alt+Shift+/ / Alt+F1. Programs: Super+letter. Keyboard layout: Super+Space. Window layouts: Alt+Space.
 Monitors: Alt+Shift+D. Save a layout there and autorandr reapplies it on plug-in.
 EOF

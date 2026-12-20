@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Alt+B: close the bar and the tray (windows take the freed space), or bring
+# them back. Bringing back restarts xmonad, which starts the bar again; open
+# windows stay where they are.
+#   xm-bar toggle | hide | show
+set -u
+
+hide() {
+  pkill -x xmobar
+  pkill -x trayer
+}
+
+show() {
+  setsid xm-tray >/dev/null 2>&1 &   # start the tray in the background
+  xmonad --restart        # restarts the bar; then xmonad raises the tray
+}
+
+case ${1:-toggle} in
+  hide) hide ;;
+  show) show ;;
+  toggle) if pgrep -x xmobar >/dev/null; then hide; else show; fi ;;
+  *) echo "usage: xm-bar toggle|hide|show" >&2; exit 2 ;;
+esac

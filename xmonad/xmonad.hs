@@ -6,12 +6,13 @@
 import XMonad
 import XMonad.Actions.CycleWS (nextWS, prevWS, shiftToNext, shiftToPrev)
 import XMonad.Hooks.EwmhDesktops (ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
-import XMonad.Hooks.ManageDocks (ToggleStruts (..), avoidStruts, docks)
+import XMonad.Hooks.ManageDocks (avoidStruts, docks)
 import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog)
 import XMonad.Hooks.StatusBar (statusBarProp, withSB)
 import XMonad.Hooks.StatusBar.PP
 import XMonad.Layout.NoBorders (Ambiguity (OnlyScreenFloat), lessBorders)
 import XMonad.Layout.Renamed (Rename (CutWordsLeft, Replace), renamed)
+import XMonad.Layout.ResizableTile (MirrorResize (MirrorExpand, MirrorShrink), ResizableTall (..))
 import XMonad.Layout.Spacing (Border (..), spacingRaw)
 import XMonad.Util.ClickableWorkspaces (clickablePP)
 import XMonad.Util.EZConfig (mkNamedKeymap)
@@ -55,7 +56,9 @@ myKeys c = keymap
 
     keymap =
       section "Help  (keyboard layout gb/by/ru: Super+Space)"
-        [ ("M-<F1>", cheatSheet keymap) ]
+        [ ("M-<F1>",  cheatSheet keymap)
+        , ("C-S-/",   cheatSheetHold keymap)
+        ]
 
       ^++^ section "Programs (Super+key)"
         [ ("M4-t", run "Telegram"           "telegram-desktop")
@@ -103,9 +106,13 @@ myKeys c = keymap
         , ("M-S-<Space>", addName "Reset layout"                   (setLayout (layoutHook c)))
         , ("M-h",         addName "Shrink master area"             (sendMessage Shrink))
         , ("M-l",         addName "Expand master area"             (sendMessage Expand))
+        , ("M-[",         addName "Narrower: shrink master area"   (sendMessage Shrink))
+        , ("M-]",         addName "Wider: expand master area"      (sendMessage Expand))
+        , ("M-;",         addName "Shorter: shrink focused window" (sendMessage MirrorShrink))
+        , ("M-'",         addName "Taller: grow focused window"    (sendMessage MirrorExpand))
         , ("M-,",         addName "More windows in master"         (sendMessage (IncMasterN 1)))
         , ("M-.",         addName "Fewer windows in master"        (sendMessage (IncMasterN (-1))))
-        , ("M-b",         addName "Show/hide the bar"              (sendMessage ToggleStruts))
+        , ("M-b",         run "Close / bring back the bar and tray" "xm-bar toggle")
         , ("M-n",         addName "Refresh window sizes"           refresh)
         ]
 
@@ -145,13 +152,19 @@ myKeys c = keymap
     screenKeys = zip ["w", "e", "r"] [0 :: Int ..]
     onScreen i f = screenWorkspace (S i) >>= flip whenJust (windows . f)
 
--- Writes the cheat sheet to a file and opens it in a floating terminal.
-cheatSheet :: [((KeyMask, KeySym), NamedAction)] -> NamedAction
-cheatSheet ks = addName "Show this cheat sheet" $ do
+-- Cheat sheet: a floating terminal you can scroll and search (stays open),
+-- or a centred window shown only while Ctrl+Shift+/ is held.
+cheatSheet, cheatSheetHold :: [((KeyMask, KeySym), NamedAction)] -> NamedAction
+cheatSheet     = showSheet "Show this cheat sheet"          "xm-keys"
+cheatSheetHold = showSheet "Show shortcuts while held down" "xm-keys-hold"
+
+-- Writes the cheat sheet to a file and opens it with the given viewer.
+showSheet :: String -> String -> [((KeyMask, KeySym), NamedAction)] -> NamedAction
+showSheet name viewer ks = addName name $ do
   dir <- io $ fromMaybe "/tmp" <$> lookupEnv "XDG_RUNTIME_DIR"
   let file = dir ++ "/xmonad-keys.txt"
   io $ writeFile file (unlines (map pretty (showKm ks)))
-  spawn ("xm-keys " ++ file)
+  spawn (viewer ++ " " ++ file)
   where
     -- "M1-S-c   Close window" -> "Alt+Shift+c            Close window"
     pretty line
@@ -170,8 +183,8 @@ cheatSheet ks = addName "Show this cheat sheet" $ do
 
 scratchpads :: [NamedScratchpad]
 scratchpads =
-  [ NS "terminal" "terminator -u --classname=scratchpad -T scratchpad"
-       (resource =? "scratchpad")
+  [ NS "terminal" "terminator -u -r scratchpad -T scratchpad"
+       (role =? "scratchpad")
        (customFloating (W.RationalRect 0.15 0.08 0.7 0.6))
   ]
 
@@ -184,7 +197,8 @@ myLayout = avoidStruts . lessBorders OnlyScreenFloat . gaps $ tall ||| wide ||| 
   where
     -- the gaps add "Spacing" before the layout name; drop it for the bar
     gaps  = renamed [CutWordsLeft 1] . spacingRaw False (Border 6 6 6 6) True (Border 6 6 6 6) True
-    tiled = Tall 1 (3 / 100) (1 / 2)
+    -- resizable: Alt+[ ] change the width, Alt+; ' the focused window's height
+    tiled = ResizableTall 1 (3 / 100) (1 / 2) []
     tall  = renamed [Replace "[]="] tiled
     wide  = renamed [Replace "TTT"] (Mirror tiled)
     full  = renamed [Replace "[ ]"] Full
@@ -192,10 +206,15 @@ myLayout = avoidStruts . lessBorders OnlyScreenFloat . gaps $ tall ||| wide ||| 
 ------------------------------------------------------------------------
 -- Windows that float
 
+-- Terminator can't set its window class, but it can set the window role (-r).
+role :: Query String
+role = stringProperty "WM_WINDOW_ROLE"
+
 myManageHook :: ManageHook
 myManageHook = composeAll
   [ isDialog                 --> doCenterFloat
-  , resource  =? "xm-keys"   --> doCenterFloat
+  , resource  =? "xm-keys"   --> doCenterFloat   -- held-keys help window
+  , role      =? "xm-keys"   --> doCenterFloat   -- scrollable help terminal
   , className =? "Nsxiv"     --> doCenterFloat
   , className =? "flameshot" --> doFullFloat
   , className =? "copyq"     --> doCenterFloat
@@ -226,6 +245,8 @@ myStartupHook = do
   spawnOnce "xm-tray"
   spawn "sleep 2; xm-tray raise"   -- every start and restart: tray above the bar
   spawnOnce "sleep 2; copyq"   -- after the tray, so its icon lands there
+  -- USB drives: mount on plug-in with a pop-up; the bar's USB icon has the menu
+  spawnOnce "udiskie --automount --notify --no-tray"
 
 ------------------------------------------------------------------------
 -- xmobar: workspaces, layout and window title on the left

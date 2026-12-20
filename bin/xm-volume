@@ -41,9 +41,9 @@ case ${1:-notify} in
     else xm-notify mic $'\U000F036C  Microphone on'; fi ;;
   notify) notify ;;
   bar)
-    read -r pct muted < <(read_volume "$sink") || { echo "<fc=#555555>$(glyph 0 1)</fc>"; exit 0; }
+    read -r pct muted < <(read_volume "$sink") || { echo "<fn=1><fc=#555555>$(glyph 0 1)</fc></fn>"; exit 0; }
     printf -v num '%3s' "$pct"   # fixed width: the bar doesn't shift at 9% or 100%
-    if ((muted)); then echo "<fc=#555555>$(glyph "$pct" 1) $num%</fc>"
-    else echo "<fc=#d2a8ff>$(glyph "$pct" 0)</fc> $num%"; fi ;;
+    if ((muted)); then echo "<fn=1><fc=#555555>$(glyph "$pct" 1)</fc></fn><fc=#555555> $num%</fc>"
+    else echo "<fn=1><fc=#d2a8ff>$(glyph "$pct" 0)</fc></fn> $num%"; fi ;;
   *) echo "usage: xm-volume up|down|mute|mic|notify|bar" >&2; exit 2 ;;
 esac

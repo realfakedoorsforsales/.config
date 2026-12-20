@@ -26,13 +26,13 @@ power() { # on|off
 
 case ${1:-bar} in
   bar)
-    if ! powered; then echo "<fc=#555555>$g_off</fc>"; exit 0; fi
+    if ! powered; then echo "<fn=1><fc=#555555>$g_off</fc></fn>"; exit 0; fi
     # icon only (the bar is full): the connected icon says a device is on;
     # its name shows in the pop-up when it connects and in the click menu
     if [[ -n $(devices Connected | head -1) ]]; then
-      echo "<fc=$colour>$g_conn</fc>"
+      echo "<fn=1><fc=$colour>$g_conn</fc></fn>"
     else
-      echo "<fc=$colour>$g_on</fc>"
+      echo "<fn=1><fc=$colour>$g_on</fc></fn>"
     fi ;;
 
   toggle) if powered; then power off; else power on; fi ;;

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Battery details as a pop-up (click on the battery in the bar): state,
+# charge, time to full or empty, power draw, and health (how much of its
+# original capacity the battery still holds).
+set -euo pipefail
+
+bat=$(upower -e | grep -m1 -i battery) || { xm-notify power $'\U000F0083  No battery found'; exit 0; }
+info=$(upower -i "$bat")
+field() { sed -n "s/^ *$1: *//p" <<<"$info" | head -1; }
+
+state=$(field state)
+pct=$(field percentage); pct=${pct%\%}; pct=${pct%%.*}
+rate=$(field energy-rate)
+health=$(field capacity); health=${health%%.*}
+remaining=$(field 'time to empty'); [[ -n $remaining ]] && remaining="$remaining until empty"
+[[ -z $remaining ]] && remaining=$(field 'time to full') && [[ -n $remaining ]] && remaining="$remaining until full"
+
+case $state in
+  charging)           what='Charging' ;;
+  discharging)        what='On battery' ;;
+  fully-charged)      what='Full' ;;
+  pending-charge)     what='Plugged in, not charging (charge limit)' ;;
+  *)                  what=${state:-unknown} ;;
+esac
+
+body="$what"
+[[ -n ${remaining:-} ]] && body+=$'\n'"$remaining"
+[[ -n $rate && $rate != '0 W' ]] && body+=$'\n'"Power draw: $rate"
+[[ -n $health ]] && body+=$'\n'"Health: $health% of original capacity"
+
+xm-notify -u normal -v "${pct:-0}" battery $'\U000F0079'"  Battery ${pct:-?}%" "$body"

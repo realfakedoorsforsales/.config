@@ -1,38 +1,47 @@
 # Light xmonad + xmobar setup
 
-Asus Zenbook UM535QE, Ubuntu 26.04, X11. Edit here, then run `./install.sh --no-apt`
-to copy into `~/.config` and `~/.local/bin` and recompile.
+Asus Zenbook UM535QE (AMD + NVIDIA), Ubuntu 26.04, X11. Edit here, then run
+`./install.sh --no-apt` to copy into `~/.config` and `~/.local/bin` and
+recompile (`./install.sh` also installs packages and system files; needs sudo).
 
 ```
-xmonad/xmonad.hs     keys, layouts, autostart, bar format
-xmonad/build         compiles with /usr/bin/ghc (ghcup's GHC lacks xmonad libs)
-xmobar/xmobarrc      the bar
-dunst/dunstrc        pop-ups
-picom/picom.conf     vsync only, against screen tearing
-autorandr/postswitch after a monitor change: wallpaper, night light, bar, tray
-gtk-3.0, gtk-4.0     theme, icons, cursor, font for GTK apps (Yaru-magenta)
-x11/                 Xresources, cursor theme, touchpad + keyboard layouts (Xorg)
-bin/xm-*             helper scripts
-install.sh           apt packages + copy + recompile
+xmonad/xmonad.hs           keys, layouts, autostart, bar format
+xmonad/build               compiles with /usr/bin/ghc (ghcup's GHC lacks xmonad libs)
+xmobar/xmobarrc            the bar
+xmobar/icons/              AMD and NVIDIA logos (make-amd-xpm.py draws the AMD one)
+dunst/dunstrc              pop-ups
+picom/picom.conf           vsync only, against screen tearing
+autorandr/postswitch       after a monitor change: wallpaper, night light, bar, tray
+gtk-3.0, gtk-4.0           theme, icons, cursor, font for GTK apps (Yaru-magenta)
+x11/                       Xresources, cursor theme, ~/.xsessionrc,
+                           touchpad + keyboard layouts (Xorg)
+xdg-desktop-portal/        GTK portal for the xmonad session (snap apps need it)
+autostart/picom.desktop    keeps picom out of GNOME
+bin/xm-*                   helper scripts
+install.sh                 apt packages + copy + recompile
 ```
 
 ## Keys
 
 **Alt** is xmonad's key (windows, layouts, system); **Super+letter** starts programs.
-All shortcuts: **Alt+Shift+/** or **Alt+F1**. All xmonad defaults are kept, on Alt.
+All shortcuts: hold **Ctrl+Shift+/** (shown while held), or **Alt+Shift+/** /
+**Alt+F1** (scrollable, stays open). All xmonad defaults are kept, on Alt.
 
 | Keys | Action |
 |---|---|
 | Super+t / c / w / f / s | Telegram / Claude / LibreWolf / Nautilus (files) / wallpaper picker |
 | Alt+Shift+Return | Terminator |
-| Super+Space | Keyboard layout gb → by → ru (shown in the bar) |
 | Alt+p | dmenu: run an installed program |
+| Super+Space | Keyboard layout gb → by → ru (pop-up, and shown in the bar) |
 | Alt+Space / Alt+Shift+Space | Next window layout (tall, wide, full) / reset |
-| Alt+h / Alt+l | Shrink / grow the main window area |
+| Alt+[ / Alt+] (also Alt+h / Alt+l) | Main area narrower / wider |
+| Alt+; / Alt+' | Focused window shorter / taller |
 | Alt+j / Alt+k | Focus next / previous window |
+| Alt+Return | Swap the focused window into the main area |
 | Alt+1…9 / Alt+Shift+1…9 | Go to workspace / move window there |
 | Ctrl+Alt+Left / Right | Previous / next workspace (add Shift to take the window along) |
 | Alt+Shift+c / Alt+q / Alt+Shift+q | Close window / restart xmonad / quit |
+| Alt+b | Close the bar and tray / bring them back |
 | Alt+\` | Drop-down terminal |
 | Alt+v | Clipboard history (CopyQ; also in the tray) |
 | Alt+Shift+\` / Alt+Ctrl+\` | Show the last pop-up again / close all pop-ups |
@@ -45,6 +54,27 @@ All shortcuts: **Alt+Shift+/** or **Alt+F1**. All xmonad defaults are kept, on A
 | Fn+F7 | Keyboard light 0 → 33 → 66 → 100% (the firmware cycles it; `xm-events` shows the pop-up) |
 | Print / Shift+Print / Ctrl+Print | Flameshot: select area / whole desktop / current monitor |
 
+Right Alt is a normal Alt (not AltGr), so Alt shortcuts work with either key.
+
+## Bar
+
+Left: λ (opens dmenu), workspaces (click to switch), layout, focused program.
+Right: CPU, AMD and NVIDIA load (`off` disabled, `zzz` asleep, `err`), memory,
+download/upload, IP, Wi-Fi, Bluetooth, volume, keyboard layout, battery, power
+profile, clock, tray, and the power button in the corner.
+
+| Click | Does |
+|---|---|
+| CPU / memory | btop |
+| IP | copies the address |
+| Wi-Fi / Bluetooth | left: pick a network or device; right: radio on/off |
+| volume | left: mute; scroll: up/down |
+| battery | details: time left, power draw, health |
+| power profile | next profile |
+| clock | calendar; scroll for other months |
+| USB drive (only while one is in) | open, mount or eject |
+| ⏻ (corner) | lock, suspend, log out, reboot, shut down (the last three ask first) |
+
 ## Windows
 
 New windows tile (tall layout first). Every window has a 2 px border, purple
@@ -52,25 +82,36 @@ when focused and grey otherwise, and a 6 px gap separates windows and the
 screen edge, even when a window is alone. Terminator and Claude ask for
 fullscreen when they open; here they tile. Video and browsers still go
 fullscreen. Copy and paste: Ctrl+C / Ctrl+V in apps, Ctrl+Shift+C / Ctrl+Shift+V
-in Terminator (Ctrl+C there stops the running command).
+in Terminator (Ctrl+C there stops the running command). The clipboard survives
+closing the app you copied from (CopyQ puts the last item back).
 
 ## Scripts
 
 | Script | Does |
 |---|---|
 | `xm-volume`, `xm-brightness`, `xm-kbdlight` | change the level, show a pop-up with a progress bar |
-| `xm-events` | background listener: pop-ups for changes made elsewhere (other apps, firmware, charger, low battery, Wi-Fi, Bluetooth) |
+| `xm-events` | background listener: pop-ups for changes made elsewhere (other apps, firmware, charger, low battery, Wi-Fi, Bluetooth); starts `xm-xwatch` |
+| `xm-xwatch` | keyboard layout pop-up; restores the clipboard when its app closes |
 | `xm-dim` | dims after 5 min idle, unless media is playing or a window is fullscreen |
-| `xm-lock` | i3lock via xss-lock; locks before suspend too |
+| `xm-lock`, `xm-lock-image` | i3lock via xss-lock (also before suspend) on a blurred, darkened copy of the wallpaper |
+| `xm-session` | power button menu |
+| `xm-bar` | Alt+B: close / bring back the bar and tray |
+| `xm-keys`, `xm-keys-hold` | cheat sheet: scrollable terminal / centred window while Ctrl+Shift+/ is held |
+| `xm-calendar`, `xm-battery` | clock and battery pop-ups |
+| `xm-usb` | USB icon on the bar while a drive is in; open / mount / eject menu |
 | `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off |
 | `xm-wallpaper` | feh + nsxiv: pick (m to mark, q to apply), random, restore at login; images in `~/Pictures/Wallpapers` |
-| `xm-ip` | active IP address in the bar; click copies it |
+| `xm-ip`, `xm-net` | active IP (click copies it); download/upload speed |
 | `xm-power` | power profile icon in the bar; click switches |
+| `xm-gpu` | AMD and NVIDIA load or state; never wakes a sleeping NVIDIA card |
 | `xm-nightlight` | gammastep at 2700 K; state survives logins and monitor changes |
 | `xm-display` | monitor layouts via xrandr, profiles via autorandr |
-| `xm-tray` | starts or restarts trayer |
-| `xm-gpu` | AMD load from sysfs; NVIDIA only while that card is already awake |
-| `xm-screenshot`, `xm-dmenu`, `xm-keys`, `xm-notify` | small wrappers |
+| `xm-tray` | starts, restarts or raises trayer |
+| `xm-screenshot`, `xm-dmenu`, `xm-notify` | small wrappers |
+
+USB drives mount on their own (`udiskie`), with a pop-up. While one is
+plugged in, a USB icon on the bar opens a menu to open, mount or eject it
+(`xm-usb`).
 
 ## First session checks
 
@@ -79,4 +120,6 @@ in Terminator (Ctrl+C there stops the running command).
 - **Brightness:** `install.sh` adds you to group `video` and a udev rule
   that makes the keyboard light writable by `video` too (not `input`, which
   can read raw keystrokes). Log out and back in once after that.
-- **Wi-Fi name:** the bar's network speed uses `wlp3s0` (in `xmobarrc`).
+- **NVIDIA:** `prime-select nvidia` renders everything on the NVIDIA card
+  from the next login (more battery). The driver's kernel module comes from
+  `linux-modules-nvidia-595-open-generic-hwe-26.04`, which follows kernel updates.

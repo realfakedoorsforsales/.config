@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Month calendar as a pop-up, from the bar's clock.
+  xm-calendar         this month (left click)
+  xm-calendar next    one month forward (scroll down)
+  xm-calendar prev    one month back (scroll up)
+Weeks start on Monday; today is highlighted. The pop-up replaces itself.
+"""
+import calendar
+import datetime
+import html
+import os
+import subprocess
+import sys
+
+state = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xm-calendar.offset")
+cmd = sys.argv[1] if len(sys.argv) > 1 else "now"
+
+try:
+    offset = int(open(state).read())
+except (OSError, ValueError):
+    offset = 0
+offset = {"next": offset + 1, "prev": offset - 1}.get(cmd, 0)
+open(state, "w").write(str(offset))
+
+today = datetime.date.today()
+months = today.year * 12 + today.month - 1 + offset
+year, month = divmod(months, 12)
+month += 1
+
+cal = calendar.Calendar(firstweekday=calendar.MONDAY)
+rows = ['<span foreground="#8f4e8b">Mo Tu We Th Fr <span foreground="#ff7b72">Sa Su</span></span>']
+for week in cal.monthdayscalendar(year, month):
+    cells = []
+    for i, day in enumerate(week):
+        text = f"{day:2d}" if day else "  "
+        if day and (year, month, day) == (today.year, today.month, today.day):
+            text = f'<span background="#5e5086" foreground="#ffffff"><b>{text}</b></span>'
+        elif day and i >= 5:
+            text = f'<span foreground="#ff7b72">{text}</span>'
+        cells.append(text)
+    rows.append(" ".join(cells))
+
+title = "\U000F00ED  " + html.escape(datetime.date(year, month, 1).strftime("%B %Y"))
+subprocess.run(["xm-notify", "-u", "normal", "calendar", title, "\n".join(rows)])

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Shows the xmonad cheat sheet in a centred window while Ctrl+Shift+/ is held,
+and closes as soon as any of those keys is released (or Escape, or after 60 s).
+
+xmonad writes the sheet to a file and starts this with its path. Holding the
+keys makes X repeat the key press; a lock keeps that to a single window.
+Reads the physical key state through libX11 every 40 ms.
+"""
+import ctypes
+import fcntl
+import math
+import os
+import sys
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk, Gdk  # noqa: E402
+
+LINES_PER_COLUMN = 52
+POLL_MS, TIMEOUT_S = 40, 60
+
+# one window at a time (key repeat would start one per repeat)
+lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xm-keys-hold.lock"), "w")
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(0)
+
+GLib.set_prgname("xm-keys")   # WM_CLASS: xmonad centres and floats it
+
+# --- physical key state ------------------------------------------------------
+x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+dpy = x11.XOpenDisplay(None)
+keymap = ctypes.create_string_buffer(32)
+KEYSYMS = {"slash": 0x2F, "Control_L": 0xFFE3, "Control_R": 0xFFE4,
+           "Shift_L": 0xFFE1, "Shift_R": 0xFFE2}
+code = {name: x11.XKeysymToKeycode(dpy, sym) for name, sym in KEYSYMS.items()}
+
+
+def down(*names):
+    return any(keymap.raw[code[n] // 8] & (1 << (code[n] % 8)) for n in names if code[n])
+
+
+def still_held():
+    x11.XQueryKeymap(dpy, keymap)
+    return down("slash") and down("Control_L", "Control_R") and down("Shift_L", "Shift_R")
+
+
+# --- sheet -> columns --------------------------------------------------------
+def sections(text):
+    out = []
+    for line in text.splitlines():
+        if line.startswith(">>"):
+            out.append([line[2:].strip().rstrip(":"), []])
+        elif line.strip() and out:
+            key, _, desc = line.partition("  ")
+            out[-1][1].append((key.strip(), desc.strip()))
+    return out
+
+
+def columns(secs):
+    total = sum(len(rows) + 2 for _, rows in secs)
+    n = max(1, math.ceil(total / LINES_PER_COLUMN))
+    target, cols, cur, size = total / n, [], [], 0
+    for sec in secs:
+        if cur and size + len(sec[1]) / 2 > target and len(cols) < n - 1:
+            cols.append(cur); cur, size = [], 0
+        cur.append(sec); size += len(sec[1]) + 2
+    cols.append(cur)
+    return cols
+
+
+def markup(col):
+    esc = GLib.markup_escape_text
+    out = []
+    for title, rows in col:
+        out.append(f'<span foreground="#8f4e8b" weight="bold">{esc(title)}</span>')
+        out += [f'<span foreground="#ffffff">{esc(k):<20}</span> '
+                f'<span foreground="#bbbbbb">{esc(d)}</span>' for k, d in rows]
+        out.append("")
+    return "\n".join(out).rstrip()
+
+
+CSS = b"""
+window { background: #000000; border: 2px solid #5e5086; }
+label  { font-family: "JetBrainsMono Nerd Font"; font-size: 10pt; }
+"""
+
+
+def main():
+    text = open(sys.argv[1]).read() if len(sys.argv) > 1 else "No cheat sheet"
+    css = Gtk.CssProvider(); css.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    win = Gtk.Window(title="xmonad keys")
+    win.set_decorated(False)
+    win.set_keep_above(True)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=36)
+    box.set_margin_top(18); box.set_margin_bottom(18)
+    box.set_margin_start(24); box.set_margin_end(24)
+    for col in columns(sections(text)):
+        label = Gtk.Label(xalign=0, yalign=0)
+        label.set_markup(markup(col))
+        box.pack_start(label, False, False, 0)
+    win.add(box)
+    win.connect("key-press-event",
+                lambda _w, e: Gtk.main_quit() if e.keyval == Gdk.KEY_Escape else None)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+
+    def poll():
+        if not still_held():
+            Gtk.main_quit()
+            return False
+        return True
+    GLib.timeout_add(POLL_MS, poll)
+    GLib.timeout_add_seconds(TIMEOUT_S, Gtk.main_quit)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

@@ -6,14 +6,18 @@
 --          Wi-Fi         left: pick a network   right: radio on/off
 --          Bluetooth     left: connect a device right: power on/off
 --          IP address    copy it to the clipboard
+--          battery       details: time left, power draw, health
+--          clock         calendar; scroll for other months
+--          USB drive     open, mount or eject (shown only while one is in)
 --          volume        left: mute   scroll: volume up/down
 --          power         next profile (power-saver / balanced / performance)
+--          ⏻ (corner)    session menu: lock, suspend, log out, reboot, shut down
 --
 -- Wi-Fi interface is wlp3s0 (see `ip -br link`); change it below if it differs.
 
 Config
   { font            = "JetBrainsMono Nerd Font 10"
-  , additionalFonts = [ "JetBrainsMono Nerd Font 12"   -- fn=1: icons
+  , additionalFonts = [ "JetBrainsMono Nerd Font 14"   -- fn=1: icons, ~16 px like the GPU logos
                       , "JetBrainsMono Nerd Font 15"   -- fn=2: λ logo
                       ]
   , bgColor      = "#000000"
@@ -26,7 +30,7 @@ Config
   , commands =
       [ Run UnsafeXMonadLog
       , Run Cpu
-          [ "-t", "<fn=1><fc=#7ee787>\xf4bc</fc></fn> <total>%"
+          [ "-t", "<fn=1><fc=#7ee787>\xf0ee0</fc></fn> <total>%"
           , "-p", "2", "-H", "80", "--high", "#ff7b72" ] 20
       , Run Com "xm-gpu" [] "gpu" 20
       , Run Memory
@@ -43,6 +47,7 @@ Config
       , Run Com "xm-ip"     ["bar"] "ip"   50
       , Run Com "xm-wifi"   ["bar"] "wifi" 50
       , Run Com "xm-bt"     ["bar"] "bt"   50
+      , Run Com "xm-usb"    ["bar"] "usb"  20   -- empty unless a USB drive is in
       , Run Com "xm-volume" ["bar"] "vol"  10
       , Run Com "xm-power"  ["bar"] "power" 50
       , Run Kbd [("gb", "GB"), ("by", "BY"), ("ru", "RU")]
@@ -68,9 +73,10 @@ Config
       \<action=`xm-ip copy`>%ip%</action>  \
       \<action=`xm-wifi menu` button=1><action=`xm-wifi toggle` button=3>%wifi%</action></action>  \
       \<action=`xm-bt menu` button=1><action=`xm-bt toggle` button=3>%bt%</action></action>  \
+      \<action=`xm-usb menu`>%usb%</action>\
       \<action=`xm-volume mute` button=1><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%vol%</action></action></action>  \
       \<fn=1><fc=#8f4e8b>󰌌</fc></fn> %kbd%  \
-      \%battery%  \
+      \<action=`xm-battery`>%battery%</action>  \
       \<action=`xm-power cycle`><fn=1>%power%</fn></action>\
-      \  <fc=#453a62>|</fc>  %date% %_XMONAD_TRAYPAD%"
+      \  <fc=#453a62>|</fc>  <action=`xm-calendar` button=1><action=`xm-calendar prev` button=4><action=`xm-calendar next` button=5>%date%</action></action></action> %_XMONAD_TRAYPAD%<hspace=8/><action=`xm-session`><fn=1><fc=#ff7b72>󰐥</fc></fn></action><hspace=11/>"
   }

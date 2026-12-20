@@ -12,8 +12,8 @@ address() {
 case ${1:-bar} in
   bar)
     a=$(address)
-    if [[ -n $a ]]; then echo "<fc=#a5d6ff>"$'\U000F0A60'"</fc> $a"
-    else echo "<fc=#555555>"$'\U000F0A60'" offline</fc>"; fi ;;
+    if [[ -n $a ]]; then echo "<fn=1><fc=#a5d6ff>"$'\U000F0A60'"</fc></fn> $a"
+    else echo "<fn=1><fc=#555555>"$'\U000F0A60'"</fc></fn><fc=#555555> offline</fc>"; fi ;;
   copy)
     a=$(address)
     [[ -n $a ]] || { xm-notify network $'\U000F0A60  No IP address'; exit 0; }

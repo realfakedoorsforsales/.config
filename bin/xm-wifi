@@ -6,7 +6,7 @@
 set -euo pipefail
 
 colour='#56d4dd'
-off='<fc=#555555>'$'\U000F092E''</fc>'     # wifi off
+off='<fn=1><fc=#555555>'$'\U000F092E''</fc></fn>'     # wifi off
 
 glyph() { # signal 0..100
   if (($1 >= 75)); then printf '\U000F0928'
@@ -26,14 +26,14 @@ case ${1:-bar} in
     [[ $(nmcli radio wifi 2>/dev/null) == enabled ]] || { echo "$off"; exit 0; }
     line=$(nmcli -t -f ACTIVE,SIGNAL,SSID dev wifi list --rescan no 2>/dev/null | grep -m1 '^yes:' || true)
     if [[ -z $line ]]; then
-      echo "<fc=#555555>$(glyph 0)</fc>"
+      echo "<fn=1><fc=#555555>$(glyph 0)</fc></fn>"
       exit 0
     fi
     rest=${line#yes:}
     signal=${rest%%:*}
     ssid=$(unescape "${rest#*:}")
     ((${#ssid} > 12)) && ssid="${ssid:0:11}…"
-    echo "<fc=$colour>$(glyph "$signal")</fc> $(raw "$ssid")" ;;
+    echo "<fn=1><fc=$colour>$(glyph "$signal")</fc></fn> $(raw "$ssid")" ;;
 
   toggle)
     if [[ $(nmcli radio wifi) == enabled ]]; then

@@ -12,4 +12,5 @@ fi
 pgrep -x trayer >/dev/null && exit 0
 exec trayer --edge bottom --align right --widthtype request --height 24 \
   --padding 6 --iconspacing 4 --SetDockType true --SetPartialStrut true \
-  --expand true --monitor primary --transparent true --alpha 0 --tint 0x000000
+  --expand true --monitor primary --transparent true --alpha 0 --tint 0x000000 \
+  --margin 30   # room for the power button in the corner (xmobarrc)

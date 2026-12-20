@@ -5,6 +5,8 @@
 set -u
 
 i3lock_opts=(-c 000000 -e -f)
+# blurred, darkened wallpaper (cached); plain black if there is none
+img=$(xm-lock-image 2>/dev/null) && [[ -n $img ]] && i3lock_opts+=(-i "$img")
 
 reset_layout() {
   # Back to the first layout (gb), or a password typed in by/ru would fail.
