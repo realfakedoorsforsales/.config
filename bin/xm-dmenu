@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # dmenu with the theme colours, so every menu looks the same.
-# -b: at the bottom, over the bar.
 #   xm-dmenu run        program launcher (dmenu_run)
 #   xm-dmenu [ARGS...]  plain dmenu, reads choices from stdin
-opts=(-b -i -fn 'JetBrainsMono Nerd Font-10'
+opts=(-i -fn 'JetBrainsMono Nerd Font-10'
       -nb '#000000' -nf '#bbbbbb' -sb '#5e5086' -sf '#ffffff')
 
 if [[ ${1:-} == run ]]; then

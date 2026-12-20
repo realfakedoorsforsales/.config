@@ -16,22 +16,28 @@ bin/xm-*             helper scripts
 install.sh           apt packages + copy + recompile
 ```
 
-## Keys (Super = mod)
+## Keys
 
-All shortcuts: **Super+Shift+/** or **Super+F1**. All xmonad defaults are kept.
+**Alt** is xmonad's key (windows, layouts, system); **Super+letter** starts programs.
+All shortcuts: **Alt+Shift+/** or **Alt+F1**. All xmonad defaults are kept, on Alt.
 
 | Keys | Action |
 |---|---|
-| Super+Alt+t / c / l / f / n / g / w | Terminator / Claude / LibreWolf / Firefox / Nautilus / Telegram / wallpaper picker |
-| Super+p | dmenu: run an installed program |
-| Alt+Shift | Keyboard layout us → by → ru (shown in the bar) |
-| Super+\` | Drop-down terminal |
-| Super+V | Clipboard history (CopyQ; also in the tray) |
-| Super+Shift+\` / Super+Ctrl+\` | Show the last pop-up again / close all pop-ups |
-| Super+Shift+D | Display layout menu (laptop only, extend, mirror, saved profiles) |
-| Super+Shift+Z | Night light on/off (2700 K, on by default) |
-| Super+Shift+P | Next power profile (power-saver → balanced → performance) |
-| Super+x / Super+z | Lock / dim on-off |
+| Super+t / c / l / f / n / g / w | Terminator / Claude / LibreWolf / Firefox / Nautilus / Telegram / wallpaper picker |
+| Alt+Space | Keyboard layout us → by → ru (shown in the bar) |
+| Alt+p | dmenu: run an installed program |
+| Super+Space / Super+Shift+Space | Next window layout (tall, wide, full) / reset |
+| Alt+h / Alt+l | Shrink / grow the main window area |
+| Alt+j / Alt+k | Focus next / previous window |
+| Alt+1…9 / Alt+Shift+1…9 | Go to workspace / move window there |
+| Alt+Shift+c / Alt+q / Alt+Shift+q | Close window / restart xmonad / quit |
+| Alt+\` | Drop-down terminal |
+| Alt+v | Clipboard history (CopyQ; also in the tray) |
+| Alt+Shift+\` / Alt+Ctrl+\` | Show the last pop-up again / close all pop-ups |
+| Alt+Shift+d | Display layout menu (laptop only, extend, mirror, saved profiles) |
+| Alt+Shift+z | Night light on/off (2700 K, on by default) |
+| Alt+Shift+p | Next power profile (power-saver → balanced → performance) |
+| Alt+x / Alt+z | Lock / dim on-off |
 | Fn+F1 / F2 / F3 | Mute / volume down / up |
 | Fn+F4 / F5 | Brightness down / up |
 | Fn+F7 | Keyboard light 0 → 33 → 66 → 100% (the firmware cycles it; `xm-events` shows the pop-up) |

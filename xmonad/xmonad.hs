@@ -1,6 +1,7 @@
 -- xmonad.hs: a light config.
 -- Bar: xmobar (~/.config/xmobar/xmobarrc). Helper scripts: ~/.local/bin/xm-*.
--- Cheat sheet with every shortcut: Super+Shift+/ or Super+F1.
+-- Keys: Alt (mod) for windows and system, Super+letter starts programs.
+-- Cheat sheet with every shortcut: Alt+Shift+/ or Alt+F1.
 
 import XMonad
 import XMonad.Hooks.EwmhDesktops (ewmh, ewmhFullscreen)
@@ -50,17 +51,17 @@ myKeys c = keymap
     run name cmd = addName name (spawn cmd)
 
     keymap =
-      section "Help  (keyboard layout us/by/ru: Alt+Shift)"
+      section "Help  (keyboard layout us/by/ru: Alt+Space)"
         [ ("M-<F1>", cheatSheet keymap) ]
 
-      ^++^ section "Programs (Super+Alt+key)"
-        [ ("M-M1-t", run "Terminator"         myTerminal)
-        , ("M-M1-c", run "Claude"             "claude-desktop")
-        , ("M-M1-l", run "LibreWolf"          "librewolf")
-        , ("M-M1-f", run "Firefox"            "firefox")
-        , ("M-M1-n", run "Nautilus"           "nautilus")
-        , ("M-M1-g", run "Telegram"           "telegram-desktop")
-        , ("M-M1-w", run "Wallpaper picker"   "xm-wallpaper pick")
+      ^++^ section "Programs (Super+key)"
+        [ ("M4-t", run "Terminator"         myTerminal)
+        , ("M4-c", run "Claude"             "claude-desktop")
+        , ("M4-l", run "LibreWolf"          "librewolf")
+        , ("M4-f", run "Firefox"            "firefox")
+        , ("M4-n", run "Nautilus"           "nautilus")
+        , ("M4-g", run "Telegram"           "telegram-desktop")
+        , ("M4-w", run "Wallpaper picker"   "xm-wallpaper pick")
         ]
 
       ^++^ section "Launcher and session"
@@ -97,8 +98,8 @@ myKeys c = keymap
         ]
 
       ^++^ section "Layout"
-        [ ("M-<Space>",   addName "Next layout (tall, wide, full)" (sendMessage NextLayout))
-        , ("M-S-<Space>", addName "Reset layout"                   (setLayout (layoutHook c)))
+        [ ("M4-<Space>",  addName "Next layout (tall, wide, full)" (sendMessage NextLayout))
+        , ("M4-S-<Space>", addName "Reset layout"                   (setLayout (layoutHook c)))
         , ("M-h",         addName "Shrink master area"             (sendMessage Shrink))
         , ("M-l",         addName "Expand master area"             (sendMessage Expand))
         , ("M-,",         addName "More windows in master"         (sendMessage (IncMasterN 1)))
@@ -146,7 +147,7 @@ cheatSheet ks = addName "Show this cheat sheet" $ do
   io $ writeFile file (unlines (map pretty (showKm ks)))
   spawn ("xm-keys " ++ file)
   where
-    -- "M4-S-c   Close window" -> "Super+Shift+c          Close window"
+    -- "M1-S-c   Close window" -> "Alt+Shift+c            Close window"
     pretty line
       | null line || take 2 line == ">>" = line
       | otherwise = let (k, rest) = break (== ' ') line
@@ -159,7 +160,7 @@ cheatSheet ks = addName "Show this cheat sheet" $ do
     keyName k               = k
 
 ------------------------------------------------------------------------
--- Drop-down terminal (Super+`): a floating Terminator over any workspace.
+-- Drop-down terminal (Alt+`): a floating Terminator over any workspace.
 
 scratchpads :: [NamedScratchpad]
 scratchpads =
@@ -231,9 +232,9 @@ main :: IO ()
 main = xmonad
      . ewmhFullscreen . ewmh
      . withSB mySB
-     . addDescrKeys' ((mod4Mask .|. shiftMask, xK_slash), cheatSheet) myKeys
+     . addDescrKeys' ((mod1Mask .|. shiftMask, xK_slash), cheatSheet) myKeys
      $ def
-         { modMask            = mod4Mask
+         { modMask            = mod1Mask   -- Alt; programs use Super (mod4)
          , terminal           = myTerminal
          , workspaces         = myWorkspaces
          , borderWidth        = 2

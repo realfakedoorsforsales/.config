@@ -44,7 +44,7 @@ case ${1:-} in
     else
       brightnessctl -c backlight get >"$saved"
       fade_to "$dim_to"
-      xm-notify dim $'\U000F00DE  Screen dimmed' 'Super+Z to restore'
+      xm-notify dim $'\U000F00DE  Screen dimmed' 'Alt+Z to restore'
     fi
     (sleep 1.5; rm -f "$quiet") & ;;
 

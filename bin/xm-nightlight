@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Night light with gammastep, like your GNOME setting: always on, 2700 K.
-#   xm-nightlight on|off|toggle   (Super+Shift+Z toggles)
+#   xm-nightlight on|off|toggle   (Alt+Shift+Z toggles)
 #   xm-nightlight restore         re-apply the saved state (login, monitor change)
 set -euo pipefail
 

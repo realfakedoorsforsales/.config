@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Power profile (power-profiles-daemon): power-saver / balanced / performance.
 #   xm-power bar     print the xmobar segment
-#   xm-power cycle   switch to the next profile (bar click, Super+Shift+P)
+#   xm-power cycle   switch to the next profile (bar click, Alt+Shift+P)
 set -euo pipefail
 
 glyph() {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Wallpaper with feh (sets it) and nsxiv (thumbnail picker).
 # Images live in ~/Pictures/Wallpapers (subfolders too).
-#   xm-wallpaper pick      thumbnail grid: m to mark an image, q to apply (Super+Alt+W)
+#   xm-wallpaper pick      thumbnail grid: m to mark an image, q to apply (Super+W)
 #   xm-wallpaper random    a random image from the folder
 #   xm-wallpaper restore   the last one set (run at login)
 #   xm-wallpaper FILE      set this image

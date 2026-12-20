@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Monitor layout menu (Super+Shift+D). Saved autorandr profiles are listed
+# Monitor layout menu (Alt+Shift+D). Saved autorandr profiles are listed
 # too; autorandr also switches to a saved profile by itself when you plug in.
 set -euo pipefail
 

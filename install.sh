@@ -111,7 +111,7 @@ xmonad --recompile && echo "   ok"
 cat <<'EOF'
 
 Done. Log out, pick "XMonad" on the login screen (gear icon), log in.
-Wallpaper: put images in ~/Pictures/Wallpapers, then Super+Alt+W.
-Shortcuts: Super+Shift+/ or Super+F1. Keyboard layout: Alt+Shift.
-Monitors: Super+Shift+D. Save a layout there and autorandr reapplies it on plug-in.
+Wallpaper: put images in ~/Pictures/Wallpapers, then Super+W.
+Shortcuts: Alt+Shift+/ or Alt+F1. Programs: Super+letter. Keyboard layout: Alt+Space. Window layouts: Super+Space.
+Monitors: Alt+Shift+D. Save a layout there and autorandr reapplies it on plug-in.
 EOF
