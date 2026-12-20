@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Screen brightness (brightnessctl, no sudo needed through logind).
+#   xm-brightness up|down|notify
+set -euo pipefail
+
+percent() { brightnessctl -c backlight -m | cut -d, -f4 | tr -d '%'; }
+
+case ${1:-notify} in
+  up) brightnessctl -q -c backlight set 5%+ ;;
+  down)
+    # never go fully black: stop at 1%
+    if (($(percent) <= 6)); then brightnessctl -q -c backlight set 1%
+    else brightnessctl -q -c backlight set 5%-; fi ;;
+  notify) ;;
+  *) echo "usage: xm-brightness up|down|notify" >&2; exit 2 ;;
+esac
+
+pct=$(percent)
+xm-notify -v "$pct" brightness $'\U000F00DF'"  Brightness $pct%"

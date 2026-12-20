@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# GPU load for xmobar.
+# AMD integrated GPU: read from sysfs (costs nothing).
+# NVIDIA GPU: shown only while it's already awake. Calling nvidia-smi on a
+# sleeping card would wake it up and drain the battery.
+glyph=$'\U000F08AE'
+out=""
+
+for f in /sys/class/drm/card*/device/gpu_busy_percent; do
+  [[ -r $f ]] && { out="$(<"$f")%"; break; }
+done
+
+for dev in /sys/bus/pci/devices/*; do
+  [[ $(<"$dev/vendor") == 0x10de && $(<"$dev/class") == 0x03* ]] || continue
+  if [[ $(<"$dev/power/runtime_status") == active ]] && command -v nvidia-smi >/dev/null; then
+    nv=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -1)
+    nv=${nv// /}
+    # only a number counts: without the driver nvidia-smi prints an error
+    [[ $nv =~ ^[0-9]+$ ]] && out+="${out:+ }<fc=#76b900>nv</fc> $nv%"
+  fi
+  break
+done
+
+echo "<fc=#ff9e64>$glyph</fc> ${out:-n/a}"

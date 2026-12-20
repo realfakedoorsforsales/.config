@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Screen locker, run by xss-lock (idle, `loginctl lock-session`, before sleep).
+# Follows xss-lock's transfer-sleep-lock example so the screen is locked
+# before the laptop suspends. Pop-ups are paused while locked.
+set -u
+
+i3lock_opts=(-c 000000 -e -f)
+
+reset_layout() {
+  # Back to the first layout (us), or a password typed in by/ru would fail.
+  # Re-applying the current layouts and options always selects the first one.
+  local layout options
+  layout=$(setxkbmap -query | awk '/^layout/ { print $2 }')
+  options=$(setxkbmap -query | awk '/^options/ { print $2 }')
+  [[ -n $layout ]] && setxkbmap -layout "$layout" -option '' ${options:+-option "$options"}
+}
+
+pre_lock()  { dunstctl set-paused true 2>/dev/null; reset_layout; }
+post_lock() { dunstctl set-paused false 2>/dev/null; }
+
+pre_lock
+if [[ -e /dev/fd/${XSS_SLEEP_LOCK_FD:--1} ]]; then
+  kill_i3lock() { pkill -xu "$EUID" "$@" i3lock; }
+  trap kill_i3lock TERM INT
+  # i3lock forks once the screen is locked; it must not inherit the sleep lock fd
+  i3lock "${i3lock_opts[@]}" {XSS_SLEEP_LOCK_FD}<&-
+  exec {XSS_SLEEP_LOCK_FD}<&-   # release the sleep lock: suspend may go on
+  while kill_i3lock -0; do sleep 0.5; done
+else
+  trap 'kill %%' TERM INT
+  i3lock -n "${i3lock_opts[@]}" &
+  wait
+fi
+post_lock

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Screenshots with Flameshot. Files go to ~/Pictures/Screenshots.
+#   xm-screenshot gui      select an area, annotate, copy or save (Print)
+#   xm-screenshot full     whole desktop, saved + copied        (Shift+Print)
+#   xm-screenshot screen   monitor under the mouse, saved + copied (Ctrl+Print)
+set -euo pipefail
+
+dir=${XDG_PICTURES_DIR:-$HOME/Pictures}/Screenshots
+mkdir -p "$dir"
+
+case ${1:-gui} in
+  gui)    exec flameshot gui -p "$dir" ;;
+  full)   exec flameshot full -c -p "$dir" ;;
+  screen) exec flameshot screen -c -p "$dir" ;;
+  *) echo "usage: xm-screenshot gui|full|screen" >&2; exit 2 ;;
+esac

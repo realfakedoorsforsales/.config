@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Runs after every monitor layout change (autorandr, or xm-display).
+# A layout change resets the wallpaper and the night light colour, and the
+# bar and tray need to move to the new screen size.
+xm-wallpaper restore
+xm-nightlight restore
+xm-tray restart &
+xmonad --restart   # restarts the bar with the new size; windows stay put

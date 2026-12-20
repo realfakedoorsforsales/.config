@@ -1,0 +1,70 @@
+-- xmobar: Theme A. Black bar, white text, Haskell purple for the λ and focus,
+-- one colour per status icon. Scripts it calls: ~/.local/bin/xm-*.
+--
+-- Clicks:  λ             run a program (dmenu)
+--          cpu / mem     htop
+--          Wi-Fi         left: pick a network   right: radio on/off
+--          Bluetooth     left: connect a device right: power on/off
+--          IP address    copy it to the clipboard
+--          volume        left: mute   scroll: volume up/down
+--          power         next profile (power-saver / balanced / performance)
+--
+-- Wi-Fi interface is wlp3s0 (see `ip -br link`); change it below if it differs.
+
+Config
+  { font            = "JetBrainsMono Nerd Font 10"
+  , additionalFonts = [ "JetBrainsMono Nerd Font 12"   -- fn=1: icons
+                      , "JetBrainsMono Nerd Font 15"   -- fn=2: λ logo
+                      ]
+  , bgColor      = "#000000"
+  , fgColor      = "#ffffff"
+  , position     = TopH 24
+  , lowerOnStart = True
+  , persistent   = True
+  , allDesktops  = True
+  , commands =
+      [ Run UnsafeXMonadLog
+      , Run Cpu
+          [ "-t", "<fn=1><fc=#7ee787>\xf4bc</fc></fn> <total>%"
+          , "-p", "2", "-H", "80", "--high", "#ff7b72" ] 20
+      , Run Com "xm-gpu" [] "gpu" 20
+      , Run Memory
+          [ "-t", "<fn=1><fc=#f2cc60>\xf035b</fc></fn> <usedratio>%"
+          , "-p", "2", "-H", "85", "--high", "#ff7b72" ] 20
+      , Run Network "wlp3s0"
+          [ "-t", "<fn=1><fc=#f778ba>\xf01da</fc></fn><rx> <fn=1><fc=#f778ba>\xf0552</fc></fn><tx>"
+          , "-S", "True", "-m", "7", "-a", "r" ] 10
+      , Run Com "xm-ip"     ["bar"] "ip"   50
+      , Run Com "xm-wifi"   ["bar"] "wifi" 50
+      , Run Com "xm-bt"     ["bar"] "bt"   50
+      , Run Com "xm-volume" ["bar"] "vol"  10
+      , Run Com "xm-power"  ["bar"] "power" 50
+      , Run Kbd [("us", "US"), ("by", "BY"), ("ru", "RU")]
+      , Run BatteryP ["BAT0"]
+          [ "-t", "<acstatus><left>%"
+          , "-L", "20", "-H", "80"
+          , "--low", "#ff7b72", "--normal", "#f2cc60", "--high", "#7ee787"
+          , "--"
+          , "-O", "<fn=1><fc=#7ee787>\xf0084</fc></fn> "   -- charging
+          , "-i", "<fn=1><fc=#7ee787>\xf06a5</fc></fn> "   -- full, plugged in
+          , "-o", "<fn=1><fc=#7ee787>\xf0079</fc></fn> "   -- on battery
+          ] 50
+      , Run Date "<fn=1><fc=#8f4e8b>\xf0150</fc></fn> %a %d %b  %H:%M" "date" 100
+      , Run XPropertyLog "_XMONAD_TRAYPAD"   -- room for the tray, set by xmonad
+      ]
+  , sepChar  = "%"
+  , alignSep = "}{"
+  , template =
+      " <action=`xm-dmenu run`><fn=2><fc=#8f4e8b>\xe61f</fc></fn></action>  %UnsafeXMonadLog%\
+      \ }{\
+      \<action=`terminator -x htop`>%cpu%</action>  %gpu%  <action=`terminator -x htop`>%memory%</action>  %wlp3s0%\
+      \  <fc=#453a62>|</fc>  \
+      \<action=`xm-ip copy`>%ip%</action>  \
+      \<action=`xm-wifi menu` button=1><action=`xm-wifi toggle` button=3>%wifi%</action></action>  \
+      \<action=`xm-bt menu` button=1><action=`xm-bt toggle` button=3>%bt%</action></action>  \
+      \<action=`xm-volume mute` button=1><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%vol%</action></action></action>  \
+      \<fn=1><fc=#8f4e8b>\xf030c</fc></fn> %kbd%  \
+      \%battery%  \
+      \<action=`xm-power cycle`><fn=1>%power%</fn></action>\
+      \  <fc=#453a62>|</fc>  %date% %_XMONAD_TRAYPAD%"
+  }

@@ -1,0 +1,115 @@
+#!/usr/bin/env bash
+# Installs the packages and copies this folder into place:
+#   xmonad/ xmobar/ dunst/ picom/   -> ~/.config/
+#   gtk-3.0/ gtk-4.0/ settings.ini  -> ~/.config/gtk-*/ (other files there kept)
+#   autorandr/postswitch            -> ~/.config/autorandr/ (saved profiles kept)
+#   x11/Xresources, cursor theme    -> ~/.Xresources, ~/.icons/default/
+#   x11/xorg.conf.d/*               -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
+#   bin/xm-*                        -> ~/.local/bin/
+# An existing, different file or folder is moved to NAME.bak-DATE first.
+# Edit here in ~/dev/.config, then run again to update the copies.
+#   ./install.sh            packages + copy + recompile
+#   ./install.sh --no-apt   copy + recompile only
+set -euo pipefail
+
+src=$(cd "$(dirname "$0")" && pwd)
+stamp=$(date +%Y%m%d-%H%M%S)
+
+packages=(
+  xmobar trayer dunst libnotify-bin   # bar, tray, pop-ups
+  feh nsxiv flameshot                 # wallpaper (set, pick), screenshots
+  xss-lock i3lock                     # idle dim/lock
+  brightnessctl playerctl pulseaudio-utils x11-xserver-utils x11-utils xdotool
+  htop
+  picom autorandr gammastep copyq     # no tearing, monitors, night light, clipboard
+)
+
+if [[ ${1:-} != --no-apt ]]; then
+  echo ":: installing packages"
+  sudo apt-get install -y "${packages[@]}"
+
+  # Brightness without sudo. Ubuntu's brightnessctl writes the files directly:
+  # the screen backlight is writable by group video, the keyboard light by
+  # group input. Joining input would let any program read raw keystrokes, so
+  # the keyboard light is handed to video instead and only video is needed.
+  rule=/etc/udev/rules.d/91-kbd-backlight-video.rules
+  if [[ ! -f $rule ]]; then
+    echo ':: keyboard light: writable by group video'
+    echo 'ACTION=="add", SUBSYSTEM=="leds", KERNEL=="*kbd_backlight*", RUN+="/bin/chgrp video /sys/class/leds/%k/brightness", RUN+="/bin/chmod g+w /sys/class/leds/%k/brightness"' |
+      sudo tee "$rule" >/dev/null
+    sudo udevadm control --reload
+    sudo udevadm trigger --action=add --subsystem-match=leds
+  fi
+  if ! id -nG "$USER" | grep -qw video; then
+    sudo usermod -aG video "$USER"
+    echo '!! added you to group video: log out and back in for brightness keys'
+  fi
+
+  # Touchpad and keyboard layouts for X11 sessions (GNOME on Wayland keeps its own).
+  for f in "$src"/x11/xorg.conf.d/*.conf; do
+    dest=/etc/X11/xorg.conf.d/$(basename "$f")
+    if ! cmp -s "$f" "$dest"; then
+      sudo install -D -m 644 "$f" "$dest"
+      echo "   $f -> $dest (applies at next login)"
+    fi
+  done
+fi
+
+# Paths this script installed before: replaced without a backup.
+manifest=~/.config/.xm-installed
+touch "$manifest"
+
+put() { # source destination
+  local from=$1 to=$2
+  if [[ -L $to ]]; then
+    rm "$to"
+  elif [[ -d $to ]] && rmdir "$to" 2>/dev/null; then
+    :   # was an empty folder
+  elif [[ -e $to ]] && ! grep -qxF "$to" "$manifest" && ! diff -rq "$from" "$to" >/dev/null 2>&1; then
+    mv "$to" "$to.bak-$stamp"
+    echo "   moved old $to to $to.bak-$stamp"
+  fi
+  rm -rf "$to"
+  cp -r "$from" "$to"
+  grep -qxF "$to" "$manifest" || echo "$to" >>"$manifest"
+  echo "   $from -> $to"
+}
+
+echo ":: copying"
+mkdir -p ~/.config ~/.local/bin
+chmod +x "$src"/bin/xm-* "$src/xmonad/build"
+chmod +x "$src/autorandr/postswitch"
+for d in xmonad xmobar dunst picom; do
+  put "$src/$d" ~/.config/"$d"
+done
+mkdir -p ~/.config/gtk-3.0 ~/.config/gtk-4.0 ~/.config/autorandr ~/.icons/default
+put "$src/gtk-3.0/settings.ini"   ~/.config/gtk-3.0/settings.ini
+put "$src/gtk-4.0/settings.ini"   ~/.config/gtk-4.0/settings.ini
+put "$src/autorandr/postswitch"   ~/.config/autorandr/postswitch
+put "$src/x11/Xresources"         ~/.Xresources
+put "$src/x11/cursor-index.theme" ~/.icons/default/index.theme
+for f in "$src"/bin/xm-*; do
+  put "$f" ~/.local/bin/"$(basename "$f")"
+done
+
+# xmonad prefers ~/.xmonad over ~/.config/xmonad whenever that folder exists.
+if [[ -d ~/.xmonad ]]; then
+  if rmdir ~/.xmonad 2>/dev/null; then
+    echo "   removed empty ~/.xmonad (it would hide ~/.config/xmonad)"
+  else
+    echo "!! ~/.xmonad is not empty and hides ~/.config/xmonad: move it away"
+  fi
+fi
+
+mkdir -p ~/Pictures/Screenshots ~/Pictures/Wallpapers
+
+echo ":: compiling xmonad"
+xmonad --recompile && echo "   ok"
+
+cat <<'EOF'
+
+Done. Log out, pick "XMonad" on the login screen (gear icon), log in.
+Wallpaper: put images in ~/Pictures/Wallpapers, then Super+Alt+W.
+Shortcuts: Super+Shift+/ or Super+F1. Keyboard layout: Alt+Shift.
+Monitors: Super+Shift+D. Save a layout there and autorandr reapplies it on plug-in.
+EOF

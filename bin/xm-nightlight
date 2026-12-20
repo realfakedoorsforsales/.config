@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Night light with gammastep, like your GNOME setting: always on, 2700 K.
+#   xm-nightlight on|off|toggle   (Super+Shift+Z toggles)
+#   xm-nightlight restore         re-apply the saved state (login, monitor change)
+set -euo pipefail
+
+temp=2700
+state=${XDG_STATE_HOME:-$HOME/.local/state}/xm-nightlight
+mkdir -p "$(dirname "$state")"
+current=$(cat "$state" 2>/dev/null || echo on)
+
+apply() { # on|off [quiet]
+  if [[ $1 == on ]]; then
+    gammastep -m randr -P -O "$temp" >/dev/null 2>&1
+    [[ ${2:-} == quiet ]] || xm-notify nightlight $'\U000F0594'"  Night light on ($temp K)"
+  else
+    gammastep -m randr -x >/dev/null 2>&1
+    [[ ${2:-} == quiet ]] || xm-notify nightlight $'\U000F0599  Night light off'
+  fi
+  echo "$1" >"$state"
+}
+
+case ${1:-toggle} in
+  on|off) apply "$1" ;;
+  toggle) if [[ $current == on ]]; then apply off; else apply on; fi ;;
+  restore) apply "$current" quiet ;;
+  *) echo "usage: xm-nightlight on|off|toggle|restore" >&2; exit 2 ;;
+esac

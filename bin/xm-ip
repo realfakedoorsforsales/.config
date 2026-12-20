@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Active IP address: the one your traffic to the internet leaves from
+# (Wi-Fi, cable or VPN, whichever holds the default route).
+#   xm-ip bar    print the xmobar segment
+#   xm-ip copy   copy the address to the clipboard (bar click)
+set -euo pipefail
+
+address() {
+  ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
+}
+
+case ${1:-bar} in
+  bar)
+    a=$(address)
+    if [[ -n $a ]]; then echo "<fc=#a5d6ff>"$'\U000F0A60'"</fc> $a"
+    else echo "<fc=#555555>"$'\U000F0A60'" offline</fc>"; fi ;;
+  copy)
+    a=$(address)
+    [[ -n $a ]] || { xm-notify network $'\U000F0A60  No IP address'; exit 0; }
+    printf '%s' "$a" | copyq copy - >/dev/null
+    xm-notify network $'\U000F0A60  IP address copied' "$a" ;;
+  *) echo "usage: xm-ip bar|copy" >&2; exit 2 ;;
+esac

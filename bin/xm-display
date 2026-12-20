@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Monitor layout menu (Super+Shift+D). Saved autorandr profiles are listed
+# too; autorandr also switches to a saved profile by itself when you plug in.
+set -euo pipefail
+
+laptop=$(xrandr --query | awk '/^eDP[^ ]* connected/ { print $1; exit }')
+external=$(xrandr --query | awk '/ connected/ && $1 !~ /^eDP/ { print $1; exit }')
+others=$(xrandr --query | awk '/ (dis)?connected/ && $1 !~ /^eDP/ { print $1 }')
+
+after() { "$HOME/.config/autorandr/postswitch" >/dev/null 2>&1 & }
+
+off_others() { # outputs to switch off, except $1
+  local args=() o
+  for o in $others; do [[ $o == "${1:-}" ]] || args+=(--output "$o" --off); done
+  ((${#args[@]})) && printf '%s\n' "${args[@]}"
+  return 0
+}
+
+menu=("Laptop screen only")
+if [[ -n $external ]]; then
+  menu+=("External only ($external)"
+         "Extend: $external right of laptop"
+         "Extend: $external left of laptop"
+         "Extend: $external above laptop"
+         "Mirror laptop on $external")
+fi
+mapfile -t profiles < <(autorandr --list 2>/dev/null || true)
+for p in "${profiles[@]}"; do menu+=("Profile: $p"); done
+menu+=("Save current layout as a profile…")
+
+choice=$(printf '%s\n' "${menu[@]}" | xm-dmenu -l 10 -p 'Display') || exit 0
+
+mapfile -t off < <(off_others)
+case $choice in
+  "Laptop screen only")
+    xrandr --output "$laptop" --auto --primary "${off[@]}" ;;
+  "External only"*)
+    mapfile -t off < <(off_others "$external")
+    xrandr --output "$external" --auto --primary --output "$laptop" --off "${off[@]}" ;;
+  "Extend: "*" right of laptop")
+    xrandr --output "$laptop" --auto --primary --output "$external" --auto --right-of "$laptop" ;;
+  "Extend: "*" left of laptop")
+    xrandr --output "$laptop" --auto --primary --output "$external" --auto --left-of "$laptop" ;;
+  "Extend: "*" above laptop")
+    xrandr --output "$laptop" --auto --primary --output "$external" --auto --above "$laptop" ;;
+  "Mirror laptop on"*)
+    autorandr --load common ;;   # both at the largest resolution they share
+  "Profile: "*)
+    autorandr --load "${choice#Profile: }"
+    exit 0 ;;                    # autorandr runs postswitch itself
+  "Save current layout as a profile…")
+    name=$(printf '' | xm-dmenu -p 'Profile name') || exit 0
+    [[ $name =~ ^[A-Za-z0-9_-]+$ ]] || { xm-notify -u normal display 'Use letters, digits, - or _'; exit 1; }
+    autorandr --save "$name" --force >/dev/null
+    xm-notify display $'\U000F0379  Saved display profile' "$name"
+    exit 0 ;;
+  *) exit 0 ;;
+esac
+after

@@ -1,0 +1,65 @@
+# Light xmonad + xmobar setup
+
+Asus Zenbook UM535QE, Ubuntu 26.04, X11. Edit here, then run `./install.sh --no-apt`
+to copy into `~/.config` and `~/.local/bin` and recompile.
+
+```
+xmonad/xmonad.hs     keys, layouts, autostart, bar format
+xmonad/build         compiles with /usr/bin/ghc (ghcup's GHC lacks xmonad libs)
+xmobar/xmobarrc      the bar
+dunst/dunstrc        pop-ups
+picom/picom.conf     vsync only, against screen tearing
+autorandr/postswitch after a monitor change: wallpaper, night light, bar, tray
+gtk-3.0, gtk-4.0     theme, icons, cursor, font for GTK apps (Yaru-magenta)
+x11/                 Xresources, cursor theme, touchpad + keyboard layouts (Xorg)
+bin/xm-*             helper scripts
+install.sh           apt packages + copy + recompile
+```
+
+## Keys (Super = mod)
+
+All shortcuts: **Super+Shift+/** or **Super+F1**. All xmonad defaults are kept.
+
+| Keys | Action |
+|---|---|
+| Super+Alt+t / c / l / f / n / g / w | Terminator / Claude / LibreWolf / Firefox / Nautilus / Telegram / wallpaper picker |
+| Super+p | dmenu: run an installed program |
+| Alt+Shift | Keyboard layout us → by → ru (shown in the bar) |
+| Super+\` | Drop-down terminal |
+| Super+V | Clipboard history (CopyQ; also in the tray) |
+| Super+Shift+\` / Super+Ctrl+\` | Show the last pop-up again / close all pop-ups |
+| Super+Shift+D | Display layout menu (laptop only, extend, mirror, saved profiles) |
+| Super+Shift+Z | Night light on/off (2700 K, on by default) |
+| Super+Shift+P | Next power profile (power-saver → balanced → performance) |
+| Super+x / Super+z | Lock / dim on-off |
+| Fn+F1 / F2 / F3 | Mute / volume down / up |
+| Fn+F4 / F5 | Brightness down / up |
+| Fn+F7 | Keyboard light 0 → 33 → 66 → 100% (the firmware cycles it; `xm-events` shows the pop-up) |
+| Print / Shift+Print / Ctrl+Print | Flameshot: select area / whole desktop / current monitor |
+
+## Scripts
+
+| Script | Does |
+|---|---|
+| `xm-volume`, `xm-brightness`, `xm-kbdlight` | change the level, show a pop-up with a progress bar |
+| `xm-events` | background listener: pop-ups for changes made elsewhere (other apps, firmware, charger, low battery, Wi-Fi, Bluetooth) |
+| `xm-dim` | dims after 5 min idle, unless media is playing or a window is fullscreen |
+| `xm-lock` | i3lock via xss-lock; locks before suspend too |
+| `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off |
+| `xm-wallpaper` | feh + nsxiv: pick (m to mark, q to apply), random, restore at login; images in `~/Pictures/Wallpapers` |
+| `xm-ip` | active IP address in the bar; click copies it |
+| `xm-power` | power profile icon in the bar; click switches |
+| `xm-nightlight` | gammastep at 2700 K; state survives logins and monitor changes |
+| `xm-display` | monitor layouts via xrandr, profiles via autorandr |
+| `xm-tray` | starts or restarts trayer |
+| `xm-gpu` | AMD load from sysfs; NVIDIA only while that card is already awake |
+| `xm-screenshot`, `xm-dmenu`, `xm-keys`, `xm-notify` | small wrappers |
+
+## First session checks
+
+- **Fn keys:** run `xev -event keyboard` and press each Fn key. If one shows
+  a different name than the bindings in `xmonad.hs`, change it there.
+- **Brightness:** `install.sh` adds you to group `video` and a udev rule
+  that makes the keyboard light writable by `video` too (not `input`, which
+  can read raw keystrokes). Log out and back in once after that.
+- **Wi-Fi name:** the bar's network speed uses `wlp3s0` (in `xmobarrc`).

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Wallpaper with feh (sets it) and nsxiv (thumbnail picker).
+# Images live in ~/Pictures/Wallpapers (subfolders too).
+#   xm-wallpaper pick      thumbnail grid: m to mark an image, q to apply (Super+Alt+W)
+#   xm-wallpaper random    a random image from the folder
+#   xm-wallpaper restore   the last one set (run at login)
+#   xm-wallpaper FILE      set this image
+set -euo pipefail
+
+dir=${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers
+mkdir -p "$dir"
+
+images() { find "$dir" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) | sort; }
+
+set_wallpaper() {
+  # --bg-fill also writes ~/.fehbg, which `restore` runs later
+  feh --bg-fill "$1"
+}
+
+empty() {
+  xm-notify wallpaper $'\U000F0E09  No wallpapers yet' "Put images in $dir"
+  exit 0
+}
+
+case ${1:-pick} in
+  pick)
+    [[ -n $(images | head -1) ]] || empty
+    xm-notify wallpaper $'\U000F0E09  Pick a wallpaper' 'm: mark   q: apply   Esc/q without mark: cancel'
+    choice=$(images | nsxiv -t -o -i 2>/dev/null | head -1) || true
+    [[ -n $choice ]] && set_wallpaper "$choice" ;;
+  random)
+    choice=$(images | shuf -n1)
+    [[ -n $choice ]] || empty
+    set_wallpaper "$choice" ;;
+  restore)
+    if [[ -x $HOME/.fehbg ]]; then
+      "$HOME/.fehbg"
+    elif first=$(images | head -1) && [[ -n $first ]]; then
+      set_wallpaper "$first"
+    else
+      xsetroot -solid '#000000'
+    fi ;;
+  -h|--help) sed -n '2,8p' "$0" ;;
+  *)
+    [[ -f $1 ]] || { echo "no such file: $1" >&2; exit 1; }
+    set_wallpaper "$1" ;;
+esac

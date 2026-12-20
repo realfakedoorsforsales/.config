@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+# Screen dimming.
+#   xm-dim toggle   dim the screen now / restore it (M-z)
+#   xm-dim idle     run by xss-lock after 5 min idle: fade down and stay dim
+#                   until xss-lock kills it (activity or lock), then restore.
+#                   Skipped while media is playing or a window is fullscreen.
+set -euo pipefail
+
+run=${XDG_RUNTIME_DIR:-/tmp}
+saved=$run/xm-dim.saved      # brightness before a manual dim
+quiet=$run/xm-dim.quiet      # tells xm-events not to show brightness pop-ups
+dim_to=10%
+
+media_active() {
+  # Browsers and players report video/audio playback over MPRIS.
+  playerctl -a status 2>/dev/null | grep -qx Playing && return 0
+  # Fullscreen focused window (games, presentations, players without MPRIS).
+  local win
+  win=$(xprop -root _NET_ACTIVE_WINDOW 2>/dev/null | awk '{print $NF}')
+  [[ -n $win && $win != 0x0 ]] &&
+    xprop -id "$win" _NET_WM_STATE 2>/dev/null | grep -q _NET_WM_STATE_FULLSCREEN
+}
+
+fade_to() { # target-percent
+  local now target step i
+  now=$(brightnessctl -c backlight -m | cut -d, -f4 | tr -d '%')
+  target=${1%\%}
+  ((now > target)) || return 0
+  step=$(((now - target) / 8 + 1))
+  for ((i = now - step; i > target; i -= step)); do
+    brightnessctl -q -c backlight set "$i%"
+    sleep 0.04
+  done
+  brightnessctl -q -c backlight set "$target%"
+}
+
+case ${1:-} in
+  toggle)
+    touch "$quiet"
+    if [[ -f $saved ]]; then
+      brightnessctl -q -c backlight set "$(cat "$saved")"
+      rm -f "$saved"
+      xm-notify dim $'\U000F00DF  Dim off'
+    else
+      brightnessctl -c backlight get >"$saved"
+      fade_to "$dim_to"
+      xm-notify dim $'\U000F00DE  Screen dimmed' 'Super+Z to restore'
+    fi
+    (sleep 1.5; rm -f "$quiet") & ;;
+
+  idle)
+    if media_active; then
+      xset s reset   # restart the idle timer: no dim, no lock
+      exit 0
+    fi
+    before=$(brightnessctl -c backlight get)
+    touch "$quiet"
+    restore() {
+      kill %1 2>/dev/null || true
+      brightnessctl -q -c backlight set "$before"
+      sleep 1.5; rm -f "$quiet"
+      exit 0
+    }
+    trap restore TERM INT HUP
+    fade_to "$dim_to"
+    sleep infinity &
+    wait ;;
+
+  *) echo "usage: xm-dim toggle|idle" >&2; exit 2 ;;
+esac

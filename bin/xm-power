@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Power profile (power-profiles-daemon): power-saver / balanced / performance.
+#   xm-power bar     print the xmobar segment
+#   xm-power cycle   switch to the next profile (bar click, Super+Shift+P)
+set -euo pipefail
+
+glyph() {
+  case $1 in
+    power-saver) printf '<fc=#7ee787>\U000F032A</fc>' ;;   # leaf
+    balanced)    printf '<fc=#c9d1d9>\U000F05D1</fc>' ;;   # scale
+    performance) printf '<fc=#ff9e64>\U000F14DE</fc>' ;;   # rocket
+    *)           printf '<fc=#555555>?</fc>' ;;
+  esac
+}
+
+case ${1:-bar} in
+  bar)
+    glyph "$(powerprofilesctl get 2>/dev/null || echo unknown)"
+    echo ;;
+  cycle)
+    available=$(powerprofilesctl list | sed -n 's/^[* ] *\([a-z-]*\):$/\1/p')
+    order=()
+    for p in power-saver balanced performance; do
+      grep -qx "$p" <<<"$available" && order+=("$p")
+    done
+    cur=$(powerprofilesctl get)
+    next=${order[0]}
+    for i in "${!order[@]}"; do
+      [[ ${order[i]} == "$cur" ]] && next=${order[(i + 1) % ${#order[@]}]}
+    done
+    powerprofilesctl set "$next"
+    case $next in
+      power-saver) xm-notify power $'\U000F032A  Power saver' ;;
+      balanced)    xm-notify power $'\U000F05D1  Balanced' ;;
+      performance) xm-notify power $'\U000F14DE  Performance' ;;
+    esac ;;
+  *) echo "usage: xm-power bar|cycle" >&2; exit 2 ;;
+esac

@@ -1,0 +1,11 @@
+! X11 settings GNOME used to provide. Installed to ~/.Xresources,
+! loaded at login by xmonad (xrdb -merge).
+Xcursor.theme: Yaru
+Xcursor.size:  24
+
+Xft.dpi:       96
+Xft.antialias: 1
+Xft.hinting:   1
+Xft.hintstyle: hintslight
+Xft.rgba:      rgb
+Xft.lcdfilter: lcddefault

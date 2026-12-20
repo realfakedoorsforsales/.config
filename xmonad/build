@@ -1,0 +1,9 @@
+#!/bin/sh
+# xmonad runs this (from this folder) instead of calling `ghc` itself.
+# It pins the system GHC, which has xmonad and xmonad-contrib installed.
+# ghcup's GHC in ~/.ghcup/bin may come first in PATH and lacks them.
+# Build files go to ~/.cache, not into this folder.
+out=${XDG_CACHE_HOME:-$HOME/.cache}/xmonad/build
+mkdir -p "$out"
+exec /usr/bin/ghc --make xmonad.hs -i -O -v0 -main-is main \
+  -outputdir "$out" -o "$1"

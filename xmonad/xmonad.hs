@@ -1,0 +1,246 @@
+-- xmonad.hs: a light config.
+-- Bar: xmobar (~/.config/xmobar/xmobarrc). Helper scripts: ~/.local/bin/xm-*.
+-- Cheat sheet with every shortcut: Super+Shift+/ or Super+F1.
+
+import XMonad
+import XMonad.Hooks.EwmhDesktops (ewmh, ewmhFullscreen)
+import XMonad.Hooks.ManageDocks (ToggleStruts (..), avoidStruts)
+import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, isDialog)
+import XMonad.Hooks.StatusBar (statusBarProp, withSB)
+import XMonad.Hooks.StatusBar.PP
+import XMonad.Layout.NoBorders (smartBorders)
+import XMonad.Layout.Renamed (Rename (Replace), renamed)
+import XMonad.Util.ClickableWorkspaces (clickablePP)
+import XMonad.Util.EZConfig (mkNamedKeymap)
+import XMonad.Util.Hacks (trayerAboveXmobarEventHook, trayerPaddingXmobarEventHook)
+import XMonad.Util.NamedActions
+import XMonad.Util.NamedScratchpad
+import XMonad.Util.SpawnOnce (spawnOnce)
+
+import qualified XMonad.StackSet as W
+import Data.Maybe (fromMaybe)
+import System.Environment (lookupEnv)
+import System.Exit (exitSuccess)
+
+------------------------------------------------------------------------
+-- Theme: black, white and the Haskell logo purples
+
+cWhite, cGrey, cBorder, cPurpleDark, cPurple, cPurpleLight, cRed :: String
+cWhite       = "#ffffff"
+cGrey        = "#666666"
+cBorder      = "#222222"
+cPurpleDark  = "#453a62"
+cPurple      = "#5e5086"
+cPurpleLight = "#8f4e8b"
+cRed         = "#ff7b72"
+
+myTerminal :: String
+myTerminal = "terminator"
+
+myWorkspaces :: [String]
+myWorkspaces = map show [1 .. 9 :: Int]
+
+------------------------------------------------------------------------
+-- Keys. Every binding has a description, which builds the cheat sheet.
+
+myKeys :: XConfig Layout -> [((KeyMask, KeySym), NamedAction)]
+myKeys c = keymap
+  where
+    section heading ks = subtitle heading : mkNamedKeymap c ks
+    run name cmd = addName name (spawn cmd)
+
+    keymap =
+      section "Help  (keyboard layout us/by/ru: Alt+Shift)"
+        [ ("M-<F1>", cheatSheet keymap) ]
+
+      ^++^ section "Programs (Super+Alt+key)"
+        [ ("M-M1-t", run "Terminator"         myTerminal)
+        , ("M-M1-c", run "Claude"             "claude-desktop")
+        , ("M-M1-l", run "LibreWolf"          "librewolf")
+        , ("M-M1-f", run "Firefox"            "firefox")
+        , ("M-M1-n", run "Nautilus"           "nautilus")
+        , ("M-M1-g", run "Telegram"           "telegram-desktop")
+        , ("M-M1-w", run "Wallpaper picker"   "xm-wallpaper pick")
+        ]
+
+      ^++^ section "Launcher and session"
+        [ ("M-S-<Return>", run "Terminal (xmonad default)" myTerminal)
+        , ("M-p",   run "Run a program (dmenu)"       "xm-dmenu run")
+        , ("M-x",   run "Lock screen"                 "loginctl lock-session")
+        , ("M-z",   run "Dim screen on/off"           "xm-dim toggle")
+        , ("M-S-c", addName "Close window"            kill)
+        , ("M-q",   run "Recompile and restart xmonad"
+                      "xmonad --recompile && xmonad --restart || xm-notify -u critical xmonad 'Recompile failed' 'Run xmonad --recompile in a terminal'")
+        , ("M-S-q", addName "Quit xmonad"             (io exitSuccess))
+        ]
+
+      ^++^ section "Tools"
+        [ ("M-`",   addName "Drop-down terminal"      (namedScratchpadAction scratchpads "terminal"))
+        , ("M-v",   run "Clipboard history (CopyQ)"   "copyq menu")
+        , ("M-S-`", run "Show the last pop-up again"  "dunstctl history-pop")
+        , ("M-C-`", run "Close all pop-ups"           "dunstctl close-all")
+        , ("M-S-d", run "Display layout menu"         "xm-display")
+        , ("M-S-z", run "Night light on/off"          "xm-nightlight toggle")
+        , ("M-S-p", run "Next power profile"          "xm-power cycle")
+        ]
+
+      ^++^ section "Windows"
+        [ ("M-j",        addName "Focus next window"        (windows W.focusDown))
+        , ("M-k",        addName "Focus previous window"    (windows W.focusUp))
+        , ("M-<Tab>",    addName "Focus next window"        (windows W.focusDown))
+        , ("M-S-<Tab>",  addName "Focus previous window"    (windows W.focusUp))
+        , ("M-m",        addName "Focus master window"      (windows W.focusMaster))
+        , ("M-<Return>", addName "Swap with master"         (windows W.swapMaster))
+        , ("M-S-j",      addName "Swap with next window"    (windows W.swapDown))
+        , ("M-S-k",      addName "Swap with previous window" (windows W.swapUp))
+        , ("M-t",        addName "Put floating window back into tiling" (withFocused (windows . W.sink)))
+        ]
+
+      ^++^ section "Layout"
+        [ ("M-<Space>",   addName "Next layout (tall, wide, full)" (sendMessage NextLayout))
+        , ("M-S-<Space>", addName "Reset layout"                   (setLayout (layoutHook c)))
+        , ("M-h",         addName "Shrink master area"             (sendMessage Shrink))
+        , ("M-l",         addName "Expand master area"             (sendMessage Expand))
+        , ("M-,",         addName "More windows in master"         (sendMessage (IncMasterN 1)))
+        , ("M-.",         addName "Fewer windows in master"        (sendMessage (IncMasterN (-1))))
+        , ("M-b",         addName "Show/hide the bar"              (sendMessage ToggleStruts))
+        , ("M-n",         addName "Refresh window sizes"           refresh)
+        ]
+
+      ^++^ section "Workspaces"
+        (  [ ("M-" ++ ws,   addName ("Go to workspace " ++ ws)          (windows (W.greedyView ws))) | ws <- myWorkspaces ]
+        ++ [ ("M-S-" ++ ws, addName ("Move window to workspace " ++ ws) (windows (W.shift ws)))      | ws <- myWorkspaces ]
+        )
+
+      ^++^ section "Monitors"
+        (  [ ("M-" ++ k,   addName ("Focus monitor " ++ show (i + 1))          (onScreen i W.view))  | (k, i) <- screenKeys ]
+        ++ [ ("M-S-" ++ k, addName ("Move window to monitor " ++ show (i + 1)) (onScreen i W.shift)) | (k, i) <- screenKeys ]
+        )
+
+      ^++^ section "Volume and brightness (Fn + F-key). Fn+F7 keyboard light: firmware cycles it, xm-events shows the pop-up"
+        [ ("<XF86AudioMute>",         run "Mute on/off (Fn+F1)"        "xm-volume mute")
+        , ("<XF86AudioLowerVolume>",  run "Volume down (Fn+F2)"        "xm-volume down")
+        , ("<XF86AudioRaiseVolume>",  run "Volume up (Fn+F3)"          "xm-volume up")
+        , ("<XF86AudioMicMute>",      run "Microphone mute on/off"     "xm-volume mic")
+        , ("<XF86MonBrightnessDown>", run "Brightness down (Fn+F4)"    "xm-brightness down")
+        , ("<XF86MonBrightnessUp>",   run "Brightness up (Fn+F5)"      "xm-brightness up")
+        , ("<XF86AudioPlay>",         run "Play/pause media"           "playerctl play-pause")
+        , ("<XF86AudioNext>",         run "Next track"                 "playerctl next")
+        , ("<XF86AudioPrev>",         run "Previous track"             "playerctl previous")
+        ]
+
+      ^++^ section "Screenshots (Flameshot, saved to ~/Pictures/Screenshots)"
+        [ ("<Print>",   run "Select an area, annotate, copy or save" "xm-screenshot gui")
+        , ("S-<Print>", run "Whole desktop, saved and copied"        "xm-screenshot full")
+        , ("C-<Print>", run "Monitor under the mouse, saved and copied" "xm-screenshot screen")
+        ]
+
+    screenKeys = zip ["w", "e", "r"] [0 :: Int ..]
+    onScreen i f = screenWorkspace (S i) >>= flip whenJust (windows . f)
+
+-- Writes the cheat sheet to a file and opens it in a floating terminal.
+cheatSheet :: [((KeyMask, KeySym), NamedAction)] -> NamedAction
+cheatSheet ks = addName "Show this cheat sheet" $ do
+  dir <- io $ fromMaybe "/tmp" <$> lookupEnv "XDG_RUNTIME_DIR"
+  let file = dir ++ "/xmonad-keys.txt"
+  io $ writeFile file (unlines (map pretty (showKm ks)))
+  spawn ("xm-keys " ++ file)
+  where
+    -- "M4-S-c   Close window" -> "Super+Shift+c          Close window"
+    pretty line
+      | null line || take 2 line == ">>" = line
+      | otherwise = let (k, rest) = break (== ' ') line
+                    in padTo 24 (keyName k) ++ dropWhile (== ' ') rest
+    padTo n str = str ++ replicate (n - length str) ' '
+    keyName ('M':'4':'-':r) = "Super+" ++ keyName r
+    keyName ('M':'1':'-':r) = "Alt+"   ++ keyName r
+    keyName ('S':'-':r)     = "Shift+" ++ keyName r
+    keyName ('C':'-':r)     = "Ctrl+"  ++ keyName r
+    keyName k               = k
+
+------------------------------------------------------------------------
+-- Drop-down terminal (Super+`): a floating Terminator over any workspace.
+
+scratchpads :: [NamedScratchpad]
+scratchpads =
+  [ NS "terminal" "terminator -u --classname=scratchpad -T scratchpad"
+       (resource =? "scratchpad")
+       (customFloating (W.RationalRect 0.15 0.08 0.7 0.6))
+  ]
+
+------------------------------------------------------------------------
+-- Layouts: tall, wide, full. No border when only one window is visible.
+
+myLayout = avoidStruts . smartBorders $ tall ||| wide ||| full
+  where
+    tiled = Tall 1 (3 / 100) (1 / 2)
+    tall  = renamed [Replace "[]="] tiled
+    wide  = renamed [Replace "TTT"] (Mirror tiled)
+    full  = renamed [Replace "[ ]"] Full
+
+------------------------------------------------------------------------
+-- Windows that float
+
+myManageHook :: ManageHook
+myManageHook = composeAll
+  [ isDialog                 --> doCenterFloat
+  , resource  =? "xm-keys"   --> doCenterFloat
+  , className =? "Nsxiv"     --> doCenterFloat
+  , className =? "flameshot" --> doFullFloat
+  , className =? "copyq"     --> doCenterFloat
+  ] <> namedScratchpadManageHook scratchpads
+
+------------------------------------------------------------------------
+-- Autostart. spawnOnce: not started again on xmonad restart.
+
+myStartupHook :: X ()
+myStartupHook = do
+  spawnOnce "xrdb -merge ~/.Xresources; xsetroot -cursor_name left_ptr"
+  spawnOnce "autorandr --change >/dev/null 2>&1; xm-wallpaper restore; xm-nightlight restore"
+  spawnOnce "picom -b --config ~/.config/picom/picom.conf"
+  spawnOnce "dunst"
+  spawnOnce "xm-events"
+  -- dim after 5 min idle, lock 60 s later; screen off after 10 min
+  spawnOnce "xset s 300 60; xset dpms 600 600 600; xss-lock -n 'xm-dim idle' --transfer-sleep-lock -- xm-lock"
+  spawnOnce "xm-tray"
+  spawnOnce "sleep 2; copyq"   -- after the tray, so its icon lands there
+
+------------------------------------------------------------------------
+-- xmobar: workspaces, layout and window title on the left
+
+myPP :: PP
+myPP = def
+  { ppCurrent         = xmobarColor cWhite cPurple . pad
+  , ppVisible         = xmobarColor cWhite "" . wrap "(" ")"
+  , ppHidden          = xmobarColor cWhite "" . pad
+  , ppHiddenNoWindows = xmobarColor cGrey "" . pad
+  , ppUrgent          = xmobarColor cRed "" . wrap "!" "!"
+  , ppSep             = xmobarColor cPurpleDark "" "  |  "
+  , ppWsSep           = ""
+  , ppLayout          = xmobarColor cPurpleLight ""
+  , ppTitle           = xmobarColor "#cccccc" "" . xmobarRaw . shorten 40
+  }
+
+-- the scratchpad's hidden workspace stays out of the bar
+mySB = statusBarProp "xmobar ~/.config/xmobar/xmobarrc"
+         (clickablePP (filterOutWsPP [scratchpadWorkspaceTag] myPP))
+
+------------------------------------------------------------------------
+
+main :: IO ()
+main = xmonad
+     . ewmhFullscreen . ewmh
+     . withSB mySB
+     . addDescrKeys' ((mod4Mask .|. shiftMask, xK_slash), cheatSheet) myKeys
+     $ def
+         { modMask            = mod4Mask
+         , terminal           = myTerminal
+         , workspaces         = myWorkspaces
+         , borderWidth        = 2
+         , normalBorderColor  = cBorder
+         , focusedBorderColor = cPurpleLight
+         , layoutHook         = myLayout
+         , manageHook         = myManageHook <> manageHook def
+         , handleEventHook    = trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
+         , startupHook        = myStartupHook
+         }

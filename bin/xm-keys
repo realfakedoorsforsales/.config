@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Shows the cheat sheet that xmonad writes (Super+Shift+/ or Super+F1)
+# in a centred floating Terminator window. Press q to close.
+file=${1:?usage: xm-keys FILE}
+exec terminator -u --classname=xm-keys -T 'xmonad keys' --geometry=1000x720 \
+  -x less -S -P 'xmonad keys  (q to close, / to search)' "$file"

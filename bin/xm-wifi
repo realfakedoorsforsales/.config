@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Wi-Fi through NetworkManager (nmcli).
+#   xm-wifi bar      print the xmobar segment (icon + network name)
+#   xm-wifi menu     pick a network in dmenu        (left click)
+#   xm-wifi toggle   turn the Wi-Fi radio on or off (right click)
+set -euo pipefail
+
+colour='#56d4dd'
+off='<fc=#555555>'$'\U000F092E''</fc>'     # wifi off
+
+glyph() { # signal 0..100
+  if (($1 >= 75)); then printf '\U000F0928'
+  elif (($1 >= 50)); then printf '\U000F0925'
+  elif (($1 >= 25)); then printf '\U000F0922'
+  else printf '\U000F091F'; fi
+}
+
+# xmobar would run markup hidden in an SSID; <raw/> shows it as plain text.
+raw() { printf '<raw=%d:%s/>' "${#1}" "$1"; }
+
+# nmcli -t escapes ':' and '\' in values; the SSID is always the last field.
+unescape() { local s=${1//\\:/:}; printf '%s' "${s//\\\\/\\}"; }
+
+case ${1:-bar} in
+  bar)
+    [[ $(nmcli radio wifi 2>/dev/null) == enabled ]] || { echo "$off"; exit 0; }
+    line=$(nmcli -t -f ACTIVE,SIGNAL,SSID dev wifi list --rescan no 2>/dev/null | grep -m1 '^yes:' || true)
+    if [[ -z $line ]]; then
+      echo "<fc=#555555>$(glyph 0)</fc>"
+      exit 0
+    fi
+    rest=${line#yes:}
+    signal=${rest%%:*}
+    ssid=$(unescape "${rest#*:}")
+    ((${#ssid} > 12)) && ssid="${ssid:0:11}…"
+    echo "<fc=$colour>$(glyph "$signal")</fc> $(raw "$ssid")" ;;
+
+  toggle)
+    if [[ $(nmcli radio wifi) == enabled ]]; then
+      nmcli radio wifi off && xm-notify network $'\U000F092E  Wi-Fi off'
+    else
+      nmcli radio wifi on && xm-notify network $'\U000F0928  Wi-Fi on'
+    fi ;;
+
+  menu)
+    declare -A ssid_of=() seen=()
+    entries=()
+    while IFS= read -r line; do
+      inuse=${line%%:*}; line=${line#*:}
+      signal=${line%%:*}; line=${line#*:}
+      security=${line%%:*}
+      ssid=$(unescape "${line#*:}")
+      [[ -z $ssid ]] && continue
+      [[ -n ${seen[$ssid]+x} ]] && continue   # one entry per network name
+      mark=' '; [[ $inuse == '*' ]] && mark='*'
+      lock=''; [[ -n $security && $security != -- ]] && lock=$'\U000F033E'
+      entry=$(printf '%s %-28s %3s%%  %s' "$mark" "$ssid" "$signal" "$lock")
+      ssid_of[$entry]=$ssid
+      seen[$ssid]=1
+      entries+=("$entry")
+    done < <(nmcli -t -f IN-USE,SIGNAL,SECURITY,SSID dev wifi list --rescan auto 2>/dev/null)
+
+    choice=$(printf '%s\n' "${entries[@]}" '  Turn Wi-Fi on/off' '  Open nmtui' |
+             xm-dmenu -l 15 -p 'Wi-Fi') || exit 0
+    case $choice in
+      '  Turn Wi-Fi on/off') exec "$0" toggle ;;
+      '  Open nmtui') exec terminator -x nmtui ;;
+    esac
+    ssid=${ssid_of[$choice]:-}
+    [[ -n $ssid ]] || exit 0
+    xm-notify network $'\U000F0928  Connecting…' "$(printf '%s' "$ssid")"
+    if nmcli -g NAME connection show | grep -Fxq -- "$ssid"; then
+      nmcli connection up id "$ssid" >/dev/null ||
+        xm-notify -u critical network $'\U000F092E  Could not connect' "$ssid"
+    elif nmcli dev wifi connect "$ssid" >/dev/null 2>&1; then
+      :   # open network, or the password is already stored
+    else
+      # new secured network: nmtui asks for the password
+      exec terminator -x nmtui-connect "$ssid"
+    fi ;;
+
+  *) echo "usage: xm-wifi bar|menu|toggle" >&2; exit 2 ;;
+esac
