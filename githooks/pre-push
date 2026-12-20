@@ -25,7 +25,7 @@ for sha in "${shas[@]}"; do
   git -C "$top" worktree add --quiet --force --detach "$tree" "$sha"
   echo "pre-push: testing $(git -C "$top" log -1 --format='%h %s' "$sha") (~50 s; skip once with --no-verify)" >&2
   status=0
-  "$tree/tests/run" >&2 || status=$?
+  "$tree/tests/run" -v >&2 || status=$?   # -v: each test's name and result as it runs
   cleanup
   if (( status != 0 )); then
     echo "pre-push: tests failed, push stopped. Run tests/run to see why; git push --no-verify skips this once." >&2
