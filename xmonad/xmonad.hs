@@ -62,7 +62,7 @@ myKeys c = keymap
 
       ^++^ section "Programs (Super+key)"
         [ ("M4-t", run "Telegram"           "telegram-desktop")
-        , ("M4-c", run "Claude"             "claude-desktop")
+        , ("M4-c", run "Claude"             "xm-claude")
         , ("M4-w", run "LibreWolf"          "librewolf")
         , ("M4-f", run "Nautilus"           "nautilus")
         , ("M4-s", run "Wallpaper picker"   "xm-wallpaper pick")

@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Starts the Claude desktop app (Super+C) with a white tray icon.
+# Claude picks a white icon when XDG_CURRENT_DESKTOP contains "GNOME", and
+# otherwise follows the light system theme: a black icon, invisible on the
+# black bar. The rest of the session stays "xmonad" (see ~/.xsessionrc).
+export XDG_CURRENT_DESKTOP=xmonad:GNOME
+exec claude-desktop "$@"

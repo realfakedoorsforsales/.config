@@ -98,6 +98,7 @@ closing the app you copied from (CopyQ puts the last item back).
 | `xm-bar` | Alt+B: close / bring back the bar and tray |
 | `xm-keys`, `xm-keys-hold` | cheat sheet: scrollable terminal / centred window while Ctrl+Shift+/ is held |
 | `xm-calendar`, `xm-battery` | clock and battery pop-ups |
+| `xm-claude` | starts Claude with its white tray icon (Super+C) |
 | `xm-nvrun` | run a program on the NVIDIA card (`xm-nvrun PROGRAM`) |
 | `xm-usb` | USB icon on the bar while a drive is in; open / mount / eject menu |
 | `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off |
