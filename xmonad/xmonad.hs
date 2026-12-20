@@ -55,17 +55,16 @@ myKeys c = keymap
         [ ("M-<F1>", cheatSheet keymap) ]
 
       ^++^ section "Programs (Super+key)"
-        [ ("M4-t", run "Terminator"         myTerminal)
+        [ ("M4-t", run "Telegram"           "telegram-desktop")
         , ("M4-c", run "Claude"             "claude-desktop")
         , ("M4-l", run "LibreWolf"          "librewolf")
         , ("M4-f", run "Firefox"            "firefox")
         , ("M4-n", run "Nautilus"           "nautilus")
-        , ("M4-g", run "Telegram"           "telegram-desktop")
         , ("M4-w", run "Wallpaper picker"   "xm-wallpaper pick")
         ]
 
       ^++^ section "Launcher and session"
-        [ ("M-S-<Return>", run "Terminal (xmonad default)" myTerminal)
+        [ ("M-S-<Return>", run "Terminator" myTerminal)
         , ("M-p",   run "Run a program (dmenu)"       "xm-dmenu run")
         , ("M-x",   run "Lock screen"                 "loginctl lock-session")
         , ("M-z",   run "Dim screen on/off"           "xm-dim toggle")

@@ -23,7 +23,8 @@ All shortcuts: **Alt+Shift+/** or **Alt+F1**. All xmonad defaults are kept, on A
 
 | Keys | Action |
 |---|---|
-| Super+t / c / l / f / n / g / w | Terminator / Claude / LibreWolf / Firefox / Nautilus / Telegram / wallpaper picker |
+| Super+t / c / l / f / n / w | Telegram / Claude / LibreWolf / Firefox / Nautilus / wallpaper picker |
+| Alt+Shift+Return | Terminator |
 | Super+Space | Keyboard layout us → by → ru (shown in the bar) |
 | Alt+p | dmenu: run an installed program |
 | Alt+Space / Alt+Shift+Space | Next window layout (tall, wide, full) / reset |
