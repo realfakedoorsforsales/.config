@@ -18,7 +18,7 @@ Config
                       ]
   , bgColor      = "#000000"
   , fgColor      = "#ffffff"
-  , position     = TopH 24
+  , position     = BottomH 24
   , lowerOnStart = True
   , persistent   = True
   , allDesktops  = True
