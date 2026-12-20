@@ -16,6 +16,7 @@ src=$(cd "$(dirname "$0")" && pwd)
 stamp=$(date +%Y%m%d-%H%M%S)
 
 packages=(
+  xserver-xorg-input-libinput         # keyboard + touchpad in X11 (Ubuntu ships Wayland-only)
   xmobar trayer dunst libnotify-bin   # bar, tray, pop-ups
   feh nsxiv flameshot                 # wallpaper (set, pick), screenshots
   xss-lock i3lock                     # idle dim/lock
@@ -82,7 +83,8 @@ chmod +x "$src/autorandr/postswitch"
 for d in xmonad xmobar dunst picom; do
   put "$src/$d" ~/.config/"$d"
 done
-mkdir -p ~/.config/gtk-3.0 ~/.config/gtk-4.0 ~/.config/autorandr ~/.icons/default
+mkdir -p ~/.config/gtk-3.0 ~/.config/gtk-4.0 ~/.config/autorandr ~/.config/autostart ~/.icons/default
+put "$src/autostart/picom.desktop" ~/.config/autostart/picom.desktop
 put "$src/gtk-3.0/settings.ini"   ~/.config/gtk-3.0/settings.ini
 put "$src/gtk-4.0/settings.ini"   ~/.config/gtk-4.0/settings.ini
 put "$src/autorandr/postswitch"   ~/.config/autorandr/postswitch

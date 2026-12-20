@@ -1,0 +1,7 @@
+# Overrides /etc/xdg/autostart/picom.desktop: picom is started by xmonad,
+# and must not start in GNOME (which has its own compositor).
+[Desktop Entry]
+Type=Application
+Name=picom
+Exec=picom
+Hidden=true
