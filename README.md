@@ -98,6 +98,7 @@ closing the app you copied from (CopyQ puts the last item back).
 | `xm-bar` | Alt+B: close / bring back the bar and tray |
 | `xm-keys`, `xm-keys-hold` | cheat sheet: scrollable terminal / centred window while Ctrl+Shift+/ is held |
 | `xm-calendar`, `xm-battery` | clock and battery pop-ups |
+| `xm-nvrun` | run a program on the NVIDIA card (`xm-nvrun PROGRAM`) |
 | `xm-usb` | USB icon on the bar while a drive is in; open / mount / eject menu |
 | `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off |
 | `xm-wallpaper` | feh + nsxiv: pick (m to mark, q to apply), random, restore at login; images in `~/Pictures/Wallpapers` |
@@ -120,6 +121,9 @@ plugged in, a USB icon on the bar opens a menu to open, mount or eject it
 - **Brightness:** `install.sh` adds you to group `video` and a udev rule
   that makes the keyboard light writable by `video` too (not `input`, which
   can read raw keystrokes). Log out and back in once after that.
-- **NVIDIA:** `prime-select nvidia` renders everything on the NVIDIA card
-  from the next login (more battery). The driver's kernel module comes from
+- **NVIDIA:** on-demand mode (`prime-select on-demand`): AMD draws the
+  desktop, NVIDIA sleeps until a program is started with `xm-nvrun`. In
+  `nvidia` mode everything renders on NVIDIA (laggy here, more battery);
+  `~/.xsessionrc` then routes its picture to the panel, or the screen stays
+  black. The kernel module comes from
   `linux-modules-nvidia-595-open-generic-hwe-26.04`, which follows kernel updates.

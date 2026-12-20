@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# Run a program on the NVIDIA card (on-demand mode: everything else stays on
+# AMD, and NVIDIA sleeps until something like this wakes it).
+#   xm-nvrun PROGRAM [ARGS...]      e.g. xm-nvrun steam, xm-nvrun glxgears
+(($#)) || { echo "usage: xm-nvrun PROGRAM [ARGS...]" >&2; exit 2; }
+export __NV_PRIME_RENDER_OFFLOAD=1          # OpenGL through NVIDIA
+export __GLX_VENDOR_LIBRARY_NAME=nvidia
+export __VK_LAYER_NV_optimus=NVIDIA_only    # Vulkan through NVIDIA
+exec "$@"
