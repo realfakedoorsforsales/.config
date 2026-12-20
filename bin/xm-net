@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Download/upload speed for xmobar, each value centred in a fixed 8-character
+# slot (xmobar's own Network monitor can only pad left or right).
+# Run once a second by xmobar: compares the interface's byte counters with the
+# previous run, saved in $XDG_RUNTIME_DIR. Uses the interface your internet
+# traffic currently leaves through (Wi-Fi, cable, VPN), wlp3s0 if offline.
+width=8
+state=${XDG_RUNTIME_DIR:-/tmp}/xm-net.state
+
+dev=$(ip -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p')
+[[ -d /sys/class/net/${dev:-x} ]] || dev=wlp3s0
+read -r rx < "/sys/class/net/$dev/statistics/rx_bytes" 2>/dev/null || rx=0
+read -r tx < "/sys/class/net/$dev/statistics/tx_bytes" 2>/dev/null || tx=0
+now=$(date +%s%N)
+
+[[ -r $state ]] && read -r pdev pnow prx ptx < "$state"
+echo "$dev $now $rx $tx" > "$state"
+
+human() { # bytes-per-second
+  local b=$1
+  if ((b < 1024)); then echo "${b}B/s"
+  elif ((b < 1024 * 1024)); then echo "$((b / 1024))KB/s"
+  else printf '%d.%dMB/s\n' $((b / 1048576)) $((b * 10 / 1048576 % 10)); fi
+}
+
+centre() { # text
+  local t=$1 pad=$((width - ${#1}))
+  ((pad < 0)) && pad=0
+  local left=$((pad / 2)) right=$((pad - pad / 2))
+  printf '%*s%s%*s' "$left" '' "$t" "$right" ''
+}
+
+if [[ $pdev == "$dev" && -n $pnow ]] && ((now > pnow)); then
+  ms=$(((now - pnow) / 1000000))
+  ((ms > 0)) || ms=1
+  down=$(human $(((rx - prx) * 1000 / ms)))
+  up=$(human $(((tx - ptx) * 1000 / ms)))
+else
+  down=0B/s up=0B/s   # first run, or the interface changed
+fi
+
+ic='<fn=1><fc=#f778ba>'
+echo "${ic}"$'\U000F01DA'"</fc></fn>$(centre "$down") ${ic}"$'\U000F0552'"</fc></fn>$(centre "$up")"

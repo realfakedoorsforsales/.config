@@ -7,7 +7,7 @@ set -u
 i3lock_opts=(-c 000000 -e -f)
 
 reset_layout() {
-  # Back to the first layout (us), or a password typed in by/ru would fail.
+  # Back to the first layout (gb), or a password typed in by/ru would fail.
   # Re-applying the current layouts and options always selects the first one.
   local layout options
   layout=$(setxkbmap -query | awk '/^layout/ { print $2 }')

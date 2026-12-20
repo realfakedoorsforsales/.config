@@ -1,0 +1,13 @@
+# Sourced by Ubuntu's Xsession on X11 logins (GNOME on Wayland doesn't read it).
+# Installed to ~/.xsessionrc.
+#
+# In the XMonad session, name the desktop "xmonad". Otherwise the session
+# claims to be GNOME, the desktop portal picks its GNOME backend, that backend
+# waits forever for GNOME Shell, and snap apps (Telegram, Firefox) hang at
+# startup. xdg-desktop-portal/xmonad-portals.conf points it at the GTK backend.
+if [ "$DESKTOP_SESSION" = xmonad ] || [ "$GDMSESSION" = xmonad ]; then
+  XDG_CURRENT_DESKTOP=xmonad
+  export XDG_CURRENT_DESKTOP
+  # Ubuntu already handed the old value to D-Bus before this file runs.
+  dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP 2>/dev/null
+fi

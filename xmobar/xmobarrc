@@ -2,7 +2,7 @@
 -- one colour per status icon. Scripts it calls: ~/.local/bin/xm-*.
 --
 -- Clicks:  λ             run a program (dmenu)
---          cpu / mem     htop
+--          cpu / mem     btop
 --          Wi-Fi         left: pick a network   right: radio on/off
 --          Bluetooth     left: connect a device right: power on/off
 --          IP address    copy it to the clipboard
@@ -19,6 +19,7 @@ Config
   , bgColor      = "#000000"
   , fgColor      = "#ffffff"
   , position     = BottomH 24
+  , overrideRedirect = False   -- a normal dock, so xmonad keeps windows off it
   , lowerOnStart = True
   , persistent   = True
   , allDesktops  = True
@@ -31,17 +32,22 @@ Config
       , Run Memory
           [ "-t", "<fn=1><fc=#f2cc60>\xf035b</fc></fn> <usedratio>%"
           , "-p", "2", "-H", "85", "--high", "#ff7b72" ] 20
-      , Run Network "wlp3s0"
-          [ "-t", "<fn=1><fc=#f778ba>\xf01da</fc></fn><rx> <fn=1><fc=#f778ba>\xf0552</fc></fn><tx>"
-          , "-S", "True", "-m", "7", "-a", "r" ] 10
+      -- Experiment: xm-net centres the speeds (xmobar's Network monitor can't).
+      -- To go back: delete the xm-net line, uncomment the Network block, and
+      -- change %net% back to %wlp3s0% in the template.
+      , Run Com "xm-net" [] "net" 10
+--    , Run Network "wlp3s0"
+--        [ "-t", "<fn=1><fc=#f778ba>\xf01da</fc></fn><rx> <fn=1><fc=#f778ba>\xf0552</fc></fn><tx>"
+--        -- fixed 8-character width: the items to the left don't shift
+--        , "-S", "True", "-m", "8", "-M", "8", "-a", "l" ] 10
       , Run Com "xm-ip"     ["bar"] "ip"   50
       , Run Com "xm-wifi"   ["bar"] "wifi" 50
       , Run Com "xm-bt"     ["bar"] "bt"   50
       , Run Com "xm-volume" ["bar"] "vol"  10
       , Run Com "xm-power"  ["bar"] "power" 50
-      , Run Kbd [("us", "US"), ("by", "BY"), ("ru", "RU")]
+      , Run Kbd [("gb", "GB"), ("by", "BY"), ("ru", "RU")]
       , Run BatteryP ["BAT0"]
-          [ "-t", "<acstatus><left>%"
+          [ "-t", "<acstatus><left>%", "-p", "3"
           , "-L", "20", "-H", "80"
           , "--low", "#ff7b72", "--normal", "#f2cc60", "--high", "#7ee787"
           , "--"
@@ -55,15 +61,15 @@ Config
   , sepChar  = "%"
   , alignSep = "}{"
   , template =
-      " <action=`xm-dmenu run`><fn=2><fc=#8f4e8b>\xe61f</fc></fn></action>  %UnsafeXMonadLog%\
+      " <action=`xm-dmenu run`><fn=2><fc=#8f4e8b></fc></fn></action>  %UnsafeXMonadLog%\
       \ }{\
-      \<action=`terminator -x htop`>%cpu%</action>  %gpu%  <action=`terminator -x htop`>%memory%</action>  %wlp3s0%\
+      \<action=`terminator -x btop`>%cpu%</action>  %gpu%  <action=`terminator -x btop`>%memory%</action>  %net%\
       \  <fc=#453a62>|</fc>  \
       \<action=`xm-ip copy`>%ip%</action>  \
       \<action=`xm-wifi menu` button=1><action=`xm-wifi toggle` button=3>%wifi%</action></action>  \
       \<action=`xm-bt menu` button=1><action=`xm-bt toggle` button=3>%bt%</action></action>  \
       \<action=`xm-volume mute` button=1><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%vol%</action></action></action>  \
-      \<fn=1><fc=#8f4e8b>\xf030c</fc></fn> %kbd%  \
+      \<fn=1><fc=#8f4e8b>󰌌</fc></fn> %kbd%  \
       \%battery%  \
       \<action=`xm-power cycle`><fn=1>%power%</fn></action>\
       \  <fc=#453a62>|</fc>  %date% %_XMONAD_TRAYPAD%"

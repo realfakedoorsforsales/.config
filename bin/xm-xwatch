@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Watches two things in X that nothing else reports. Started by xm-events.
+
+1. Keyboard layout (gb/by/ru, Super+Space): shows a pop-up on every change.
+2. Clipboard: on X11 the copied data lives in the app you copied from, so it
+   disappears when that app closes. When the clipboard is left with no owner,
+   CopyQ puts the last copied item back (it saved every format at copy time).
+
+Asks X directly through libX11, 4 times a second; no extra packages.
+"""
+import ctypes
+import subprocess
+import time
+
+POLL = 0.25            # seconds
+RESTORE_PAUSE = 3.0    # don't retry a failed clipboard restore more often
+
+NAMES = {"gb": "English (UK)", "us": "English (US)", "by": "Belarusian", "ru": "Russian"}
+KBD_ICON = "\U000F030C"
+
+
+class XkbStateRec(ctypes.Structure):
+    _fields_ = [
+        ("group", ctypes.c_ubyte), ("locked_group", ctypes.c_ubyte),
+        ("base_group", ctypes.c_ushort), ("latched_group", ctypes.c_ushort),
+        ("mods", ctypes.c_ubyte), ("base_mods", ctypes.c_ubyte),
+        ("latched_mods", ctypes.c_ubyte), ("locked_mods", ctypes.c_ubyte),
+        ("compat_state", ctypes.c_ubyte), ("grab_mods", ctypes.c_ubyte),
+        ("compat_grab_mods", ctypes.c_ubyte), ("lookup_mods", ctypes.c_ubyte),
+        ("compat_lookup_mods", ctypes.c_ubyte), ("ptr_buttons", ctypes.c_ushort),
+    ]
+
+
+x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(XkbStateRec)]
+x11.XInternAtom.restype = ctypes.c_ulong
+x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+x11.XGetSelectionOwner.restype = ctypes.c_ulong
+x11.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XkbQueryExtension.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_int)] * 5
+
+XKB_USE_CORE_KBD = 0x0100
+
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def layouts():
+    r = run("setxkbmap", "-query")
+    for line in (r.stdout if r else "").splitlines():
+        if line.startswith("layout:"):
+            return line.split()[1].split(",")
+    return []
+
+
+def main():
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        raise SystemExit("xm-xwatch: cannot open the X display")
+    # XkbGetState reports nothing until XKB is set up on this connection
+    opcode, event, error = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+    major, minor = ctypes.c_int(1), ctypes.c_int(0)
+    if not x11.XkbQueryExtension(dpy, ctypes.byref(opcode), ctypes.byref(event),
+                                 ctypes.byref(error), ctypes.byref(major), ctypes.byref(minor)):
+        raise SystemExit("xm-xwatch: the X server has no XKB extension")
+    clipboard = x11.XInternAtom(dpy, b"CLIPBOARD", 0)
+    state = XkbStateRec()
+
+    x11.XkbGetState(dpy, XKB_USE_CORE_KBD, ctypes.byref(state))
+    group = state.group
+    last_restore = time.monotonic()   # give CopyQ time to start at login
+
+    while True:
+        time.sleep(POLL)
+
+        x11.XkbGetState(dpy, XKB_USE_CORE_KBD, ctypes.byref(state))
+        if state.group != group:
+            group = state.group
+            names = layouts()
+            code = names[group] if group < len(names) else str(group + 1)
+            run("xm-notify", "kbdlayout", f"{KBD_ICON}  {code.upper()}",
+                NAMES.get(code, ""))
+
+        if x11.XGetSelectionOwner(dpy, clipboard) == 0:
+            now = time.monotonic()
+            if now - last_restore >= RESTORE_PAUSE:
+                last_restore = now
+                run("copyq", "select", "0")   # last item back on the clipboard
+
+
+if __name__ == "__main__":
+    main()

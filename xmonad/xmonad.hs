@@ -6,12 +6,12 @@
 import XMonad
 import XMonad.Actions.CycleWS (nextWS, prevWS, shiftToNext, shiftToPrev)
 import XMonad.Hooks.EwmhDesktops (ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
-import XMonad.Hooks.ManageDocks (ToggleStruts (..), avoidStruts)
+import XMonad.Hooks.ManageDocks (ToggleStruts (..), avoidStruts, docks)
 import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog)
 import XMonad.Hooks.StatusBar (statusBarProp, withSB)
 import XMonad.Hooks.StatusBar.PP
-import XMonad.Layout.NoBorders (smartBorders)
-import XMonad.Layout.Renamed (Rename (Replace), renamed)
+import XMonad.Layout.NoBorders (Ambiguity (OnlyScreenFloat), lessBorders)
+import XMonad.Layout.Renamed (Rename (CutWordsLeft, Replace), renamed)
 import XMonad.Layout.Spacing (Border (..), spacingRaw)
 import XMonad.Util.ClickableWorkspaces (clickablePP)
 import XMonad.Util.EZConfig (mkNamedKeymap)
@@ -21,6 +21,7 @@ import XMonad.Util.NamedScratchpad
 import XMonad.Util.SpawnOnce (spawnOnce)
 
 import qualified XMonad.StackSet as W
+import Data.Char (toUpper)
 import Data.Maybe (fromMaybe)
 import System.Environment (lookupEnv)
 import System.Exit (exitSuccess)
@@ -53,7 +54,7 @@ myKeys c = keymap
     run name cmd = addName name (spawn cmd)
 
     keymap =
-      section "Help  (keyboard layout us/by/ru: Super+Space)"
+      section "Help  (keyboard layout gb/by/ru: Super+Space)"
         [ ("M-<F1>", cheatSheet keymap) ]
 
       ^++^ section "Programs (Super+key)"
@@ -175,12 +176,14 @@ scratchpads =
   ]
 
 ------------------------------------------------------------------------
--- Layouts: tall, wide, full. Windows tile by default. A 6 px gap around
--- every window and the screen edge; no gap or border when a window is alone.
+-- Layouts: tall, wide, full. Windows tile by default, always with a border
+-- and a 6 px gap around every window and along the screen edge, even when
+-- a window is alone. Only real fullscreen windows (video) lose the border.
 
-myLayout = avoidStruts . smartBorders . gaps $ tall ||| wide ||| full
+myLayout = avoidStruts . lessBorders OnlyScreenFloat . gaps $ tall ||| wide ||| full
   where
-    gaps  = spacingRaw True (Border 6 6 6 6) True (Border 6 6 6 6) True
+    -- the gaps add "Spacing" before the layout name; drop it for the bar
+    gaps  = renamed [CutWordsLeft 1] . spacingRaw False (Border 6 6 6 6) True (Border 6 6 6 6) True
     tiled = Tall 1 (3 / 100) (1 / 2)
     tall  = renamed [Replace "[]="] tiled
     wide  = renamed [Replace "TTT"] (Mirror tiled)
@@ -198,12 +201,15 @@ myManageHook = composeAll
   , className =? "copyq"     --> doCenterFloat
   ] <> namedScratchpadManageHook scratchpads
 
--- Terminator is set to open fullscreen (for GNOME). Here it tiles like
--- everything else; other apps (video, browsers) still go fullscreen.
+-- Apps that ask for fullscreen on their own when they open (Terminator's
+-- config, Claude remembering it from GNOME) tile instead. Others (video,
+-- browsers) still go fullscreen when you ask them to.
 fullscreenHook :: ManageHook
 fullscreenHook = do
-  terminator <- className =? "Terminator"
-  if terminator then idHook else doFullFloat
+  cls <- className
+  if cls `elem` tileInsteadOfFullscreen then idHook else doFullFloat
+  where
+    tileInsteadOfFullscreen = ["Terminator", "com.anthropic.Claude"]
 
 ------------------------------------------------------------------------
 -- Autostart. spawnOnce: not started again on xmonad restart.
@@ -218,6 +224,7 @@ myStartupHook = do
   -- dim after 5 min idle, lock 60 s later; screen off after 10 min
   spawnOnce "xset s 300 60; xset dpms 600 600 600; xss-lock -n 'xm-dim idle' --transfer-sleep-lock -- xm-lock"
   spawnOnce "xm-tray"
+  spawn "sleep 2; xm-tray raise"   -- every start and restart: tray above the bar
   spawnOnce "sleep 2; copyq"   -- after the tray, so its icon lands there
 
 ------------------------------------------------------------------------
@@ -225,18 +232,40 @@ myStartupHook = do
 
 myPP :: PP
 myPP = def
-  { ppCurrent         = xmobarColor cWhite cPurple . pad
-  , ppVisible         = xmobarColor cWhite "" . wrap "(" ")"
-  , ppHidden          = xmobarColor cWhite "" . pad
-  , ppHiddenNoWindows = xmobarColor cGrey "" . pad
-  , ppUrgent          = xmobarColor cRed "" . wrap "!" "!"
+  { -- the spaces go into the name itself, so clickablePP makes the whole
+    -- cell clickable, not just the digit
+    ppRename          = \name _ -> pad name
+  , ppCurrent         = xmobarColor cWhite cPurple
+  , ppVisible         = xmobarColor cWhite cPurpleDark   -- shown on another monitor
+  , ppHidden          = xmobarColor cWhite ""
+  , ppHiddenNoWindows = xmobarColor cGrey ""
+  , ppUrgent          = xmobarColor cWhite cRed
   , ppSep             = xmobarColor cPurpleDark "" "  |  "
   , ppWsSep           = ""
   , ppLayout          = xmobarColor cPurpleLight ""
-  , ppTitle           = xmobarColor "#cccccc" "" . xmobarRaw . shorten 40
+  , ppOrder           = \parts -> case parts of
+                          ws : layout : _title : extras -> ws : layout : extras
+                          other                         -> other
+  , ppExtras          = [programName]
   }
 
 -- the scratchpad's hidden workspace stays out of the bar
+-- The focused window's program, from its app class instead of its title:
+-- "com.anthropic.Claude" -> "Claude", "org.gnome.Nautilus" -> "Nautilus".
+programName :: X (Maybe String)
+programName = withWindowSet $ \ws -> case W.peek ws of
+  Nothing -> pure Nothing
+  Just w  -> do
+    cls <- runQuery className w
+    let name = tidy cls
+    winTitle <- runQuery title w
+    pure . Just . xmobarColor "#cccccc" "" . xmobarRaw . shorten 30 $
+      if null name then winTitle else name
+  where
+    tidy = capitalise . reverse . takeWhile (/= '.') . reverse
+    capitalise (c : cs) = toUpper c : cs
+    capitalise []       = []
+
 mySB = statusBarProp "xmobar ~/.config/xmobar/xmobarrc"
          (clickablePP (filterOutWsPP [scratchpadWorkspaceTag] myPP))
 
@@ -245,6 +274,7 @@ mySB = statusBarProp "xmobar ~/.config/xmobar/xmobarrc"
 main :: IO ()
 main = xmonad
      . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
+     . docks          -- keeps windows off the bar and tray
      . withSB mySB
      . addDescrKeys' ((mod1Mask .|. shiftMask, xK_slash), cheatSheet) myKeys
      $ def

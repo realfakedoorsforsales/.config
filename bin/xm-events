@@ -6,6 +6,7 @@
 #   brightness, kbd     sysfs, every 1 s    (backlight changes send no events)
 #   battery, charger    sysfs, every 5 s
 #   Bluetooth devices   bluetoothctl, every 5 s
+#   keyboard layout     xm-xwatch (also keeps the clipboard alive)
 # Started once by xmonad; a lock file keeps it to a single copy.
 set -u
 
@@ -123,4 +124,5 @@ poll() {
 watch_volume &
 watch_network &
 poll &
+xm-xwatch &   # keyboard layout pop-up, clipboard kept after the source app closes
 wait

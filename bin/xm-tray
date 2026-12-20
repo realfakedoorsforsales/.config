@@ -2,6 +2,12 @@
 # System tray (trayer) at the right end of the bar.
 #   xm-tray           start it (login)
 #   xm-tray restart   after a monitor change, so it lands on the right screen
+#   xm-tray raise     put the tray back above the bar (xmonad runs this after
+#                     every start/restart; the bar would otherwise hide it)
+if [[ ${1:-} == raise ]]; then
+  for w in $(xdotool search --classname '^panel$' 2>/dev/null); do xdotool windowraise "$w"; done
+  exit 0
+fi
 [[ ${1:-} == restart ]] && { pkill -x trayer; sleep 0.3; }
 pgrep -x trayer >/dev/null && exit 0
 exec trayer --edge bottom --align right --widthtype request --height 24 \

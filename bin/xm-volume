@@ -42,7 +42,8 @@ case ${1:-notify} in
   notify) notify ;;
   bar)
     read -r pct muted < <(read_volume "$sink") || { echo "<fc=#555555>$(glyph 0 1)</fc>"; exit 0; }
-    if ((muted)); then echo "<fc=#555555>$(glyph "$pct" 1) $pct%</fc>"
-    else echo "<fc=#d2a8ff>$(glyph "$pct" 0)</fc> $pct%"; fi ;;
+    printf -v num '%3s' "$pct"   # fixed width: the bar doesn't shift at 9% or 100%
+    if ((muted)); then echo "<fc=#555555>$(glyph "$pct" 1) $num%</fc>"
+    else echo "<fc=#d2a8ff>$(glyph "$pct" 0)</fc> $num%"; fi ;;
   *) echo "usage: xm-volume up|down|mute|mic|notify|bar" >&2; exit 2 ;;
 esac

@@ -1,24 +1,57 @@
 #!/usr/bin/env bash
-# GPU load for xmobar.
-# AMD integrated GPU: read from sysfs (costs nothing).
-# NVIDIA GPU: shown only while it's already awake. Calling nvidia-smi on a
+# GPU segment for xmobar: AMD (integrated) and NVIDIA (discrete), each with
+# its load, or why it isn't working:
+#   12%    working, with its load
+#   zzz    driver loaded, card powered down to save battery
+#   off    disabled: no driver loaded, or card not on the PCI bus
+#   err    nvidia-smi failed
+# nvidia-smi only runs while the NVIDIA card is already awake: calling it on a
 # sleeping card would wake it up and drain the battery.
-glyph=$'\U000F08AE'
-out=""
+# Widths are fixed so the bar doesn't shift when a value or state changes.
 
-for f in /sys/class/drm/card*/device/gpu_busy_percent; do
-  [[ -r $f ]] && { out="$(<"$f")%"; break; }
-done
+grey='#555555'
+# vendor logos (xmobar/icons/); text if an icon file is missing
+icons=$HOME/.config/xmobar/icons
+if [[ -r $icons/amd.xpm ]];    then amd_label="<icon=$icons/amd.xpm/>";    else amd_label='<fc=#ff7b72>AMD</fc>'; fi
+if [[ -r $icons/nvidia.xpm ]]; then nv_label="<icon=$icons/nvidia.xpm/>"; else nv_label='<fc=#76b900>NV</fc>'; fi
 
-for dev in /sys/bus/pci/devices/*; do
-  [[ $(<"$dev/vendor") == 0x10de && $(<"$dev/class") == 0x03* ]] || continue
-  if [[ $(<"$dev/power/runtime_status") == active ]] && command -v nvidia-smi >/dev/null; then
-    nv=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -1)
-    nv=${nv// /}
-    # only a number counts: without the driver nvidia-smi prints an error
-    [[ $nv =~ ^[0-9]+$ ]] && out+="${out:+ }<fc=#76b900>nv</fc> $nv%"
-  fi
-  break
-done
+# first PCI display device from this vendor
+find_gpu() { # vendor-id
+  local dev
+  for dev in /sys/bus/pci/devices/*; do
+    [[ $(<"$dev/vendor") == "$1" && $(<"$dev/class") == 0x03* ]] && { echo "$dev"; return; }
+  done
+}
 
-echo "<fc=#ff9e64>$glyph</fc> ${out:-n/a}"
+driver_of() { [[ -L $1/driver ]] && basename "$(readlink "$1/driver")"; }
+
+state() { printf "<fc=$grey>%4s</fc>" "$1"; }   # a state instead of a number
+load()  { printf '%3s%%' "$1"; }                 # "  7%", " 12%", "100%"
+
+amd() {
+  local dev; dev=$(find_gpu 0x1002)
+  [[ -n $dev ]] || { state off; return; }
+  [[ $(driver_of "$dev") == amdgpu && -r $dev/gpu_busy_percent ]] || { state off; return; }
+  load "$(<"$dev/gpu_busy_percent")"
+}
+
+nvidia() {
+  local dev drv nv; dev=$(find_gpu 0x10de)
+  [[ -n $dev ]] || { state off; return; }
+  drv=$(driver_of "$dev")
+  case $drv in
+    '')      state off ;;
+    nouveau) state nouv ;;
+    nvidia)
+      if [[ $(<"$dev/power/runtime_status") == suspended ]]; then
+        state zzz
+      else
+        nv=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -1)
+        nv=${nv// /}
+        if [[ $nv =~ ^[0-9]+$ ]]; then load "$nv"; else state err; fi
+      fi ;;
+    *)       state "${drv:0:4}" ;;
+  esac
+}
+
+echo "$amd_label $(amd)  $nv_label $(nvidia)"

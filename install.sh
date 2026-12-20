@@ -4,6 +4,8 @@
 #   gtk-3.0/ gtk-4.0/ settings.ini  -> ~/.config/gtk-*/ (other files there kept)
 #   autorandr/postswitch            -> ~/.config/autorandr/ (saved profiles kept)
 #   x11/Xresources, cursor theme    -> ~/.Xresources, ~/.icons/default/
+#   x11/xsessionrc                  -> ~/.xsessionrc (names the session "xmonad")
+#   xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
 #   x11/xorg.conf.d/*               -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
 #   bin/xm-*                        -> ~/.local/bin/
 # An existing, different file or folder is moved to NAME.bak-DATE first.
@@ -21,7 +23,7 @@ packages=(
   feh nsxiv flameshot                 # wallpaper (set, pick), screenshots
   xss-lock i3lock                     # idle dim/lock
   brightnessctl playerctl pulseaudio-utils x11-xserver-utils x11-utils xdotool
-  htop
+  btop
   picom autorandr gammastep copyq     # no tearing, monitors, night light, clipboard
 )
 
@@ -89,6 +91,9 @@ put "$src/gtk-3.0/settings.ini"   ~/.config/gtk-3.0/settings.ini
 put "$src/gtk-4.0/settings.ini"   ~/.config/gtk-4.0/settings.ini
 put "$src/autorandr/postswitch"   ~/.config/autorandr/postswitch
 put "$src/x11/Xresources"         ~/.Xresources
+put "$src/x11/xsessionrc"         ~/.xsessionrc
+mkdir -p ~/.config/xdg-desktop-portal
+put "$src/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf
 put "$src/x11/cursor-index.theme" ~/.icons/default/index.theme
 for f in "$src"/bin/xm-*; do
   put "$f" ~/.local/bin/"$(basename "$f")"

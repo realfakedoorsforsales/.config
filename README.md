@@ -25,7 +25,7 @@ All shortcuts: **Alt+Shift+/** or **Alt+F1**. All xmonad defaults are kept, on A
 |---|---|
 | Super+t / c / w / f / s | Telegram / Claude / LibreWolf / Nautilus (files) / wallpaper picker |
 | Alt+Shift+Return | Terminator |
-| Super+Space | Keyboard layout us → by → ru (shown in the bar) |
+| Super+Space | Keyboard layout gb → by → ru (shown in the bar) |
 | Alt+p | dmenu: run an installed program |
 | Alt+Space / Alt+Shift+Space | Next window layout (tall, wide, full) / reset |
 | Alt+h / Alt+l | Shrink / grow the main window area |
@@ -47,10 +47,10 @@ All shortcuts: **Alt+Shift+/** or **Alt+F1**. All xmonad defaults are kept, on A
 
 ## Windows
 
-New windows tile (tall layout first). Each window has a 2 px border, purple
+New windows tile (tall layout first). Every window has a 2 px border, purple
 when focused and grey otherwise, and a 6 px gap separates windows and the
-screen edge; a window alone on a workspace gets neither. Terminator is set to
-open fullscreen for GNOME, but tiles here; video and browsers still go
+screen edge, even when a window is alone. Terminator and Claude ask for
+fullscreen when they open; here they tile. Video and browsers still go
 fullscreen. Copy and paste: Ctrl+C / Ctrl+V in apps, Ctrl+Shift+C / Ctrl+Shift+V
 in Terminator (Ctrl+C there stops the running command).
 
