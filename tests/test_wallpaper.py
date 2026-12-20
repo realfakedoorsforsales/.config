@@ -1,6 +1,7 @@
 """xm-wallpaper (next / prev / pick / restore) and the crossfade."""
 import ctypes
 import fcntl
+import subprocess
 import threading
 import time
 import unittest
@@ -220,6 +221,48 @@ class Fade(WallpaperCase):
         self.assertIsNone(self.target())
         with open(self.sb.run_dir / "xm-wallpaper" / "fade.lock") as f:
             fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)   # no fade left running
+
+    def test_wallpaper_pixmap_stays_valid_while_others_read_it(self):
+        """xmobar (see-through) and picom read _XROOTPMAP_ID and use that
+        pixmap a moment later. A fade freed each frame at once, and xmobar
+        died on one it had just read (BadDrawable)."""
+        self.wallpaper("next")
+        x = X11(self.x.display)
+        self.addCleanup(x.close)
+        reads, gone, stop = [0], [], threading.Event()
+
+        def reader():
+            while not stop.is_set():
+                pm = self.x.window_id_prop("_XROOTPMAP_ID")
+                time.sleep(0.003)   # xmobar's moment between reading and drawing
+                if pm:
+                    reads[0] += 1
+                    if not x.pixmap_exists(pm):
+                        gone.append(pm)
+        t = threading.Thread(target=reader)
+        t.start()
+        for _ in range(2):
+            self.wallpaper("next")
+        stop.set()
+        t.join()
+        self.assertGreater(reads[0], 50)
+        self.assertEqual(gone, [], f"{len(gone)} of {reads[0]} reads found the pixmap already freed")
+
+    def test_see_through_xmobar_survives_fades(self):
+        rc = self.sb.root / "xmobarrc"   # alpha like yours; redraws 10 times a second
+        rc.write_text('Config { font = "monospace 10", bgColor = "#000000", fgColor = "#ffffff", '
+                      'alpha = 217, position = BottomH 24, '
+                      'commands = [Run Com "date" ["+%N"] "ns" 1], template = "%ns%" }\n')
+        bar = self.sb.popen("/usr/bin/xmobar", rc, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE, text=True)
+        self.addCleanup(bar.wait, 5)
+        self.addCleanup(lambda: bar.poll() is None and bar.terminate())
+        time.sleep(1)
+        self.assertIsNone(bar.poll(), "xmobar did not start")
+        for n in range(5):
+            self.wallpaper("next")
+            if bar.poll() is not None:
+                self.fail(f"xmobar died during fade {n + 1}: " + bar.stderr.read().strip()[:200])
 
     def test_lock_screen_image_is_the_wallpaper_darkened(self):
         self.wallpaper("next")

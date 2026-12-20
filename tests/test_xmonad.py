@@ -1,8 +1,13 @@
 """Your xmonad.hs, running in a hidden Xvfb screen with stand-in windows.
 Nothing here touches your own session."""
+import subprocess
+import threading
 import time
 import unittest
 
+from PIL import ImageGrab
+
+from live_screen import MAGENTA, VIDEO, near, pixels
 from xmtest import SCREEN, Sandbox, Window, Xmonad, Xvfb, bindings, wait_for, xdotool_key
 
 FOCUSED, UNFOCUSED = (0xC6, 0x78, 0xDD), (0x3B, 0x3B, 0x3B)
@@ -147,6 +152,46 @@ class Fullscreen(XmonadCase):
         time.sleep(0.3)
         self.assertFalse(self.tiled.mapped())
         self.assertTrue(self.video.mapped())
+
+
+class FlashThroughPicom(XmonadCase):
+    """What you saw, through a real picom: coming back to a workspace with a
+    fullscreen video, the window behind flashed for a frame or two. Stand-ins
+    are 32-bit windows like LibreWolf's (see-through until painted), and the
+    "video" repaints 150 ms late. Fails without hideBehindFullscreen."""
+
+    def test_window_behind_never_shows(self):
+        picom = subprocess.Popen(["/usr/bin/picom", "--backend", "xrender", "--config", "/dev/null"],
+                                 env=self.sb.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(picom.wait, 5)
+        self.addCleanup(picom.terminate)
+        time.sleep(0.5)
+        self.assertIsNone(picom.poll(), "picom did not start")
+        self.window(cls="behind", colour="ff00ff", paint_delay=0, argb=True)
+        video = self.window(cls="video", colour="103020", paint_delay=150, argb=True)
+        video.fullscreen(True)
+        wait_for(lambda: self.is_fullscreen(video), what="fullscreen")
+        strip = (0, SCREEN[1] // 2, SCREEN[0], SCREEN[1] // 2 + 2)
+        for n in range(3):
+            self.x.key("alt+2")
+            wait_for(lambda: self.x.current_ws() == 1)
+            time.sleep(0.2)
+            seen, stop = [], threading.Event()
+
+            def grab():
+                while not stop.is_set():
+                    seen.append(ImageGrab.grab(bbox=strip, xdisplay=self.x.display))
+            t = threading.Thread(target=grab)
+            t.start()
+            self.x.key("alt+1")
+            time.sleep(0.4)
+            stop.set()
+            t.join()
+            with self.subTest(round=n):
+                self.assertGreater(len(seen), 20, "screen grabs too slow to see a flash")
+                flashed = sum(any(near(p, MAGENTA) for p in pixels(im)) for im in seen)
+                self.assertEqual(flashed, 0, f"the window behind showed in {flashed} of {len(seen)} grabs")
+                self.assertTrue(near(seen[-1].getpixel((SCREEN[0] // 2, 0)), VIDEO), "video never drawn")
 
 
 class AskingForFullscreenAtStart(XmonadCase):

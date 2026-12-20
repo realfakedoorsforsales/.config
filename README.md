@@ -130,7 +130,7 @@ plugged in, a USB icon on the bar opens a menu to open, mount or eject it
 tests/run
 ```
 
-About 70 tests, ~30 s (the first run also builds `xmonad.hs`, ~1 min). They never
+About 70 tests, ~50 s (the first run also builds `xmonad.hs`, ~1 min). They never
 touch your desktop: X tests start a hidden X server of their own (Xvfb), and every
 program that could reach your session (lock, pop-ups, bar, tray, apps, `pkill`)
 is replaced by a stub that only records what would have run.
@@ -138,8 +138,8 @@ is replaced by a stub that only records what would have run.
 | File | Checks |
 |---|---|
 | `test_static.py` | shellcheck, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, README keys all bound, settings you chose (picom, bar/tray match, Claude pop-ups 30 s) |
-| `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), Terminator/Claude tile when they ask for fullscreen, dialogs float |
-| `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, the lock-screen image |
+| `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float |
+| `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image |
 | `test_lock.py` | Alt+L with and without xss-lock, pop-ups paused, layout reset to gb, the sleep lock released before suspend |
 | `test_scripts.py` | `xm-ip`, `xm-nvrun`, `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen |
 
@@ -148,6 +148,26 @@ is replaced by a stub that only records what would have run.
 `git push` runs them first (`githooks/pre-push`, turned on by `install.sh`): it tests
 the commit being pushed in a temporary checkout and stops the push if a test fails.
 Skip it once with `git push --no-verify`.
+
+### Live checks on your real screen
+
+```bash
+tests/run --live
+```
+
+Opt-in, ~30 s, never run by `tests/run` or the push hook. They check what only your
+GPU and picom can show, and ask before starting (press Enter). Don't touch the keyboard
+or mouse meanwhile:
+
+| Check | What happens on screen |
+|---|---|
+| no flash behind a fullscreen video | on two empty workspaces, a magenta window behind a fullscreen dark-green one; switches between them 5 times |
+| smooth wallpaper fade | the next wallpaper fades in (at least 15 frames, no stall over 70 ms, the bar still running after), then yours fades back |
+| bar and tray: one see-through strip | reads the bar's top row: 85% black over the wallpaper, the tray the same |
+| Claude pop-ups stay | two test pop-ups: another app's closes after 2 s, Claude's stays (then both close) |
+
+Afterwards you are back on your workspace with the same window focused. Each check
+skips itself if it can't run (no picom or bar, fewer than two empty workspaces, one wallpaper).
 
 ## First session checks
 

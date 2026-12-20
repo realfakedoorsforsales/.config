@@ -10,6 +10,8 @@ Frames are blended by a few worker processes (~25 ms each) into shared
 memory, and go straight to the root window through libX11 (feh takes ~70 ms a frame, too slow to
 look smooth), the way feh and hsetroot set a wallpaper:
 _XROOTPMAP_ID for picom, ESETROOT_PMAP_ID so the next setter frees ours.
+Frames reuse two pixmaps, freed only after the fade: xmobar draws its
+see-through background from _XROOTPMAP_ID and dies if that pixmap is gone.
 ~/.fehbg is written as feh would, so `xm-wallpaper restore` and the lock
 screen find the image.
 
@@ -37,6 +39,7 @@ from PIL import Image, ImageOps
 DURATION = 0.6   # seconds a fade takes
 FPS = 60
 WORKERS = min(6, os.cpu_count() or 1)
+FREE_LATE = 0.5  # seconds our frames outlive the fade (see Root.keep)
 
 home = Path.home()
 run = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "xm-wallpaper"
@@ -157,36 +160,55 @@ class Root:
         self.xrootpmap = x.XInternAtom(self.dpy, b"_XROOTPMAP_ID", 0)
         self.esetroot = x.XInternAtom(self.dpy, b"ESETROOT_PMAP_ID", 0)
         self.pixmap = 0   # ours, on screen
+        self.frames = []  # the two pixmaps fade frames take turns in
+        self.spare = []   # ours, no longer on screen: freed at the end (keep)
 
     def _set_prop(self, atom, pixmap):
         val = ctypes.c_ulong(pixmap)
         self.x.XChangeProperty(self.dpy, self.win, atom, 20, 32, 0,   # XA_PIXMAP, replace
                                ctypes.cast(ctypes.byref(val), ctypes.c_void_p), 1)
 
-    def show(self, img):
+    def show(self, img, final=False):
         data = img.tobytes("raw", "BGRX")
-        self.show_at(ctypes.cast(ctypes.c_char_p(data), ctypes.c_void_p).value)
+        self.show_at(ctypes.cast(ctypes.c_char_p(data), ctypes.c_void_p).value, final)
 
-    def show_at(self, data):
+    def show_at(self, data, final=False):
         """data: the address of the pixels, 32 bits each, little-endian
-        0x00RRGGBB (Pillow's BGRX). X has copied them when this returns."""
+        0x00RRGGBB (Pillow's BGRX). X has copied them when this returns.
+        Frames take turns in two pixmaps kept for the whole fade; a final
+        image gets one of its own, the wallpaper that stays."""
         x, (w, h) = self.x, self.size
+        if final:
+            pm = x.XCreatePixmap(self.dpy, self.win, w, h, 24)
+        else:
+            free = [f for f in self.frames if f != self.pixmap]
+            if not free:
+                free = [x.XCreatePixmap(self.dpy, self.win, w, h, 24)]
+                self.frames += free
+            pm = free[0]
         ximg = x.XCreateImage(self.dpy, self.visual, 24, 2, 0, data, w, h, 32, 0)  # ZPixmap
-        pm = x.XCreatePixmap(self.dpy, self.win, w, h, 24)
         x.XPutImage(self.dpy, pm, self.gc, ximg, 0, 0, 0, 0, w, h)
         x.XFree(ximg)   # the struct only: data belongs to Python
         self._set_prop(self.xrootpmap, pm)
         x.XSetWindowBackgroundPixmap(self.dpy, self.win, pm)
         x.XClearWindow(self.dpy, self.win)
-        if self.pixmap:
-            x.XFreePixmap(self.dpy, self.pixmap)
+        if self.pixmap and self.pixmap not in self.frames:
+            self.spare.append(self.pixmap)   # an earlier final image (quick presses)
         self.pixmap = pm
         x.XSync(self.dpy, 0)
 
     def keep(self):
-        """Leaves the last frame up after we exit, and frees the wallpaper
+        """Leaves the last image up after we exit, and frees the wallpaper
         the last setter (feh, or us before) left behind, as feh does."""
         x = self.x
+        # picom and xmobar (its see-through background) read the root pixmap
+        # and use it a moment later. Freeing a frame one of them had just read
+        # killed xmobar (BadDrawable), so ours go only once they've moved on.
+        x.XSync(self.dpy, 0)
+        time.sleep(FREE_LATE)
+        for pm in self.frames + self.spare:
+            if pm != self.pixmap:
+                x.XFreePixmap(self.dpy, pm)
         typ, fmt, n, after = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
         prop = ctypes.POINTER(ctypes.c_ulong)()
         if (x.XGetWindowProperty(self.dpy, self.win, self.esetroot, 0, 1, 0, 0,
@@ -247,7 +269,7 @@ def fade(root, canvas, src, dst_path):
                 ask(i + k)
     finally:
         _slots.close()
-    root.show(_pair[1])
+    root.show(_pair[1], final=True)
     return _pair[1], True
 
 

@@ -2,10 +2,11 @@
 # Runs the tests. None of them touch your session: X tests get a hidden X
 # server of their own (Xvfb), and every program that could reach your
 # desktop (lock, pop-ups, the bar, apps, pkill) is a stub that only logs.
-#   tests/run                 everything (~45 s; the first run builds xmonad.hs)
+#   tests/run                 everything (~50 s; the first run builds xmonad.hs)
 #   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts
 #   tests/run -k Fullscreen   only tests whose name contains this
 #   tests/run -v              list every test as it runs
+#   tests/run --live          checks on your real screen (asks first; see live_screen.py)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -17,6 +18,23 @@ python3 -c 'import PIL' 2>/dev/null || missing+=(python3-pil)
 if (( ${#missing[@]} )); then
   echo "tests/run: missing ${missing[*]} (install.sh installs them)" >&2
   exit 2
+fi
+
+if [[ ${1:-} == --live ]]; then
+  shift
+  if [[ -z ${DISPLAY:-} ]]; then
+    echo "tests/run --live: no DISPLAY; run it from your desktop" >&2
+    exit 2
+  fi
+  echo "Live checks on your real screen (~30 s). They will:" >&2
+  echo "  - switch to two empty workspaces and open test windows there (magenta, dark green)" >&2
+  echo "  - change the wallpaper to the next one and fade back to yours" >&2
+  echo "  - show two test pop-ups" >&2
+  echo "then return you to this workspace. Don't touch the keyboard or mouse meanwhile." >&2
+  if [[ -t 0 ]]; then
+    read -r -p "Press Enter to start, Ctrl+C to cancel. " _
+  fi
+  exec python3 -m unittest discover -s . -p 'live_*.py' "$@"
 fi
 
 if (( $# )) && [[ -f test_$1.py ]]; then

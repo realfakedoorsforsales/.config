@@ -120,36 +120,15 @@ def wait_for(fn, timeout=5.0, interval=0.05, what="condition"):
         time.sleep(interval)
 
 
-class Xvfb:
-    def __init__(self, sandbox, size=SCREEN):
-        r, w = os.pipe()
-        self.proc = subprocess.Popen(
-            ["Xvfb", "-displayfd", str(w), "-screen", "0", f"{size[0]}x{size[1]}x24",
-             "-nolisten", "tcp", "-noreset"],
-            pass_fds=[w], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        os.close(w)
-        num = b""
-        with os.fdopen(r, "rb") as f:
-            while not num.endswith(b"\n"):
-                c = f.read(1)
-                if not c:
-                    raise RuntimeError("Xvfb did not start")
-                num += c
-        self.display = ":" + num.decode().strip()
-        self.sandbox = sandbox
-        sandbox.env["DISPLAY"] = self.display
+class Screen:
+    """Queries an X display through the stock X tools (xprop, xwininfo,
+    xdotool). Xvfb is one; tests/live_screen.py uses your real one."""
 
-    def stop(self):
-        self.sandbox.env.pop("DISPLAY", None)
-        self.proc.terminate()
-        try:
-            self.proc.wait(5)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
+    def __init__(self, display, env):
+        self.display, self.env = display, env
 
-    # --- queries (through the stock X tools, run against this display) ---
     def _run(self, *cmd):
-        return subprocess.run(cmd, env={**self.sandbox.env, "DISPLAY": self.display},
+        return subprocess.run(cmd, env={**self.env, "DISPLAY": self.display},
                               capture_output=True, text=True, timeout=10)
 
     def root_prop(self, name):
@@ -203,19 +182,52 @@ class Xvfb:
         return ImageGrab.grab(bbox=(x, y, x + 1, y + 1), xdisplay=self.display).getpixel((0, 0))[:3]
 
 
+class Xvfb(Screen):
+    def __init__(self, sandbox, size=SCREEN):
+        r, w = os.pipe()
+        self.proc = subprocess.Popen(
+            ["Xvfb", "-displayfd", str(w), "-screen", "0", f"{size[0]}x{size[1]}x24",
+             "-nolisten", "tcp", "-noreset"],
+            pass_fds=[w], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.close(w)
+        num = b""
+        with os.fdopen(r, "rb") as f:
+            while not num.endswith(b"\n"):
+                c = f.read(1)
+                if not c:
+                    raise RuntimeError("Xvfb did not start")
+                num += c
+        super().__init__(":" + num.decode().strip(), sandbox.env)
+        self.sandbox = sandbox
+        sandbox.env["DISPLAY"] = self.display
+
+    def stop(self):
+        self.sandbox.env.pop("DISPLAY", None)
+        self.proc.terminate()
+        try:
+            self.proc.wait(5)
+        except subprocess.TimeoutExpired:
+            self.proc.kill()
+
+
+
 class Window:
     """A stand-in program window (see xclient.py)."""
 
     def __init__(self, x, cls="TestWindow", dialog=False, fullscreen_at_map=False,
-                 size="400x300", colour="808080"):
+                 size="400x300", colour="808080", paint_delay=None, argb=False):
         args = ["python3", str(TESTS / "xclient.py"), "--class", cls, "--size", size,
                 "--colour", colour]
         if dialog:
             args.append("--dialog")
         if fullscreen_at_map:
             args.append("--fullscreen-at-map")
+        if paint_delay is not None:
+            args += ["--paint-delay", str(paint_delay)]
+        if argb:
+            args.append("--argb")
         self.x = x
-        self.proc = subprocess.Popen(args, env={**x.sandbox.env, "DISPLAY": x.display},
+        self.proc = subprocess.Popen(args, env={**x.env, "DISPLAY": x.display},
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.id = int(self.proc.stdout.readline())
 
@@ -232,6 +244,11 @@ class Window:
                 self.proc.wait(3)
             except (BrokenPipeError, subprocess.TimeoutExpired):
                 self.proc.kill()
+        for pipe in (self.proc.stdin, self.proc.stdout):
+            try:
+                pipe.close()
+            except BrokenPipeError:
+                pass
 
     def info(self):
         return self.x.info(self.id)

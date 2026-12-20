@@ -11,10 +11,19 @@ Options:
                             (Terminator's config and Claude do this)
     --size WxH              initial size (default 400x300)
     --colour RRGGBB         background colour
+    --paint-delay MS        paint the window itself, MS after each time it is
+                            shown, instead of the X server painting the
+                            background at once: like a browser repainting a
+                            video after a workspace switch
+    --argb                  a 32-bit window with alpha, like LibreWolf and
+                            Electron apps: see-through until it is painted
 """
 import argparse
 import ctypes
+import os
+import select
 import sys
+import time
 
 P, L, I, U = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
 
@@ -47,14 +56,62 @@ for name, res, args in [
     ("XSync", I, [P, I]),
     ("XDestroyWindow", I, [P, L]),
     ("XCloseDisplay", I, [P]),
+    ("XSetWindowBackgroundPixmap", I, [P, L, L]),
+    ("XSelectInput", I, [P, L, ctypes.c_long]),
+    ("XConnectionNumber", I, [P]),
+    ("XPending", I, [P]),
+    ("XNextEvent", I, [P, ctypes.POINTER(XEvent)]),
+    ("XDefaultGC", P, [P, I]),
+    ("XSetForeground", I, [P, P, L]),
+    ("XFillRectangle", I, [P, L, P, I, I, U, U]),
+    ("XFlush", I, [P]),
+    ("XMatchVisualInfo", I, [P, I, I, I, P]),
+    ("XCreateColormap", L, [P, L, P, I]),
+    ("XCreateWindow", L, [P, L, I, I, U, U, U, I, U, P, ctypes.c_ulong, P]),
+    ("XCreateGC", P, [P, L, ctypes.c_ulong, P]),
 ]:
     getattr(x, name).restype = res
     getattr(x, name).argtypes = args
+
+
+class XVisualInfo(ctypes.Structure):
+    _fields_ = [("visual", P), ("visualid", L), ("screen", I), ("depth", I), ("c_class", I),
+                ("red_mask", L), ("green_mask", L), ("blue_mask", L),
+                ("colormap_size", I), ("bits_per_rgb", I)]
+
+
+class XSetWindowAttributes(ctypes.Structure):
+    _fields_ = [("background_pixmap", L), ("background_pixel", L), ("border_pixmap", L),
+                ("border_pixel", L), ("bit_gravity", I), ("win_gravity", I), ("backing_store", I),
+                ("backing_planes", L), ("backing_pixel", L), ("save_under", I),
+                ("event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+                ("override_redirect", I), ("colormap", L), ("cursor", L)]
+
+
+TRUE_COLOR, CW_BACK_PIXEL, CW_BORDER_PIXEL, CW_COLORMAP = 4, 1 << 1, 1 << 3, 1 << 13
+
+
+def argb_window(dpy, root, w, h, colour, painted_by_server):
+    """A 32-bit window with alpha, like browsers and Electron apps: until it
+    is painted it is see-through, so picom shows what lies under it."""
+    vi = XVisualInfo()
+    if not x.XMatchVisualInfo(dpy, x.XDefaultScreen(dpy), 32, TRUE_COLOR, ctypes.byref(vi)):
+        sys.exit("xclient: no 32-bit visual")
+    at = XSetWindowAttributes()
+    at.colormap = x.XCreateColormap(dpy, root, vi.visual, 0)
+    at.border_pixel = 0
+    mask = CW_BORDER_PIXEL | CW_COLORMAP
+    if painted_by_server:
+        at.background_pixel = 0xFF000000 | colour
+        mask |= CW_BACK_PIXEL
+    return x.XCreateWindow(dpy, root, 100, 100, w, h, 0, 32, 1, vi.visual, mask, ctypes.byref(at))
 
 XA_ATOM = 4
 PROP_REPLACE = 0
 SUBSTRUCTURE_NOTIFY, SUBSTRUCTURE_REDIRECT = 1 << 19, 1 << 20
 CLIENT_MESSAGE = 33
+EXPOSE = 12
+EXPOSURE_MASK = 1 << 15
 
 
 def main():
@@ -64,6 +121,8 @@ def main():
     ap.add_argument("--fullscreen-at-map", action="store_true")
     ap.add_argument("--size", default="400x300")
     ap.add_argument("--colour", default="808080")
+    ap.add_argument("--paint-delay", type=float, default=None)
+    ap.add_argument("--argb", action="store_true")
     a = ap.parse_args()
 
     dpy = x.XOpenDisplay(None)
@@ -72,10 +131,20 @@ def main():
     root = x.XRootWindow(dpy, x.XDefaultScreen(dpy))
     atom = lambda n: x.XInternAtom(dpy, n.encode(), 0)
     w, h = map(int, a.size.split("x"))
-    win = x.XCreateSimpleWindow(dpy, root, 100, 100, w, h, 0, 0, int(a.colour, 16))
+    colour = int(a.colour, 16)
+    if a.argb:
+        win = argb_window(dpy, root, w, h, colour, painted_by_server=a.paint_delay is None)
+        gc = x.XCreateGC(dpy, win, 0, None)
+        colour |= 0xFF000000   # opaque
+    else:
+        win = x.XCreateSimpleWindow(dpy, root, 100, 100, w, h, 0, 0, colour)
+        gc = x.XDefaultGC(dpy, x.XDefaultScreen(dpy))
     hint = XClassHint(a.cls.encode(), a.cls.encode())
     x.XSetClassHint(dpy, win, ctypes.byref(hint))
     x.XStoreName(dpy, win, a.cls.encode())
+    if a.paint_delay is not None:
+        x.XSetWindowBackgroundPixmap(dpy, win, 0)   # None: nothing until we paint
+        x.XSelectInput(dpy, win, EXPOSURE_MASK)
 
     def set_atoms(prop, names):
         vals = (L * len(names))(*[atom(n) for n in names])
@@ -102,13 +171,36 @@ def main():
         ask_fullscreen(True)
     print(win, flush=True)
 
-    for line in sys.stdin:
-        cmd = line.split()
-        if cmd[:1] == ["fullscreen"]:
-            ask_fullscreen(cmd[1] == "on")
-            print("ok", flush=True)
-        elif cmd[:1] == ["quit"]:
+    paint_at = None   # when the next self-paint is due
+    xfd, pending, ev = x.XConnectionNumber(dpy), b"", XEvent()
+    while True:
+        wait = None if paint_at is None else max(0.0, paint_at - time.monotonic())
+        ready, _, _ = select.select([0, xfd], [], [], wait)
+        while x.XPending(dpy):
+            x.XNextEvent(dpy, ctypes.byref(ev))
+            if ev.xclient.type == EXPOSE and paint_at is None:
+                paint_at = time.monotonic() + a.paint_delay / 1000
+        if paint_at is not None and time.monotonic() >= paint_at:
+            x.XSetForeground(dpy, gc, colour)
+            x.XFillRectangle(dpy, win, gc, 0, 0, 10000, 10000)
+            x.XFlush(dpy)
+            paint_at = None
+        if 0 not in ready:
+            continue
+        chunk = os.read(0, 4096)
+        if not chunk:
             break
+        pending += chunk
+        *lines, pending = pending.split(b"\n")
+        for line in lines:
+            cmd = line.decode().split()
+            if cmd[:1] == ["fullscreen"]:
+                ask_fullscreen(cmd[1] == "on")
+                print("ok", flush=True)
+            elif cmd[:1] == ["quit"]:
+                x.XDestroyWindow(dpy, win)
+                x.XCloseDisplay(dpy)
+                return
     x.XDestroyWindow(dpy, win)
     x.XCloseDisplay(dpy)
 
