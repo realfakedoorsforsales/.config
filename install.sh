@@ -27,6 +27,7 @@ packages=(
   btop
   picom autorandr gammastep copyq     # no tearing, monitors, night light, clipboard
   udiskie                             # USB drives: auto-mount, eject from the tray
+  mesa-va-drivers vainfo              # AMD hardware video decoding (VA-API), check tool
 )
 
 if [[ ${1:-} != --no-apt ]]; then
