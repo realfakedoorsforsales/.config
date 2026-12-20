@@ -258,7 +258,12 @@ class Xmonad:
         for d in (cls.config_dir, cls.cache_dir, cls.build_cache, CACHE / "xmonad-data"):
             d.mkdir(parents=True, exist_ok=True)
         for f in ("xmonad.hs", "build"):
-            shutil.copy2(REPO / "xmonad" / f, cls.config_dir / f)   # keeps mtimes
+            # copied only when the content differs: the build script rebuilds
+            # when xmonad.hs is newer than the binary, and a fresh checkout
+            # (the pre-push hook) has every file dated now
+            src, dst = REPO / "xmonad" / f, cls.config_dir / f
+            if not dst.exists() or dst.read_bytes() != src.read_bytes():
+                shutil.copy(src, dst)
         env = {"PATH": "/usr/bin:/bin", "HOME": str(Path.home()),
                "XMONAD_CONFIG_DIR": str(cls.config_dir),
                "XMONAD_CACHE_DIR": str(cls.cache_dir),

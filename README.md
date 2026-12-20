@@ -145,6 +145,10 @@ is replaced by a stub that only records what would have run.
 
 `tests/run xmonad` runs one file; `tests/run -k Fullscreen` only matching tests.
 
+`git push` runs them first (`githooks/pre-push`, turned on by `install.sh`): it tests
+the commit being pushed in a temporary checkout and stops the push if a test fails.
+Skip it once with `git push --no-verify`.
+
 ## First session checks
 
 - **Fn keys:** run `xev -event keyboard` and press each Fn key. If one shows

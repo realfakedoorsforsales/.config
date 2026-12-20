@@ -9,6 +9,7 @@
 #   xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
 #   x11/xorg.conf.d/*               -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
 #   bin/xm-*                        -> ~/.local/bin/
+#   githooks/                       this repo's git hooks: tests before every push
 # An existing, different file or folder is moved to NAME.bak-DATE first.
 # Edit here in ~/dev/.config, then run again to update the copies.
 #   ./install.sh            packages + copy + recompile
@@ -128,6 +129,13 @@ mkdir -p ~/Pictures/Screenshots ~/Pictures/Wallpapers
 
 echo ":: compiling xmonad"
 xmonad --recompile && echo "   ok"
+
+if git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
+  echo ":: git hooks"
+  chmod +x "$src"/githooks/*
+  git -C "$src" config core.hooksPath githooks
+  echo "   pre-push runs tests/run (skip once: git push --no-verify)"
+fi
 
 cat <<'EOF'
 

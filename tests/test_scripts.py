@@ -38,7 +38,7 @@ class Ip(ScriptCase):
         self.sb.stub("ip", IP_ONLINE)
         self.sb.stub("copyq", LOG_STUB + 'cat >"$XM_TEST_LOG.clip"\n')
         self.sb.run("xm-ip", "copy")
-        self.assertEqual(open(str(self.sb.log) + ".clip").read(), "192.168.1.23")
+        self.assertEqual(Path(str(self.sb.log) + ".clip").read_text(), "192.168.1.23")
         self.assertTrue(any(c.startswith("xm-notify network") and "copied" in c for c in self.sb.calls()))
 
     def test_click_when_offline(self):

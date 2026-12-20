@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Runs the tests before every push and stops the push if one fails.
+# install.sh turns it on (git config core.hooksPath githooks).
+# Tests the commits being pushed, in a temporary checkout, so uncommitted
+# edits in this folder neither break nor rescue a push.
+# Skip once: git push --no-verify
+set -euo pipefail
+
+top=$(git rev-parse --show-toplevel)
+zero=0000000000000000000000000000000000000000
+
+# stdin: <local ref> <local sha> <remote ref> <remote sha>, one line per ref
+shas=()
+while read -r _ sha _ _; do
+  [[ $sha == "$zero" ]] && continue   # deleting a remote branch: nothing to test
+  [[ " ${shas[*]} " == *" $sha "* ]] || shas+=("$sha")
+done
+
+tree=
+cleanup() { [[ -n $tree ]] && git -C "$top" worktree remove --force "$tree" 2>/dev/null; tree=; }
+trap cleanup EXIT
+
+for sha in "${shas[@]}"; do
+  tree=$(mktemp -d "${TMPDIR:-/tmp}/xm-pre-push.XXXXXX")
+  git -C "$top" worktree add --quiet --force --detach "$tree" "$sha"
+  echo "pre-push: testing $(git -C "$top" log -1 --format='%h %s' "$sha") (~30 s; skip once with --no-verify)" >&2
+  status=0
+  "$tree/tests/run" >&2 || status=$?
+  cleanup
+  if (( status != 0 )); then
+    echo "pre-push: tests failed, push stopped. Run tests/run to see why; git push --no-verify skips this once." >&2
+    exit 1
+  fi
+done

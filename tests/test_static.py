@@ -11,7 +11,8 @@ from xmtest import BIN, MODS, REPO, bindings, key_dump, xmonad_source
 
 SHELL_SCRIPTS = sorted(
     p for p in [*BIN.glob("xm-*"), REPO / "xmonad/build", REPO / "autorandr/postswitch",
-                REPO / "install.sh", REPO / "x11/xsessionrc", REPO / "tests/run"]
+                REPO / "install.sh", REPO / "x11/xsessionrc", REPO / "tests/run",
+                REPO / "githooks/pre-push"]
     if re.match(r"#!.*\b(ba)?sh\b", p.read_text().split("\n", 1)[0]) or p.name == "xsessionrc")
 PY_SCRIPTS = sorted(p for p in BIN.glob("xm-*") if "python3" in p.read_text().split("\n", 1)[0])
 
@@ -49,6 +50,10 @@ class Scripts(unittest.TestCase):
     def test_install_sh_installs_what_the_tests_need(self):
         for pkg in ("xvfb", "shellcheck"):
             self.assertIn(pkg, install_packages())
+
+    def test_install_sh_turns_on_the_pre_push_tests(self):
+        self.assertIn('config core.hooksPath githooks', text("install.sh"))
+        self.assertTrue(os.access(REPO / "githooks/pre-push", os.X_OK))
 
 
 def install_packages():
