@@ -31,6 +31,7 @@ All shortcuts: **Alt+Shift+/** or **Alt+F1**. All xmonad defaults are kept, on A
 | Alt+h / Alt+l | Shrink / grow the main window area |
 | Alt+j / Alt+k | Focus next / previous window |
 | Alt+1…9 / Alt+Shift+1…9 | Go to workspace / move window there |
+| Ctrl+Alt+Left / Right | Previous / next workspace (add Shift to take the window along) |
 | Alt+Shift+c / Alt+q / Alt+Shift+q | Close window / restart xmonad / quit |
 | Alt+\` | Drop-down terminal |
 | Alt+v | Clipboard history (CopyQ; also in the tray) |
@@ -43,6 +44,15 @@ All shortcuts: **Alt+Shift+/** or **Alt+F1**. All xmonad defaults are kept, on A
 | Fn+F4 / F5 | Brightness down / up |
 | Fn+F7 | Keyboard light 0 → 33 → 66 → 100% (the firmware cycles it; `xm-events` shows the pop-up) |
 | Print / Shift+Print / Ctrl+Print | Flameshot: select area / whole desktop / current monitor |
+
+## Windows
+
+New windows tile (tall layout first). Each window has a 2 px border, purple
+when focused and grey otherwise, and a 6 px gap separates windows and the
+screen edge; a window alone on a workspace gets neither. Terminator is set to
+open fullscreen for GNOME, but tiles here; video and browsers still go
+fullscreen. Copy and paste: Ctrl+C / Ctrl+V in apps, Ctrl+Shift+C / Ctrl+Shift+V
+in Terminator (Ctrl+C there stops the running command).
 
 ## Scripts
 

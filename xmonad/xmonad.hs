@@ -4,13 +4,15 @@
 -- Cheat sheet with every shortcut: Alt+Shift+/ or Alt+F1.
 
 import XMonad
-import XMonad.Hooks.EwmhDesktops (ewmh, ewmhFullscreen)
+import XMonad.Actions.CycleWS (nextWS, prevWS, shiftToNext, shiftToPrev)
+import XMonad.Hooks.EwmhDesktops (ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
 import XMonad.Hooks.ManageDocks (ToggleStruts (..), avoidStruts)
-import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, isDialog)
+import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog)
 import XMonad.Hooks.StatusBar (statusBarProp, withSB)
 import XMonad.Hooks.StatusBar.PP
 import XMonad.Layout.NoBorders (smartBorders)
 import XMonad.Layout.Renamed (Rename (Replace), renamed)
+import XMonad.Layout.Spacing (Border (..), spacingRaw)
 import XMonad.Util.ClickableWorkspaces (clickablePP)
 import XMonad.Util.EZConfig (mkNamedKeymap)
 import XMonad.Util.Hacks (trayerAboveXmobarEventHook, trayerPaddingXmobarEventHook)
@@ -29,7 +31,7 @@ import System.Exit (exitSuccess)
 cWhite, cGrey, cBorder, cPurpleDark, cPurple, cPurpleLight, cRed :: String
 cWhite       = "#ffffff"
 cGrey        = "#666666"
-cBorder      = "#222222"
+cBorder      = "#3b3b3b"   -- inactive window border
 cPurpleDark  = "#453a62"
 cPurple      = "#5e5086"
 cPurpleLight = "#8f4e8b"
@@ -107,7 +109,12 @@ myKeys c = keymap
         ]
 
       ^++^ section "Workspaces"
-        (  [ ("M-" ++ ws,   addName ("Go to workspace " ++ ws)          (windows (W.greedyView ws))) | ws <- myWorkspaces ]
+        (  [ ("M-C-<Left>",    addName "Previous workspace"              prevWS)
+           , ("M-C-<Right>",   addName "Next workspace"                  nextWS)
+           , ("M-C-S-<Left>",  addName "Move window to previous workspace" (shiftToPrev >> prevWS))
+           , ("M-C-S-<Right>", addName "Move window to next workspace"     (shiftToNext >> nextWS))
+           ]
+        ++ [ ("M-" ++ ws,   addName ("Go to workspace " ++ ws)          (windows (W.greedyView ws))) | ws <- myWorkspaces ]
         ++ [ ("M-S-" ++ ws, addName ("Move window to workspace " ++ ws) (windows (W.shift ws)))      | ws <- myWorkspaces ]
         )
 
@@ -168,10 +175,12 @@ scratchpads =
   ]
 
 ------------------------------------------------------------------------
--- Layouts: tall, wide, full. No border when only one window is visible.
+-- Layouts: tall, wide, full. Windows tile by default. A 6 px gap around
+-- every window and the screen edge; no gap or border when a window is alone.
 
-myLayout = avoidStruts . smartBorders $ tall ||| wide ||| full
+myLayout = avoidStruts . smartBorders . gaps $ tall ||| wide ||| full
   where
+    gaps  = spacingRaw True (Border 6 6 6 6) True (Border 6 6 6 6) True
     tiled = Tall 1 (3 / 100) (1 / 2)
     tall  = renamed [Replace "[]="] tiled
     wide  = renamed [Replace "TTT"] (Mirror tiled)
@@ -188,6 +197,13 @@ myManageHook = composeAll
   , className =? "flameshot" --> doFullFloat
   , className =? "copyq"     --> doCenterFloat
   ] <> namedScratchpadManageHook scratchpads
+
+-- Terminator is set to open fullscreen (for GNOME). Here it tiles like
+-- everything else; other apps (video, browsers) still go fullscreen.
+fullscreenHook :: ManageHook
+fullscreenHook = do
+  terminator <- className =? "Terminator"
+  if terminator then idHook else doFullFloat
 
 ------------------------------------------------------------------------
 -- Autostart. spawnOnce: not started again on xmonad restart.
@@ -228,7 +244,7 @@ mySB = statusBarProp "xmobar ~/.config/xmobar/xmobarrc"
 
 main :: IO ()
 main = xmonad
-     . ewmhFullscreen . ewmh
+     . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
      . withSB mySB
      . addDescrKeys' ((mod1Mask .|. shiftMask, xK_slash), cheatSheet) myKeys
      $ def
