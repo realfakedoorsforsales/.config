@@ -124,6 +124,27 @@ USB drives mount on their own (`udiskie`), with a pop-up. While one is
 plugged in, a USB icon on the bar opens a menu to open, mount or eject it
 (`xm-usb`).
 
+## Tests
+
+```bash
+tests/run
+```
+
+About 70 tests, ~30 s (the first run also builds `xmonad.hs`, ~1 min). They never
+touch your desktop: X tests start a hidden X server of their own (Xvfb), and every
+program that could reach your session (lock, pop-ups, bar, tray, apps, `pkill`)
+is replaced by a stub that only records what would have run.
+
+| File | Checks |
+|---|---|
+| `test_static.py` | shellcheck, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, README keys all bound, settings you chose (picom, bar/tray match, Claude pop-ups 30 s) |
+| `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), Terminator/Claude tile when they ask for fullscreen, dialogs float |
+| `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, the lock-screen image |
+| `test_lock.py` | Alt+L with and without xss-lock, pop-ups paused, layout reset to gb, the sleep lock released before suspend |
+| `test_scripts.py` | `xm-ip`, `xm-nvrun`, `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen |
+
+`tests/run xmonad` runs one file; `tests/run -k Fullscreen` only matching tests.
+
 ## First session checks
 
 - **Fn keys:** run `xev -event keyboard` and press each Fn key. If one shows

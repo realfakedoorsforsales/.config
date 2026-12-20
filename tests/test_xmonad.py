@@ -1,0 +1,225 @@
+"""Your xmonad.hs, running in a hidden Xvfb screen with stand-in windows.
+Nothing here touches your own session."""
+import time
+import unittest
+
+from xmtest import SCREEN, Sandbox, Window, Xmonad, Xvfb, bindings, wait_for, xdotool_key
+
+FOCUSED, UNFOCUSED = (0xC6, 0x78, 0xDD), (0x3B, 0x3B, 0x3B)
+# xmonad.hs starts these 2 s after login ("sleep 2; ..."): they can land in any test
+LATE_STARTUP = {"xm-tray raise", "copyq"}
+
+
+class XmonadCase(unittest.TestCase):
+    def setUp(self):
+        self.sb = Sandbox()
+        self.addCleanup(self.sb.cleanup)
+        self.x = Xvfb(self.sb)
+        self.addCleanup(self.x.stop)
+        self.xm = Xmonad(self.x)
+        self.addCleanup(self.xm.stop)
+
+    def window(self, **kw):
+        w = Window(self.x, **kw)
+        self.addCleanup(w.close)
+        wait_for(lambda: self.x.desktop_of(w.id) is not None, what="xmonad to manage the window")
+        time.sleep(0.1)
+        return w
+
+    def calls(self):
+        return [c for c in self.sb.calls() if c not in LATE_STARTUP]
+
+    def wait_calls(self, line, timeout=3):
+        wait_for(lambda: line in self.sb.calls(), timeout, what=repr(line))
+
+    def is_fullscreen(self, w):
+        i = w.info()
+        return i and (i["x"], i["y"], i["width"], i["height"], i["border"]) == (0, 0, *SCREEN, 0)
+
+
+class Tiling(XmonadCase):
+    def test_one_window_has_6px_gaps_and_3px_border(self):
+        w = self.window()
+        i = w.info()
+        # 6 px gap at the screen edge + 6 px around the window, then a 3 px border
+        self.assertEqual((i["x"], i["y"], i["border"]), (12, 12, 3))
+        self.assertEqual((i["width"], i["height"]), (SCREEN[0] - 24 - 6, SCREEN[1] - 24 - 6))
+
+    def test_focused_border_is_purple_others_grey(self):
+        a = self.window(cls="A")
+        b = self.window(cls="B")   # new windows take the focus
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == b.id)
+        for w, colour in ((b, FOCUSED), (a, UNFOCUSED)):
+            i = w.info()   # x, y: the outer corner, so the border starts there
+            self.assertEqual(self.x.pixel(i["x"] + 1, i["y"] + 40), colour, w.proc.args)
+
+    def test_alt_space_cycles_tall_wide_full(self):
+        for name in ("[]=", "TTT", "[ ]", "[]="):
+            wait_for(lambda: name in (self.x.root_prop("_XMONAD_LOG") or ""), what=name)
+            self.x.key("alt+space")
+
+    def test_alt_brackets_resize_and_alt_h_l_no_longer_do(self):
+        self.window(cls="A")
+        b = self.window(cls="B")   # master, on the left
+        width = b.info()["width"]
+        self.x.key("alt+h", "alt+l")   # removed duplicates (Alt+L now locks)
+        time.sleep(0.2)
+        self.assertEqual(b.info()["width"], width)
+        self.x.key("alt+bracketright")
+        wait_for(lambda: b.info()["width"] > width, what="wider master")
+        self.x.key("alt+bracketleft", "alt+bracketleft")
+        wait_for(lambda: b.info()["width"] < width, what="narrower master")
+
+    def test_workspace_keys(self):
+        w = self.window()
+        self.x.key("alt+3")
+        wait_for(lambda: self.x.current_ws() == 2, what="workspace 3")
+        self.assertFalse(w.mapped())
+        self.x.key("alt+1")
+        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
+        self.x.key("alt+shift+2")
+        wait_for(lambda: self.x.desktop_of(w.id) == 1, what="window moved to workspace 2")
+        self.assertFalse(w.mapped())
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="next workspace")
+        self.assertTrue(w.mapped())
+
+    def test_dialogs_float_in_the_middle(self):
+        self.window(cls="Main")
+        d = self.window(cls="Dialog", dialog=True, size="400x300")
+        i = d.info()
+        b = i["border"]   # the border comes out of the window's own size
+        self.assertEqual((i["width"] + 2 * b, i["height"] + 2 * b), (400, 300))
+        self.assertAlmostEqual(i["x"] + 200, SCREEN[0] / 2, delta=4)
+        self.assertAlmostEqual(i["y"] + 150, SCREEN[1] / 2, delta=4)
+
+
+class Fullscreen(XmonadCase):
+    """Video in a browser: fullscreen covers the screen, hides the bar, and the
+    windows tiled behind it are hidden (the flash of the normal LibreWolf
+    window when switching back to a private-window video)."""
+
+    def setUp(self):
+        super().setUp()
+        self.tiled = self.window(cls="librewolf", colour="ffffff")
+        self.video = self.window(cls="librewolf", colour="000000")
+        self.sb.clear_calls()
+        self.video.fullscreen(True)
+        wait_for(lambda: self.is_fullscreen(self.video), what="fullscreen")
+
+    def test_covers_the_screen_without_border_and_hides_the_bar(self):
+        self.wait_calls("xm-bar fullscreen")
+
+    def test_windows_behind_it_are_hidden(self):
+        wait_for(lambda: not self.tiled.mapped(), what="tiled window hidden")
+
+    def test_switching_away_and_back(self):
+        self.x.key("alt+2")
+        wait_for(lambda: not self.video.mapped(), what="video hidden on workspace 2")
+        self.assertFalse(self.tiled.mapped())
+        self.wait_calls("xm-bar windowed")
+        self.sb.clear_calls()
+        self.x.key("alt+1")
+        wait_for(lambda: self.video.mapped(), what="video back")
+        self.assertFalse(self.tiled.mapped(), "the window behind the video was shown again")
+        self.assertTrue(self.is_fullscreen(self.video))
+        self.wait_calls("xm-bar fullscreen")
+
+    def test_leaving_fullscreen_brings_the_others_back(self):
+        self.sb.clear_calls()
+        self.video.fullscreen(False)
+        wait_for(lambda: self.tiled.mapped(), what="tiled window back")
+        wait_for(lambda: not self.is_fullscreen(self.video), what="video tiled again")
+        self.assertEqual(self.video.info()["border"], 3)
+        self.wait_calls("xm-bar windowed")
+
+    def test_restart_does_not_leave_hidden_windows_on_screen(self):
+        self.xm.restart()
+        wait_for(lambda: not self.tiled.mapped(), what="tiled window hidden after restart")
+        self.assertTrue(self.is_fullscreen(self.video))
+        self.x.key("alt+2")
+        wait_for(lambda: self.x.current_ws() == 1)
+        time.sleep(0.2)
+        self.assertFalse(self.tiled.mapped(), "still mapped on another workspace")
+
+    def test_focusing_the_window_behind_keeps_it_hidden(self):
+        self.x.key("alt+j")
+        time.sleep(0.3)
+        self.assertFalse(self.tiled.mapped())
+        self.assertTrue(self.video.mapped())
+
+
+class AskingForFullscreenAtStart(XmonadCase):
+    def test_terminator_and_claude_tile_instead(self):
+        for cls in ("Terminator", "com.anthropic.Claude"):
+            w = self.window(cls=cls, fullscreen_at_map=True)
+            i = w.info()
+            self.assertEqual(i["border"], 3, cls)
+            self.assertLess(i["width"], SCREEN[0] - 20, cls)
+            w.close()
+
+    def test_other_programs_go_fullscreen(self):
+        w = self.window(cls="mpv", fullscreen_at_map=True)
+        wait_for(lambda: self.is_fullscreen(w), what="fullscreen")
+
+
+class Keys(XmonadCase):
+    """Every key that runs a command runs it (the programs are stubs)."""
+
+    SKIP = {"M-q"}   # recompiles and restarts: covered by Fullscreen's restart test
+
+    def test_every_command_key(self):
+        for key, name, kind, cmd in bindings():
+            if kind != "run" or key in self.SKIP:
+                continue
+            with self.subTest(key=key, name=name):
+                self.sb.clear_calls()
+                self.x.key(xdotool_key(key))
+                self.wait_calls(cmd)
+
+    def test_keys_asked_for(self):
+        for xkey, cmd in [("alt+l", "xm-lock now"),
+                          ("super+bracketright", "xm-wallpaper next"),
+                          ("super+bracketleft", "xm-wallpaper prev"),
+                          ("alt+x", "loginctl lock-session")]:
+            with self.subTest(key=xkey):
+                self.sb.clear_calls()
+                self.x.key(xkey)
+                self.wait_calls(cmd)
+
+    def test_cheat_sheets(self):
+        for xkey, prog in [("alt+F1", "xm-keys"), ("alt+shift+slash", "xm-keys"),
+                           ("ctrl+shift+slash", "xm-keys-hold")]:
+            with self.subTest(key=xkey):
+                self.sb.clear_calls()
+                self.x.key(xkey)
+                wait_for(lambda: any(c.split()[0] == prog for c in self.sb.calls()), what=prog)
+
+    def test_drop_down_terminal(self):
+        self.x.key("alt+grave")
+        self.wait_calls("terminator -u -r scratchpad -T scratchpad")
+
+    def test_super_space_is_left_to_the_keyboard_layout(self):
+        self.sb.clear_calls()
+        log = self.x.root_prop("_XMONAD_LOG")
+        self.x.key("super+space")
+        time.sleep(0.3)
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(self.x.root_prop("_XMONAD_LOG"), log)
+
+    def test_only_the_keys_in_xmonad_hs(self):
+        """xmonad's own default keys are gone: Alt+H shrank the main area
+        after its binding was removed. (Alt+? can't be pressed apart from
+        Alt+Shift+/, the cheat sheet; test_static checks it is unbound.)"""
+        self.window(cls="A")
+        b = self.window(cls="B")
+        width = b.info()["width"]
+        self.sb.clear_calls()
+        self.x.key("alt+h")
+        time.sleep(0.3)
+        self.assertEqual(b.info()["width"], width)
+        self.assertEqual(self.calls(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

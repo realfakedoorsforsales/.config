@@ -19,9 +19,16 @@ images() { find "$dir" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*
 current() {
   if [[ -s $run/target ]]; then
     cat "$run/target"
-  else
-    sed -n "s/.*--bg-[a-z]* '\([^']*\)'.*/\1/p" "$HOME/.fehbg" 2>/dev/null || true
+    return
   fi
+  # ~/.fehbg is a shell line: feh --no-fehbg --bg-fill 'it'\''s.jpg'. xargs
+  # undoes the quoting (nothing is run); the word after --bg-* is the file.
+  local line words i
+  line=$(grep -m1 -e '--bg-' "$HOME/.fehbg" 2>/dev/null) || return 0
+  mapfile -t words < <(xargs printf '%s\n' <<<"$line" 2>/dev/null)
+  for (( i = 0; i + 1 < ${#words[@]}; i++ )); do
+    [[ ${words[i]} == --bg-* ]] && { printf '%s\n' "${words[i + 1]}"; return; }
+  done
 }
 
 # Hold this while picking the next image, so quick presses each move one on

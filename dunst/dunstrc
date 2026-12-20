@@ -61,3 +61,10 @@
     frame_color = "#ff7b72"
     highlight = "#ff7b72"
     timeout = 0
+
+# Claude's pop-ups (a reply is ready, it needs an answer) come as "low"
+# urgency, which closes after 2 s like the volume pop-up: keep them 30 s.
+# (timeout = 0 would keep them until clicked.)
+[claude]
+    appname = Claude
+    timeout = 30

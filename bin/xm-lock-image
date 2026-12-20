@@ -18,8 +18,10 @@ def wallpaper():
         text = (Path.home() / ".fehbg").read_text()
     except OSError:
         return None
-    m = re.search(r"--bg-\w+\s+'([^']+)'", text)
-    return Path(m.group(1)) if m and Path(m.group(1)).is_file() else None
+    # feh writes a ' in the name as '\'' (shell quoting)
+    m = re.search(r"--bg-\w+\s+'((?:[^']|'\\'')+)'", text)
+    path = Path(m.group(1).replace("'\\''", "'")) if m else None
+    return path if path and path.is_file() else None
 
 
 def screen_size():

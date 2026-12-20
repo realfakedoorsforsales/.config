@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Runs the tests. None of them touch your session: X tests get a hidden X
+# server of their own (Xvfb), and every program that could reach your
+# desktop (lock, pop-ups, the bar, apps, pkill) is a stub that only logs.
+#   tests/run                 everything (~45 s; the first run builds xmonad.hs)
+#   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts
+#   tests/run -k Fullscreen   only tests whose name contains this
+#   tests/run -v              list every test as it runs
+set -euo pipefail
+cd "$(dirname "$0")"
+
+missing=()
+for p in Xvfb shellcheck ghc xdotool xprop xwininfo xrandr; do
+  command -v "$p" >/dev/null || missing+=("$p")
+done
+python3 -c 'import PIL' 2>/dev/null || missing+=(python3-pil)
+if (( ${#missing[@]} )); then
+  echo "tests/run: missing ${missing[*]} (install.sh installs them)" >&2
+  exit 2
+fi
+
+if (( $# )) && [[ -f test_$1.py ]]; then
+  module=test_$1
+  shift
+  exec python3 -m unittest "$module" "$@"
+fi
+exec python3 -m unittest discover -s . -p 'test_*.py' "$@"

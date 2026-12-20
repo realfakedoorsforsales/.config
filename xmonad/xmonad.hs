@@ -10,6 +10,7 @@ import XMonad.Hooks.ManageDocks (avoidStruts, docks)
 import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog)
 import XMonad.Hooks.StatusBar (statusBarProp, withSB)
 import XMonad.Hooks.StatusBar.PP
+import XMonad.Layout.LayoutModifier (LayoutModifier (..), ModifiedLayout (..))
 import XMonad.Layout.NoBorders (Ambiguity (OnlyScreenFloat), lessBorders)
 import XMonad.Layout.Renamed (Rename (CutWordsLeft, Replace), renamed)
 import XMonad.Layout.ResizableTile (MirrorResize (MirrorExpand, MirrorShrink), ResizableTall (..))
@@ -24,7 +25,10 @@ import XMonad.Util.SpawnOnce (spawnOnce)
 import qualified XMonad.StackSet as W
 import qualified XMonad.Util.ExtensibleState as XS
 import qualified Data.Map as M
+import qualified Data.Set as S
+import Control.Monad (unless, when)
 import Data.Char (toUpper)
+import Data.List (find)
 import Data.Maybe (fromMaybe)
 import System.Environment (lookupEnv)
 import System.Exit (exitSuccess)
@@ -198,8 +202,10 @@ scratchpads =
 -- and a 6 px gap around every window and along the screen edge, even when
 -- a window is alone. Only real fullscreen windows (video) lose the border.
 
-myLayout = avoidStruts . lessBorders OnlyScreenFloat . gaps $ tall ||| wide ||| full
+myLayout = avoidStruts . lessBorders OnlyScreenFloat . hideBehindFullscreen . gaps $ tall ||| wide ||| full
   where
+    -- hideBehindFullscreen goes inside lessBorders, which must still run to
+    -- take the border off the fullscreen window
     -- the gaps add "Spacing" before the layout name; drop it for the bar
     gaps  = renamed [CutWordsLeft 1] . spacingRaw False (Border 6 6 6 6) True (Border 6 6 6 6) True
     -- resizable: Alt+[ ] change the width, Alt+; ' the focused window's height
@@ -207,6 +213,41 @@ myLayout = avoidStruts . lessBorders OnlyScreenFloat . gaps $ tall ||| wide ||| 
     tall  = renamed [Replace "[]="] tiled
     wide  = renamed [Replace "TTT"] (Mirror tiled)
     full  = renamed [Replace "[ ]"] Full
+
+-- While a workspace has a fullscreen window (video), its tiled windows are
+-- hidden instead of lying under it (floating windows always stay above tiled
+-- ones, so they could not be seen anyway). xmonad unmaps a workspace's
+-- windows when you leave it and maps them when you come back, and the
+-- browser repaints a plain tab faster than a fullscreen video: for a frame
+-- or two the window underneath showed through (a private-window video
+-- flashed the normal LibreWolf window on every switch back).
+data HideBehindFullscreen a = HideBehindFullscreen deriving (Show, Read)
+
+instance LayoutModifier HideBehindFullscreen Window where
+  modifyLayout _ wsp rect = do
+    ws <- gets windowset
+    let thisWs  = find ((== W.tag wsp) . W.tag) (W.workspaces ws)
+        windowsHere = maybe [] (W.integrate' . W.stack) thisWs   -- floating ones too
+        fills w = M.lookup w (W.floating ws) == Just (W.RationalRect 0 0 1 1)
+    if any fills windowsHere
+      then do
+        mapM_ hideStale (W.integrate' (W.stack wsp))
+        pure ([], Nothing)   -- no tiled window is shown: xmonad unmaps them
+      else runLayout wsp rect
+    where
+      -- After a restart xmonad counts no window as mapped, and its `hide`
+      -- skips windows it thinks are unmapped, so these stayed on screen
+      -- (even on other workspaces). Count them as mapped, then hide them.
+      hideStale w = do
+        known <- gets (S.member w . mapped)
+        unless known $ do
+          wa <- catchX (Just <$> withDisplay (\d -> io (getWindowAttributes d w))) (pure Nothing)
+          when (maybe False ((/= waIsUnmapped) . wa_map_state) wa) $ do
+            modify (\st -> st { mapped = S.insert w (mapped st) })
+            hide w
+
+hideBehindFullscreen :: l Window -> ModifiedLayout HideBehindFullscreen l Window
+hideBehindFullscreen = ModifiedLayout HideBehindFullscreen
 
 ------------------------------------------------------------------------
 -- Windows that float
@@ -322,13 +363,18 @@ mySB = statusBarProp "xmobar ~/.config/xmobar/xmobarrc"
 ------------------------------------------------------------------------
 
 main :: IO ()
-main = xmonad
-     . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
+main = xmonad myConfig
+
+-- The whole config; also loaded by tests/haskell/KeyDump.hs.
+myConfig = ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
      . docks          -- keeps windows off the bar and tray
      . withSB mySB
      . addDescrKeys' ((mod1Mask .|. shiftMask, xK_slash), cheatSheet) myKeys
      $ def
          { modMask            = mod1Mask   -- Alt; programs use Super (mod4)
+           -- only myKeys: addDescrKeys' adds them on top of these, and xmonad's
+           -- built-in keys kept Alt+H (shrink) and Alt+? (help) alive
+         , keys               = const M.empty
          , terminal           = myTerminal
          , workspaces         = myWorkspaces
          , borderWidth        = 3

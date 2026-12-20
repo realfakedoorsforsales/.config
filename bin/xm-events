@@ -56,7 +56,7 @@ poll() {
   bat=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -1)
   ac=$(ls -d /sys/class/power_supply/{AC,ADP}* 2>/dev/null | head -1)
 
-  local bl_last= kbd_last= ac_last= warned=100 bt_last= tick=0 v cap online bt line
+  local bl_last='' kbd_last='' ac_last='' warned=100 bt_last='' tick=0 v cap online bt line
 
   read_file() { [[ -n $1 && -r $1 ]] && cat "$1" 2>/dev/null; }
 
