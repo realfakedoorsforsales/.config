@@ -51,7 +51,7 @@ myKeys c = keymap
     run name cmd = addName name (spawn cmd)
 
     keymap =
-      section "Help  (keyboard layout us/by/ru: Alt+Space)"
+      section "Help  (keyboard layout us/by/ru: Super+Space)"
         [ ("M-<F1>", cheatSheet keymap) ]
 
       ^++^ section "Programs (Super+key)"
@@ -98,8 +98,8 @@ myKeys c = keymap
         ]
 
       ^++^ section "Layout"
-        [ ("M4-<Space>",  addName "Next layout (tall, wide, full)" (sendMessage NextLayout))
-        , ("M4-S-<Space>", addName "Reset layout"                   (setLayout (layoutHook c)))
+        [ ("M-<Space>",   addName "Next layout (tall, wide, full)" (sendMessage NextLayout))
+        , ("M-S-<Space>", addName "Reset layout"                   (setLayout (layoutHook c)))
         , ("M-h",         addName "Shrink master area"             (sendMessage Shrink))
         , ("M-l",         addName "Expand master area"             (sendMessage Expand))
         , ("M-,",         addName "More windows in master"         (sendMessage (IncMasterN 1)))
