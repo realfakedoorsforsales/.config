@@ -2,7 +2,17 @@
 # Screen locker, run by xss-lock (idle, `loginctl lock-session`, before sleep).
 # Follows xss-lock's transfer-sleep-lock example so the screen is locked
 # before the laptop suspends. Pop-ups are paused while locked.
+#   xm-lock now   lock right away (Alt+L): through xss-lock when it runs,
+#                 else directly, so the screen locks even if xss-lock died
 set -u
+
+if [[ ${1:-} == now ]]; then
+  pgrep -xu "$EUID" i3lock >/dev/null && exit 0   # already locked
+  if pgrep -xu "$EUID" xss-lock >/dev/null && loginctl lock-session 2>/dev/null; then
+    exit 0
+  fi
+  exec "$0"
+fi
 
 i3lock_opts=(-c 000000 -e -f)
 # blurred, darkened wallpaper (cached); plain black if there is none

@@ -69,6 +69,8 @@ myKeys c = keymap
         , ("M4-w", run "LibreWolf"          "librewolf")
         , ("M4-f", run "Nautilus"           "nautilus")
         , ("M4-s", run "Wallpaper picker"   "xm-wallpaper pick")
+        , ("M4-]", run "Next wallpaper (crossfade)"     "xm-wallpaper next")
+        , ("M4-[", run "Previous wallpaper (crossfade)" "xm-wallpaper prev")
         ]
 
       ^++^ section "Launcher and session"
@@ -76,6 +78,7 @@ myKeys c = keymap
         , ("M-p",   run "Run a program (dmenu)"       "xm-dmenu run")
         , ("<XF86PowerOff>", run "Session menu (power key)" "xm-session")
         , ("M-x",   run "Lock screen"                 "loginctl lock-session")
+        , ("M-l",   run "Lock screen now, even without xss-lock" "xm-lock now")
         , ("M-z",   run "Dim screen on/off"           "xm-dim toggle")
         , ("M-S-c", addName "Close window"            kill)
         , ("M-q",   run "Recompile and restart xmonad"
@@ -108,8 +111,6 @@ myKeys c = keymap
       ^++^ section "Layout"
         [ ("M-<Space>",   addName "Next layout (tall, wide, full)" (sendMessage NextLayout))
         , ("M-S-<Space>", addName "Reset layout"                   (setLayout (layoutHook c)))
-        , ("M-h",         addName "Shrink master area"             (sendMessage Shrink))
-        , ("M-l",         addName "Expand master area"             (sendMessage Expand))
         , ("M-[",         addName "Narrower: shrink master area"   (sendMessage Shrink))
         , ("M-]",         addName "Wider: expand master area"      (sendMessage Expand))
         , ("M-;",         addName "Shorter: shrink focused window" (sendMessage MirrorShrink))

@@ -1,20 +1,50 @@
 #!/usr/bin/env bash
-# Wallpaper with feh (sets it) and nsxiv (thumbnail picker).
-# Images live in ~/Pictures/Wallpapers (subfolders too).
+# Wallpaper with feh (sets it) and nsxiv (thumbnail picker). Changes crossfade
+# (xm-wallpaper-fade). Images live in ~/Pictures/Wallpapers (subfolders too).
 #   xm-wallpaper pick      thumbnail grid: m to mark an image, q to apply (Super+S)
+#   xm-wallpaper next      the next image in the folder, by name (Super+])
+#   xm-wallpaper prev      the previous one (Super+[)
 #   xm-wallpaper random    a random image from the folder
 #   xm-wallpaper restore   the last one set (run at login)
 #   xm-wallpaper FILE      set this image
 set -euo pipefail
 
 dir=${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers
-mkdir -p "$dir"
+run=${XDG_RUNTIME_DIR:-/tmp}/xm-wallpaper
+mkdir -p "$dir" "$run"
 
 images() { find "$dir" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) | sort; }
 
+# The wallpaper on screen, or the one a running fade is heading to
+current() {
+  if [[ -s $run/target ]]; then
+    cat "$run/target"
+  else
+    sed -n "s/.*--bg-[a-z]* '\([^']*\)'.*/\1/p" "$HOME/.fehbg" 2>/dev/null || true
+  fi
+}
+
+# Hold this while picking the next image, so quick presses each move one on
+select_lock() { exec 9>"$run/select.lock"; flock 9; }
+
 set_wallpaper() {
-  # --bg-fill also writes ~/.fehbg, which `restore` runs later
-  feh --bg-fill "$1"
+  # The fade ends with feh --bg-fill, which writes ~/.fehbg (run by `restore`)
+  printf '%s\n' "$1" >"$run/target.new" && mv "$run/target.new" "$run/target"
+  exec 9>&-
+  xm-wallpaper-fade
+}
+
+# step 1 / step -1: the image after / before the current one, wrapping round
+step() {
+  local list cur i n
+  mapfile -t list < <(images)
+  n=${#list[@]}
+  cur=$(current)
+  for (( i = 0; i < n; i++ )); do [[ ${list[i]} == "$cur" ]] && break; done
+  if (( i == n )); then   # not in the folder: start at the first / last
+    (( $1 > 0 )) && i=-1 || i=0
+  fi
+  printf '%s\n' "${list[(i + $1 + n) % n]}"
 }
 
 empty() {
@@ -27,12 +57,20 @@ case ${1:-pick} in
     [[ -n $(images | head -1) ]] || empty
     xm-notify wallpaper $'\U000F0E09  Pick a wallpaper' 'm: mark   q: apply   Esc/q without mark: cancel'
     choice=$(images | nsxiv -t -o -i 2>/dev/null | head -1) || true
-    [[ -n $choice ]] && set_wallpaper "$choice" ;;
+    [[ -n $choice ]] && select_lock && set_wallpaper "$choice" ;;
+  next|prev)
+    [[ -n $(images | head -1) ]] || empty
+    select_lock
+    choice=$(step "$([[ $1 == next ]] && echo 1 || echo -1)")
+    set_wallpaper "$choice" ;;
   random)
     choice=$(images | shuf -n1)
     [[ -n $choice ]] || empty
+    select_lock
     set_wallpaper "$choice" ;;
   restore)
+    rm -f "$run/target"
+    xm-wallpaper-fade --warm >/dev/null 2>&1 &   # screen-sized copies, for quick fades
     if [[ -x $HOME/.fehbg ]]; then
       "$HOME/.fehbg"
     elif first=$(images | head -1) && [[ -n $first ]]; then
@@ -40,8 +78,9 @@ case ${1:-pick} in
     else
       xsetroot -solid '#000000'
     fi ;;
-  -h|--help) sed -n '2,8p' "$0" ;;
+  -h|--help) sed -n '2,10p' "$0" ;;
   *)
     [[ -f $1 ]] || { echo "no such file: $1" >&2; exit 1; }
-    set_wallpaper "$1" ;;
+    select_lock
+    set_wallpaper "$(realpath "$1")" ;;
 esac

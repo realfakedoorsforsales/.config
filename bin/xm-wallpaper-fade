@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Crossfades the wallpaper to the one xm-wallpaper asked for.
+
+xm-wallpaper writes the image to $XDG_RUNTIME_DIR/xm-wallpaper/target and
+runs this. One fade runs at a time; when the target changes mid-fade (keys
+pressed quickly), the fade turns towards the new image from the frame on
+screen, so there is no jump.
+
+Frames are blended by a few worker processes (~25 ms each) into shared
+memory, and go straight to the root window through libX11 (feh takes ~70 ms a frame, too slow to
+look smooth), the way feh and hsetroot set a wallpaper:
+_XROOTPMAP_ID for picom, ESETROOT_PMAP_ID so the next setter frees ours.
+~/.fehbg is written as feh would, so `xm-wallpaper restore` and the lock
+screen find the image.
+
+Each wallpaper is filled to each monitor's size once and kept in
+~/.cache/xm-wallpaper/, so later fades start at once.
+    xm-wallpaper-fade          fade to the target
+    xm-wallpaper-fade --warm   make the screen-sized copies of every wallpaper
+"""
+import ctypes
+import ctypes.util
+import fcntl
+import hashlib
+import mmap
+import multiprocessing
+import os
+import re
+import subprocess
+import sys
+import time
+from collections import deque
+from pathlib import Path
+
+from PIL import Image, ImageOps
+
+DURATION = 0.6   # seconds a fade takes
+FPS = 60
+WORKERS = min(6, os.cpu_count() or 1)
+
+home = Path.home()
+run = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "xm-wallpaper"
+cache = Path(os.environ.get("XDG_CACHE_HOME", home / ".cache")) / "xm-wallpaper"
+walls = Path(os.environ.get("XDG_PICTURES_DIR", home / "Pictures")) / "Wallpapers"
+fehbg = home / ".fehbg"
+
+
+def shown():
+    """The image last set (from ~/.fehbg), or None."""
+    try:
+        m = re.search(r"--bg-\w+\s+'((?:[^']|'\\'')+)'", fehbg.read_text())
+    except OSError:
+        return None
+    return m.group(1).replace("'\\''", "'") if m else None
+
+
+def write_fehbg(path):
+    quoted = "'" + path.replace("'", "'\\''") + "'"
+    tmp = fehbg.with_name(".fehbg.new")
+    tmp.write_text(f"#!/bin/sh\nfeh --no-fehbg --bg-fill {quoted} \n")
+    tmp.chmod(0o755)
+    os.replace(tmp, fehbg)
+
+
+def target():
+    try:
+        return (run / "target").read_text().strip() or None
+    except OSError:
+        return None
+
+
+def monitors():
+    """(width, height, x, y) of each monitor, from xrandr."""
+    out = subprocess.run(["xrandr", "--listactivemonitors"],
+                         capture_output=True, text=True).stdout
+    return [tuple(map(int, m)) for m in
+            re.findall(r"\s(\d+)/\d+x(\d+)/\d+\+(\d+)\+(\d+)", out)]
+
+
+def screen_copy(path, size):
+    """The image filled and cropped to size, like feh --bg-fill."""
+    w, h = size
+    st = Path(path).stat()
+    key = hashlib.sha1(f"{path}|{st.st_mtime}|{st.st_size}".encode()).hexdigest()[:16]
+    out = cache / f"{w}x{h}-{key}.jpg"
+    if out.exists():
+        return Image.open(out).convert("RGB")
+    img = Image.open(path)
+    img.draft("RGB", (w, h))   # JPEG: decode at a smaller scale, much faster
+    img = ImageOps.fit(ImageOps.exif_transpose(img).convert("RGB"), (w, h), Image.LANCZOS)
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(f".{os.getpid()}.tmp")
+    img.save(tmp, "JPEG", quality=95)
+    os.replace(tmp, out)   # whole, even when another run reads it meanwhile
+    return img
+
+
+def prune(sizes):
+    """Drops copies made for screen sizes no longer in use."""
+    keep = tuple(f"{w}x{h}-" for w, h in sizes)
+    for old in cache.glob("*.jpg"):
+        if not old.name.startswith(keep):
+            old.unlink(missing_ok=True)
+
+
+class Root:
+    """The root window's background, drawn through libX11."""
+
+    def __init__(self):
+        x = self.x = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+        P, L, I = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int
+        for name, res, args in [
+            ("XOpenDisplay", P, [ctypes.c_char_p]),
+            ("XDefaultScreen", I, [P]),
+            ("XRootWindow", L, [P, I]),
+            ("XDisplayWidth", I, [P, I]),
+            ("XDisplayHeight", I, [P, I]),
+            ("XDefaultDepth", I, [P, I]),
+            ("XDefaultVisual", P, [P, I]),
+            ("XDefaultGC", P, [P, I]),
+            ("XInternAtom", L, [P, ctypes.c_char_p, I]),
+            ("XCreateImage", P, [P, P, ctypes.c_uint, I, I, P,
+                                 ctypes.c_uint, ctypes.c_uint, I, I]),
+            ("XCreatePixmap", L, [P, L, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint]),
+            ("XPutImage", I, [P, L, P, P, I, I, I, I, ctypes.c_uint, ctypes.c_uint]),
+            ("XFree", I, [P]),
+            ("XFreePixmap", I, [P, L]),
+            ("XChangeProperty", I, [P, L, L, L, I, I, P, I]),
+            ("XGetWindowProperty", I, [P, L, L, ctypes.c_long, ctypes.c_long, I, L,
+                                       ctypes.POINTER(L), ctypes.POINTER(I),
+                                       ctypes.POINTER(L), ctypes.POINTER(L),
+                                       ctypes.POINTER(ctypes.POINTER(L))]),
+            ("XSetWindowBackgroundPixmap", I, [P, L, L]),
+            ("XClearWindow", I, [P, L]),
+            ("XKillClient", I, [P, L]),
+            ("XSetCloseDownMode", I, [P, I]),
+            ("XSync", I, [P, I]),
+            ("XCloseDisplay", I, [P]),
+        ]:
+            getattr(x, name).restype = res
+            getattr(x, name).argtypes = args
+        # Ignore X errors (a stale ESETROOT_PMAP_ID); the default handler exits.
+        self.on_error = ctypes.CFUNCTYPE(I, P, P)(lambda d, e: 0)
+        x.XSetErrorHandler.argtypes = [P]
+        x.XSetErrorHandler(ctypes.cast(self.on_error, P))
+
+        self.dpy = x.XOpenDisplay(None)
+        if not self.dpy:
+            raise OSError("cannot open the X display")
+        scr = x.XDefaultScreen(self.dpy)
+        if x.XDefaultDepth(self.dpy, scr) != 24:
+            raise OSError("only 24-bit colour is handled")
+        self.win = x.XRootWindow(self.dpy, scr)
+        self.size = (x.XDisplayWidth(self.dpy, scr), x.XDisplayHeight(self.dpy, scr))
+        self.visual = x.XDefaultVisual(self.dpy, scr)
+        self.gc = x.XDefaultGC(self.dpy, scr)
+        self.xrootpmap = x.XInternAtom(self.dpy, b"_XROOTPMAP_ID", 0)
+        self.esetroot = x.XInternAtom(self.dpy, b"ESETROOT_PMAP_ID", 0)
+        self.pixmap = 0   # ours, on screen
+
+    def _set_prop(self, atom, pixmap):
+        val = ctypes.c_ulong(pixmap)
+        self.x.XChangeProperty(self.dpy, self.win, atom, 20, 32, 0,   # XA_PIXMAP, replace
+                               ctypes.cast(ctypes.byref(val), ctypes.c_void_p), 1)
+
+    def show(self, img):
+        data = img.tobytes("raw", "BGRX")
+        self.show_at(ctypes.cast(ctypes.c_char_p(data), ctypes.c_void_p).value)
+
+    def show_at(self, data):
+        """data: the address of the pixels, 32 bits each, little-endian
+        0x00RRGGBB (Pillow's BGRX). X has copied them when this returns."""
+        x, (w, h) = self.x, self.size
+        ximg = x.XCreateImage(self.dpy, self.visual, 24, 2, 0, data, w, h, 32, 0)  # ZPixmap
+        pm = x.XCreatePixmap(self.dpy, self.win, w, h, 24)
+        x.XPutImage(self.dpy, pm, self.gc, ximg, 0, 0, 0, 0, w, h)
+        x.XFree(ximg)   # the struct only: data belongs to Python
+        self._set_prop(self.xrootpmap, pm)
+        x.XSetWindowBackgroundPixmap(self.dpy, self.win, pm)
+        x.XClearWindow(self.dpy, self.win)
+        if self.pixmap:
+            x.XFreePixmap(self.dpy, self.pixmap)
+        self.pixmap = pm
+        x.XSync(self.dpy, 0)
+
+    def keep(self):
+        """Leaves the last frame up after we exit, and frees the wallpaper
+        the last setter (feh, or us before) left behind, as feh does."""
+        x = self.x
+        typ, fmt, n, after = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong()
+        prop = ctypes.POINTER(ctypes.c_ulong)()
+        if (x.XGetWindowProperty(self.dpy, self.win, self.esetroot, 0, 1, 0, 0,
+                                 ctypes.byref(typ), ctypes.byref(fmt), ctypes.byref(n),
+                                 ctypes.byref(after), ctypes.byref(prop)) == 0 and prop):
+            old = prop[0] if typ.value == 20 and n.value == 1 else 0
+            x.XFree(prop)
+            if old and old != self.pixmap:
+                x.XKillClient(self.dpy, old)
+        self._set_prop(self.esetroot, self.pixmap)
+        x.XSetCloseDownMode(self.dpy, 1)   # RetainPermanent
+        x.XSync(self.dpy, 0)
+        x.XCloseDisplay(self.dpy)
+
+
+# Set before the workers fork, so they share it without copying
+_pair = None    # (from, to) images
+_slots = None   # shared memory the workers put frames in, a few at a time
+
+
+def _frame(slot, t):
+    data = Image.blend(*_pair, t * t * (3 - 2 * t)).tobytes("raw", "BGRX")   # smoothstep
+    _slots[slot * len(data):(slot + 1) * len(data)] = data
+
+
+def fade(root, canvas, src, dst_path):
+    """Shows frames from the image src towards dst_path. Returns the last
+    frame shown and whether the fade got to the end (False when the target
+    changed on the way)."""
+    global _pair, _slots
+    w, h = root.size
+    size, n, k = w * h * 4, round(DURATION * FPS), WORKERS + 4
+    _pair = (src, canvas(dst_path))
+    _slots = mmap.mmap(-1, size * k)   # shared with the forked workers
+    base = ctypes.addressof(ctypes.c_char.from_buffer(_slots))
+    try:
+        with multiprocessing.get_context("fork").Pool(WORKERS) as pool:
+            jobs = deque()
+
+            def ask(i):   # frame i into slot i % k, once frame i - k is shown
+                if i < n:
+                    jobs.append(pool.apply_async(_frame, (i % k, i / n)))
+
+            for i in range(1, k + 1):
+                ask(i)
+            for i in range(1, n):
+                jobs.popleft().get()
+                if i == 1:   # the clock starts with the first frame
+                    start = time.monotonic() - 1 / FPS
+                due = start + i / FPS
+                # behind time: skip this frame and keep the fade's length
+                if i == n - 1 or time.monotonic() < due + 1 / FPS:
+                    time.sleep(max(0.0, due - time.monotonic()))
+                    root.show_at(base + i % k * size)
+                    if target() != dst_path:   # leaving the pool stops the workers
+                        frame = _slots[i % k * size:(i % k + 1) * size]
+                        return Image.frombytes("RGB", (w, h), frame, "raw", "BGRX"), False
+                ask(i + k)
+    finally:
+        _slots.close()
+    root.show(_pair[1])
+    return _pair[1], True
+
+
+def warm():
+    sizes = {(w, h) for w, h, _, _ in monitors()}
+    prune(sizes)
+    for p in sorted(walls.rglob("*")):
+        if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and p.is_file():
+            for size in sizes:
+                try:
+                    screen_copy(str(p), size)
+                except OSError:
+                    pass
+
+
+def main():
+    run.mkdir(parents=True, exist_ok=True)
+    if sys.argv[1:] == ["--warm"]:
+        lock = open(run / "warm.lock", "w")
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return
+        warm()
+        return
+
+    lock = open(run / "fade.lock", "w")
+    fcntl.flock(lock, fcntl.LOCK_EX)   # one fade at a time; later ones wait here
+
+    try:
+        root = Root()
+    except OSError:
+        root = None
+    on_screen = shown()   # the file on screen, None while between two
+    if root:
+        mons = monitors() or [(*root.size, 0, 0)]
+        prune({(w, h) for w, h, _, _ in mons})
+        made = {}
+
+        def canvas(path):
+            """The whole root window: path filled to each monitor."""
+            if path not in made:
+                c = Image.new("RGB", root.size)
+                for w, h, x, y in mons:
+                    c.paste(screen_copy(path, (w, h)), (x, y))
+                made[path] = c
+            return made[path]
+
+        frame = None   # what is on screen, as an image
+        while (t := target()) and t != on_screen and Path(t).is_file():
+            if frame is None:   # from the wallpaper on screen, or from black
+                ok = on_screen and Path(on_screen).is_file()
+                frame = canvas(on_screen) if ok else Image.new("RGB", root.size)
+            frame, done = fade(root, canvas, frame, t)
+            if done:
+                on_screen = t
+                write_fehbg(t)
+            else:
+                on_screen = None
+        if root.pixmap:
+            root.keep()
+    elif (t := target()) and Path(t).is_file():   # no libX11: plain feh
+        subprocess.run(["feh", "--bg-fill", t])
+        on_screen = t
+
+    # Done: forget the target, so a wallpaper set some other way (feh by
+    # hand) is where next/previous carry on from. xm-wallpaper holds this
+    # lock while it picks the next image.
+    with open(run / "select.lock", "w") as sel:
+        fcntl.flock(sel, fcntl.LOCK_EX)
+        if target() == on_screen:
+            (run / "target").unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    main()

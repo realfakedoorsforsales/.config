@@ -30,11 +30,12 @@ All shortcuts: hold **Ctrl+Shift+/** (shown while held), or **Alt+Shift+/** /
 | Keys | Action |
 |---|---|
 | Super+t / c / w / f / s | Telegram / Claude / LibreWolf / Nautilus (files) / wallpaper picker |
+| Super+[ / Super+] | Previous / next wallpaper in the folder, with a crossfade |
 | Alt+Shift+Return | Terminator |
 | Alt+p | dmenu: run an installed program |
 | Super+Space | Keyboard layout gb → by → ru (pop-up, and shown in the bar) |
 | Alt+Space / Alt+Shift+Space | Next window layout (tall, wide, full) / reset |
-| Alt+[ / Alt+] (also Alt+h / Alt+l) | Main area narrower / wider |
+| Alt+[ / Alt+] | Main area narrower / wider |
 | Alt+; / Alt+' | Focused window shorter / taller |
 | Alt+j / Alt+k | Focus next / previous window |
 | Alt+Return | Swap the focused window into the main area |
@@ -49,6 +50,7 @@ All shortcuts: hold **Ctrl+Shift+/** (shown while held), or **Alt+Shift+/** /
 | Alt+Shift+z | Night light on/off (2700 K from sunset to sunrise, on by default) |
 | Alt+Shift+p | Next power profile (power-saver → balanced → performance) |
 | Alt+x / Alt+z | Lock / dim on-off |
+| Alt+l | Lock now, even if xss-lock is not running |
 | Power key | Session menu: lock, suspend, log out, reboot, shut down (no confirmation; Escape cancels) |
 | Fn+F1 / F2 / F3 | Mute / volume down / up |
 | Fn+F4 / F5 | Brightness down / up |
@@ -94,7 +96,7 @@ closing the app you copied from (CopyQ puts the last item back).
 | `xm-events` | background listener: pop-ups for changes made elsewhere (other apps, firmware, charger, low battery, Wi-Fi, Bluetooth); starts `xm-xwatch` |
 | `xm-xwatch` | keyboard layout pop-up; restores the clipboard when its app closes |
 | `xm-dim` | dims after 5 min idle, unless media is playing or a window is fullscreen |
-| `xm-lock`, `xm-lock-image` | i3lock via xss-lock (also before suspend) on a blurred, darkened copy of the wallpaper |
+| `xm-lock`, `xm-lock-image` | i3lock via xss-lock (also before suspend) on a blurred, darkened copy of the wallpaper; `xm-lock now` locks at once (Alt+l) |
 | `xm-session` | session menu on the power key |
 | `xm-bar` | Alt+B: close / bring back the bar and tray; hides them during fullscreen video |
 | `xm-keys`, `xm-keys-hold` | cheat sheet: scrollable terminal / centred window while Ctrl+Shift+/ is held |
@@ -104,7 +106,7 @@ closing the app you copied from (CopyQ puts the last item back).
 | `xm-wifi-agent` | Wi-Fi password agent for NetworkManager (zenity dialog, no icon) |
 | `xm-usb` | USB icon on the bar while a drive is in; open / mount / eject menu |
 | `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off |
-| `xm-wallpaper` | feh + nsxiv: pick (m to mark, q to apply), random, restore at login; images in `~/Pictures/Wallpapers` |
+| `xm-wallpaper`, `xm-wallpaper-fade` | feh + nsxiv: pick (m to mark, q to apply), next / prev, random, restore at login; changes crossfade; images in `~/Pictures/Wallpapers` |
 | `xm-ip`, `xm-net` | active IP (click copies it); download/upload speed |
 | `xm-power` | power profile icon in the bar; click switches |
 | `xm-gpu` | AMD and NVIDIA load or state; never wakes a sleeping NVIDIA card |
