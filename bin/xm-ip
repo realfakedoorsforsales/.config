@@ -5,8 +5,8 @@
 #   xm-ip copy   copy the address to the clipboard (bar click)
 set -euo pipefail
 
-address() {
-  ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p'
+address() { # empty when offline (never fails: the bar would show an error)
+  ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' || true
 }
 
 case ${1:-bar} in

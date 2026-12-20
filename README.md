@@ -46,23 +46,24 @@ All shortcuts: hold **Ctrl+Shift+/** (shown while held), or **Alt+Shift+/** /
 | Alt+v | Clipboard history (CopyQ; also in the tray) |
 | Alt+Shift+\` / Alt+Ctrl+\` | Show the last pop-up again / close all pop-ups |
 | Alt+Shift+d | Display layout menu (laptop only, extend, mirror, saved profiles) |
-| Alt+Shift+z | Night light on/off (2700 K, on by default) |
+| Alt+Shift+z | Night light on/off (2700 K from sunset to sunrise, on by default) |
 | Alt+Shift+p | Next power profile (power-saver → balanced → performance) |
 | Alt+x / Alt+z | Lock / dim on-off |
 | Power key | Session menu: lock, suspend, log out, reboot, shut down (no confirmation; Escape cancels) |
 | Fn+F1 / F2 / F3 | Mute / volume down / up |
 | Fn+F4 / F5 | Brightness down / up |
 | Fn+F7 | Keyboard light 0 → 33 → 66 → 100% (the firmware cycles it; `xm-events` shows the pop-up) |
-| Print / Shift+Print / Ctrl+Print | Flameshot: select area / whole desktop / current monitor |
+| Print / Shift+Print / Ctrl+Print | Flameshot: select area / whole desktop / current monitor; saved and on the clipboard (Ctrl+V) |
 
 Right Alt is a normal Alt (not AltGr), so Alt shortcuts work with either key.
 
 ## Bar
 
 Left: λ (opens dmenu), workspaces (click to switch), layout, focused program.
-Right: CPU, AMD and NVIDIA load (`off` disabled, `zzz` asleep, `err`), memory,
-download/upload, IP, Wi-Fi, Bluetooth, volume, keyboard layout, battery, power
-profile, clock and tray.
+Right: CPU load and temperature, AMD and NVIDIA load (`off` disabled, `zzz` asleep, `err`), memory,
+download/upload, IP, Wi-Fi, Bluetooth (with headset battery when reported),
+volume, keyboard layout, battery (`/80` while the charge limit is on), power
+profile, clock and tray. During fullscreen video the bar and tray hide.
 
 | Click | Does |
 |---|---|
@@ -70,15 +71,15 @@ profile, clock and tray.
 | IP | copies the address |
 | Wi-Fi / Bluetooth | left: pick a network or device; right: radio on/off |
 | volume | left: mute; scroll: up/down |
-| battery | details: time left, power draw, health |
+| battery | left: details (time left, power draw, health); right: charge limit 80% ↔ 100% |
 | power profile | next profile |
 | clock | calendar; scroll for other months |
 | USB drive (only while one is in) | open, mount or eject |
 
 ## Windows
 
-New windows tile (tall layout first). Every window has a 2 px border, purple
-when focused and grey otherwise, and a 6 px gap separates windows and the
+New windows tile (tall layout first). Every window has a 3 px border, bright
+purple when focused and dark grey otherwise, and a 6 px gap separates windows and the
 screen edge, even when a window is alone. Terminator and Claude ask for
 fullscreen when they open; here they tile. Video and browsers still go
 fullscreen. Copy and paste: Ctrl+C / Ctrl+V in apps, Ctrl+Shift+C / Ctrl+Shift+V
@@ -95,21 +96,27 @@ closing the app you copied from (CopyQ puts the last item back).
 | `xm-dim` | dims after 5 min idle, unless media is playing or a window is fullscreen |
 | `xm-lock`, `xm-lock-image` | i3lock via xss-lock (also before suspend) on a blurred, darkened copy of the wallpaper |
 | `xm-session` | session menu on the power key |
-| `xm-bar` | Alt+B: close / bring back the bar and tray |
+| `xm-bar` | Alt+B: close / bring back the bar and tray; hides them during fullscreen video |
 | `xm-keys`, `xm-keys-hold` | cheat sheet: scrollable terminal / centred window while Ctrl+Shift+/ is held |
 | `xm-calendar`, `xm-battery` | clock and battery pop-ups |
 | `xm-claude` | starts Claude with its white tray icon (Super+C) |
 | `xm-nvrun` | run a program on the NVIDIA card (`xm-nvrun PROGRAM`) |
+| `xm-wifi-agent` | Wi-Fi password agent for NetworkManager (zenity dialog, no icon) |
 | `xm-usb` | USB icon on the bar while a drive is in; open / mount / eject menu |
 | `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off |
 | `xm-wallpaper` | feh + nsxiv: pick (m to mark, q to apply), random, restore at login; images in `~/Pictures/Wallpapers` |
 | `xm-ip`, `xm-net` | active IP (click copies it); download/upload speed |
 | `xm-power` | power profile icon in the bar; click switches |
 | `xm-gpu` | AMD and NVIDIA load or state; never wakes a sleeping NVIDIA card |
-| `xm-nightlight` | gammastep at 2700 K; state survives logins and monitor changes |
+| `xm-nightlight` | gammastep: 2700 K from sunset to sunrise (Warsaw, `gammastep/config.ini`); on/off survives logins |
+| `xm-charge` | battery charge limit 80% / 100%; restored at login |
+| `xm-temp` | CPU temperature (yellow from 70 °C, red from 85 °C) |
 | `xm-display` | monitor layouts via xrandr, profiles via autorandr |
 | `xm-tray` | starts, restarts or raises trayer |
 | `xm-screenshot`, `xm-dmenu`, `xm-notify` | small wrappers |
+
+Wi-Fi passwords: when a network needs one, `xm-wifi-agent` asks in a small
+dialog (no tray icon). Password networks only; enterprise logins aren't handled.
 
 USB drives mount on their own (`udiskie`), with a pop-up. While one is
 plugged in, a USB icon on the bar opens a menu to open, mount or eject it

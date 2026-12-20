@@ -22,6 +22,8 @@ import XMonad.Util.NamedScratchpad
 import XMonad.Util.SpawnOnce (spawnOnce)
 
 import qualified XMonad.StackSet as W
+import qualified XMonad.Util.ExtensibleState as XS
+import qualified Data.Map as M
 import Data.Char (toUpper)
 import Data.Maybe (fromMaybe)
 import System.Environment (lookupEnv)
@@ -30,10 +32,11 @@ import System.Exit (exitSuccess)
 ------------------------------------------------------------------------
 -- Theme: black, white and the Haskell logo purples
 
-cWhite, cGrey, cBorder, cPurpleDark, cPurple, cPurpleLight, cRed :: String
+cWhite, cGrey, cBorder, cFocus, cPurpleDark, cPurple, cPurpleLight, cRed :: String
 cWhite       = "#ffffff"
 cGrey        = "#666666"
 cBorder      = "#3b3b3b"   -- inactive window border
+cFocus       = "#c678dd"   -- focused window border: bright, stands out
 cPurpleDark  = "#453a62"
 cPurple      = "#5e5086"
 cPurpleLight = "#8f4e8b"
@@ -232,6 +235,26 @@ fullscreenHook = do
     tileInsteadOfFullscreen = ["Terminator", "com.anthropic.Claude"]
 
 ------------------------------------------------------------------------
+-- Fullscreen video hides the bar and tray; they come back when it leaves
+-- fullscreen, closes, or you switch workspace. Runs after every change but
+-- only calls xm-bar when the answer changes.
+
+-- Nothing = not known yet (after login or restart): the first check always acts.
+newtype BarHidden = BarHidden (Maybe Bool)
+instance ExtensionClass BarHidden where
+  initialValue = BarHidden Nothing
+
+fullscreenBar :: X ()
+fullscreenBar = do
+  ws <- gets windowset
+  let fills w = M.lookup w (W.floating ws) == Just (W.RationalRect 0 0 1 1)
+      full    = any fills (W.index ws)          -- windows on this workspace
+  BarHidden hidden <- XS.get
+  if hidden /= Just full
+    then XS.put (BarHidden (Just full)) >> spawn (if full then "xm-bar fullscreen" else "xm-bar windowed")
+    else pure ()
+
+------------------------------------------------------------------------
 -- Autostart. spawnOnce: not started again on xmonad restart.
 
 myStartupHook :: X ()
@@ -244,6 +267,8 @@ myStartupHook = do
   -- dim after 5 min idle, lock 60 s later; screen off after 10 min
   spawnOnce "xset s 300 60; xset dpms 600 600 600; xss-lock -n 'xm-dim idle' --transfer-sleep-lock -- xm-lock"
   spawnOnce "xm-tray"
+  spawnOnce "xm-charge restore"      -- battery charge limit you last chose
+  spawnOnce "xm-wifi-agent"          -- asks for Wi-Fi passwords (no icon)
   -- the power key opens the session menu instead of powering off right away
   spawnOnce "systemd-inhibit --what=handle-power-key --who=xmonad --why='Power key opens the session menu' --mode=block sleep infinity"
   spawn "sleep 2; xm-tray raise"   -- every start and restart: tray above the bar
@@ -305,11 +330,12 @@ main = xmonad
          { modMask            = mod1Mask   -- Alt; programs use Super (mod4)
          , terminal           = myTerminal
          , workspaces         = myWorkspaces
-         , borderWidth        = 2
+         , borderWidth        = 3
          , normalBorderColor  = cBorder
-         , focusedBorderColor = cPurpleLight
+         , focusedBorderColor = cFocus
          , layoutHook         = myLayout
          , manageHook         = myManageHook <> manageHook def
          , handleEventHook    = trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
          , startupHook        = myStartupHook
+         , logHook            = fullscreenBar
          }

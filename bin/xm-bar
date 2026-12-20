@@ -3,21 +3,46 @@
 # them back. Bringing back restarts xmonad, which starts the bar again; open
 # windows stay where they are.
 #   xm-bar toggle | hide | show
+#   xm-bar fullscreen | windowed   hide / show the bar and tray windows without
+#                                  stopping them (xmonad runs these when a
+#                                  fullscreen window comes and goes)
 set -u
 
 hide() {
-  pkill -x xmobar
   pkill -x trayer
+  pkill -x xmobar
 }
 
 show() {
-  setsid xm-tray >/dev/null 2>&1 &   # start the tray in the background
-  xmonad --restart        # restarts the bar; then xmonad raises the tray
+  xmonad --restart                     # starts the bar again
+  # Start the tray only once the bar's window is there: the later window is
+  # drawn on top, so the tray shows straight away with no flicker.
+  for _ in $(seq 50); do
+    xdotool search --classname '^xmobar$' >/dev/null 2>&1 && break
+    sleep 0.1
+  done
+  setsid xm-tray >/dev/null 2>&1 &
+}
+
+bar_windows() {
+  xdotool search --classname '^xmobar$' 2>/dev/null
+  xdotool search --classname '^panel$' 2>/dev/null   # the tray
 }
 
 case ${1:-toggle} in
   hide) hide ;;
   show) show ;;
+  fullscreen)
+    flag=${XDG_RUNTIME_DIR:-/tmp}/xm-bar.fullscreen
+    touch "$flag"
+    for w in $(bar_windows); do xdotool windowunmap "$w"; done
+    # after an xmonad restart the bar starts again a moment later: hide that too
+    ( sleep 2; [[ -e $flag ]] && for w in $(bar_windows); do xdotool windowunmap "$w"; done ) &
+    ;;
+  windowed)
+    rm -f "${XDG_RUNTIME_DIR:-/tmp}/xm-bar.fullscreen"
+    for w in $(bar_windows); do xdotool windowmap "$w"; done
+    xm-tray raise ;;
   toggle) if pgrep -x xmobar >/dev/null; then hide; else show; fi ;;
-  *) echo "usage: xm-bar toggle|hide|show" >&2; exit 2 ;;
+  *) echo "usage: xm-bar toggle|hide|show|fullscreen|windowed" >&2; exit 2 ;;
 esac

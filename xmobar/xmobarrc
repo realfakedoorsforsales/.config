@@ -6,7 +6,7 @@
 --          Wi-Fi         left: pick a network   right: radio on/off
 --          Bluetooth     left: connect a device right: power on/off
 --          IP address    copy it to the clipboard
---          battery       details: time left, power draw, health
+--          battery       left: details; right: charge limit 80% / 100%
 --          clock         calendar; scroll for other months
 --          USB drive     open, mount or eject (shown only while one is in)
 --          volume        left: mute   scroll: volume up/down
@@ -21,7 +21,9 @@ Config
                       ]
   , bgColor      = "#000000"
   , fgColor      = "#ffffff"
-  , position     = BottomH 24
+  -- floating: height 24, 6 px from the left, right and bottom edges (like the
+  -- window gaps); the tray uses the same margins (xm-tray)
+  , position     = BottomHM 24 6 6 0 6
   , overrideRedirect = False   -- a normal dock, so xmonad keeps windows off it
   , lowerOnStart = True
   , persistent   = True
@@ -32,6 +34,8 @@ Config
           [ "-t", "<fn=1><fc=#7ee787>\xf0ee0</fc></fn> <total>%"
           , "-p", "2", "-H", "80", "--high", "#ff7b72" ] 20
       , Run Com "xm-gpu" [] "gpu" 20
+      , Run Com "xm-temp" [] "temp" 50
+      , Run Com "xm-charge" ["bar"] "charge" 100
       , Run Memory
           [ "-t", "<fn=1><fc=#f2cc60>\xf035b</fc></fn> <usedratio>%"
           , "-p", "2", "-H", "85", "--high", "#ff7b72" ] 20
@@ -67,7 +71,7 @@ Config
   , template =
       " <action=`xm-dmenu run`><fn=2><fc=#8f4e8b></fc></fn></action>  %UnsafeXMonadLog%\
       \ }{\
-      \<action=`terminator -x btop`>%cpu%</action>  %gpu%  <action=`terminator -x btop`>%memory%</action>  %net%\
+      \<action=`terminator -x btop`>%cpu%%temp%</action>  %gpu%  <action=`terminator -x btop`>%memory%</action>  %net%\
       \  <fc=#453a62>|</fc>  \
       \<action=`xm-ip copy`>%ip%</action>  \
       \<action=`xm-wifi menu` button=1><action=`xm-wifi toggle` button=3>%wifi%</action></action>  \
@@ -75,7 +79,7 @@ Config
       \<action=`xm-usb menu`>%usb%</action>\
       \<action=`xm-volume mute` button=1><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%vol%</action></action></action>  \
       \<fn=1><fc=#8f4e8b>󰌌</fc></fn> %kbd%  \
-      \<action=`xm-battery`>%battery%</action>  \
+      \<action=`xm-battery` button=1><action=`xm-charge toggle` button=3>%battery%%charge%</action></action>  \
       \<action=`xm-power cycle`><fn=1>%power%</fn></action>\
       \  <fc=#453a62>|</fc>  <action=`xm-calendar` button=1><action=`xm-calendar prev` button=4><action=`xm-calendar next` button=5>%date%</action></action></action> %_XMONAD_TRAYPAD%"
   }

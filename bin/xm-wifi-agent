@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Wi-Fi password agent for the XMonad session, without a tray icon.
+
+NetworkManager asks a "secret agent" for a password when a network needs one
+it doesn't have stored; in GNOME the shell does this. This registers with
+NetworkManager over D-Bus and asks with a small password dialog (zenity).
+NetworkManager stores the password itself once the connection works.
+
+Handles password-protected Wi-Fi (WPA/WPA2/WPA3 personal, plus WEP keys).
+Enterprise logins (username + password) are not handled: they fail as before.
+Started by xmonad; a lock keeps it to one copy.
+"""
+import fcntl
+import os
+import sys
+
+from gi.repository import Gio, GLib
+
+IDENTIFIER = "org.xmonad.xm-wifi-agent"
+AGENT_PATH = "/org/freedesktop/NetworkManager/SecretAgent"
+NM_NAME = "org.freedesktop.NetworkManager"
+ERR = "org.freedesktop.NetworkManager.SecretAgent."
+ALLOW_INTERACTION = 0x1
+
+INTROSPECTION = """
+<node>
+  <interface name="org.freedesktop.NetworkManager.SecretAgent">
+    <method name="GetSecrets">
+      <arg name="connection" type="a{sa{sv}}" direction="in"/>
+      <arg name="connection_path" type="o" direction="in"/>
+      <arg name="setting_name" type="s" direction="in"/>
+      <arg name="hints" type="as" direction="in"/>
+      <arg name="flags" type="u" direction="in"/>
+      <arg name="secrets" type="a{sa{sv}}" direction="out"/>
+    </method>
+    <method name="CancelGetSecrets">
+      <arg name="connection_path" type="o" direction="in"/>
+      <arg name="setting_name" type="s" direction="in"/>
+    </method>
+    <method name="SaveSecrets">
+      <arg name="connection" type="a{sa{sv}}" direction="in"/>
+      <arg name="connection_path" type="o" direction="in"/>
+    </method>
+    <method name="DeleteSecrets">
+      <arg name="connection" type="a{sa{sv}}" direction="in"/>
+      <arg name="connection_path" type="o" direction="in"/>
+    </method>
+  </interface>
+</node>
+"""
+
+pending = {}   # (connection_path, setting_name) -> zenity Gio.Subprocess
+
+
+def network_name(conn):
+    ssid = conn.get("802-11-wireless", {}).get("ssid")
+    if ssid:
+        return bytes(ssid).decode("utf-8", "replace")
+    return conn.get("connection", {}).get("id", "this network")
+
+
+def wanted_key(conn, setting_name):
+    """Which secret field NetworkManager wants, or None if we can't help."""
+    if setting_name != "802-11-wireless-security":
+        return None
+    mgmt = conn.get(setting_name, {}).get("key-mgmt", "wpa-psk")
+    if mgmt in ("wpa-psk", "sae", "wpa-psk-sha256"):
+        return "psk"
+    if mgmt == "none":                      # WEP
+        return "wep-key0"
+    return None                             # enterprise (802.1X) etc.
+
+
+def get_secrets(invocation, conn, path, setting_name, flags):
+    key = wanted_key(conn, setting_name)
+    if key is None or not flags & ALLOW_INTERACTION:
+        invocation.return_dbus_error(ERR + "NoSecrets", "xm-wifi-agent can't provide this secret")
+        return
+    name = network_name(conn)
+    proc = Gio.Subprocess.new(
+        ["zenity", "--password", f"--title=Wi-Fi: {name}"],
+        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
+    pending[(path, setting_name)] = proc
+
+    def done(proc, result):
+        pending.pop((path, setting_name), None)
+        try:
+            ok, out, _ = proc.communicate_utf8_finish(result)
+        except GLib.Error:
+            ok, out = False, ""
+        password = (out or "").rstrip("\n")
+        if proc.get_exit_status() != 0 or not password:
+            invocation.return_dbus_error(ERR + "UserCanceled", "Cancelled")
+            return
+        secrets = {setting_name: {key: GLib.Variant("s", password)}}
+        invocation.return_value(GLib.Variant("(a{sa{sv}})", (secrets,)))
+
+    proc.communicate_utf8_async(None, None, done)
+
+
+def on_call(_conn, _sender, _path, _iface, method, params, invocation):
+    if method == "GetSecrets":
+        conn, path, setting_name, _hints, flags = params.unpack()
+        get_secrets(invocation, conn, path, setting_name, flags)
+    elif method == "CancelGetSecrets":
+        path, setting_name = params.unpack()
+        proc = pending.pop((path, setting_name), None)
+        if proc:
+            proc.force_exit()
+        invocation.return_value(None)
+    else:                                   # SaveSecrets / DeleteSecrets: NM stores them
+        invocation.return_value(None)
+
+
+def register(bus):
+    try:
+        bus.call_sync(NM_NAME, "/org/freedesktop/NetworkManager/AgentManager",
+                      "org.freedesktop.NetworkManager.AgentManager", "Register",
+                      GLib.Variant("(s)", (IDENTIFIER,)), None, Gio.DBusCallFlags.NONE, -1, None)
+    except GLib.Error as e:
+        print(f"xm-wifi-agent: register failed: {e.message}", file=sys.stderr)
+
+
+def main():
+    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xm-wifi-agent.lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit(0)                         # already running
+
+    bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+    iface = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
+    bus.register_object_with_closures2(AGENT_PATH, iface, on_call, None, None)
+    # register now, and again whenever NetworkManager (re)starts
+    Gio.bus_watch_name_on_connection(bus, NM_NAME, Gio.BusNameWatcherFlags.NONE,
+                                     lambda b, *_: register(b), None)
+    GLib.MainLoop().run()
+
+
+if __name__ == "__main__":
+    main()

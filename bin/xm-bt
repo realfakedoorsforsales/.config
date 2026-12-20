@@ -29,8 +29,11 @@ case ${1:-bar} in
     if ! powered; then echo "<fn=1><fc=#555555>$g_off</fc></fn>"; exit 0; fi
     # icon only (the bar is full): the connected icon says a device is on;
     # its name shows in the pop-up when it connects and in the click menu
-    if [[ -n $(devices Connected | head -1) ]]; then
-      echo "<fn=1><fc=$colour>$g_conn</fc></fn>"
+    mac=$(devices Connected | head -1 | cut -f1)
+    if [[ -n $mac ]]; then
+      # headset battery, when the device reports it ("Battery Percentage: 0x55 (85)")
+      batt=$(bluetoothctl info "$mac" 2>/dev/null | sed -n 's/.*Battery Percentage:.*(\([0-9]*\)).*/\1/p' | head -1)
+      echo "<fn=1><fc=$colour>$g_conn</fc></fn>${batt:+ $batt%}"
     else
       echo "<fn=1><fc=$colour>$g_on</fc></fn>"
     fi ;;

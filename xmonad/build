@@ -3,6 +3,9 @@
 # It pins the system GHC, which has xmonad and xmonad-contrib installed.
 # ghcup's GHC in ~/.ghcup/bin may come first in PATH and lacks them.
 # Build files go to ~/.cache, not into this folder.
+# xmonad runs this at every login (a build script makes it ask every time),
+# so skip the 2-second rebuild when the binary is newer than xmonad.hs.
+[ -e "$1" ] && [ "$1" -nt xmonad.hs ] && exit 0
 out=${XDG_CACHE_HOME:-$HOME/.cache}/xmonad/build
 mkdir -p "$out"
 exec /usr/bin/ghc --make xmonad.hs -i -O -v0 -main-is main \

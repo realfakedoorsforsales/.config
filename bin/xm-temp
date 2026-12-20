@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# CPU temperature for the bar, from the AMD sensor (k10temp, "Tctl").
+# Yellow from 70 °C, red from 85 °C. Fixed width so the bar doesn't shift.
+for h in /sys/class/hwmon/hwmon*; do
+  [[ $(<"$h/name") == k10temp ]] || continue
+  t=$(( $(<"$h/temp1_input") / 1000 ))
+  if ((t >= 85)); then c='#ff7b72'; elif ((t >= 70)); then c='#f2cc60'; else c='#bbbbbb'; fi
+  printf '<fc=%s>%3s°</fc>\n' "$c" "$t"
+  exit 0
+done
+echo ""

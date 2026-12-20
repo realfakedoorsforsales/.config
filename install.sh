@@ -45,6 +45,16 @@ if [[ ${1:-} != --no-apt ]]; then
     sudo udevadm control --reload
     sudo udevadm trigger --action=add --subsystem-match=leds
   fi
+  # Battery charge limit (80% / 100%, right click on the battery): also
+  # writable by group video, through the same kind of rule.
+  rule=/etc/udev/rules.d/92-battery-limit-video.rules
+  if [[ ! -f $rule ]]; then
+    echo ':: battery charge limit: writable by group video'
+    echo 'ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="BAT*", RUN+="/bin/chgrp video /sys/class/power_supply/%k/charge_control_end_threshold", RUN+="/bin/chmod g+w /sys/class/power_supply/%k/charge_control_end_threshold"' |
+      sudo tee "$rule" >/dev/null
+    sudo udevadm control --reload
+    sudo udevadm trigger --action=add --subsystem-match=power_supply
+  fi
   if ! id -nG "$USER" | grep -qw video; then
     sudo usermod -aG video "$USER"
     echo '!! added you to group video: log out and back in for brightness keys'
@@ -75,7 +85,7 @@ put() { # source destination
     echo "   moved old $to to $to.bak-$stamp"
   fi
   rm -rf "$to"
-  cp -r "$from" "$to"
+  cp -rp "$from" "$to"   # keep timestamps: unchanged files don't trigger rebuilds
   grep -qxF "$to" "$manifest" || echo "$to" >>"$manifest"
   echo "   $from -> $to"
 }
@@ -84,7 +94,7 @@ echo ":: copying"
 mkdir -p ~/.config ~/.local/bin
 chmod +x "$src"/bin/xm-* "$src/xmonad/build"
 chmod +x "$src/autorandr/postswitch"
-for d in xmonad xmobar dunst picom; do
+for d in xmonad xmobar dunst picom gammastep; do
   put "$src/$d" ~/.config/"$d"
 done
 mkdir -p ~/.config/gtk-3.0 ~/.config/gtk-4.0 ~/.config/autorandr ~/.config/autostart ~/.icons/default
