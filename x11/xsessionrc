@@ -11,3 +11,13 @@ if [ "$DESKTOP_SESSION" = xmonad ] || [ "$GDMSESSION" = xmonad ]; then
   # Ubuntu already handed the old value to D-Bus before this file runs.
   dbus-update-activation-environment --systemd XDG_CURRENT_DESKTOP 2>/dev/null
 fi
+
+# NVIDIA mode (prime-select nvidia): X makes the NVIDIA card its main screen,
+# but the laptop panel is wired to the AMD chip. Without these two lines the
+# screen stays black (GDM doesn't run Ubuntu's prime-offload for custom
+# sessions). Show NVIDIA's picture through AMD's outputs and turn them on.
+# Does nothing in on-demand or AMD-only mode.
+if xrandr --listproviders 2>/dev/null | grep -q 'name:NVIDIA-0'; then
+  xrandr --setprovideroutputsource modesetting NVIDIA-0
+  xrandr --auto
+fi
