@@ -12,6 +12,10 @@ fi
 pgrep -x trayer >/dev/null && exit 0
 exec trayer --edge bottom --align right --widthtype request --height 24 \
   --padding 6 --iconspacing 4 --SetDockType true --SetPartialStrut true \
-  --expand true --monitor primary --transparent true --alpha 0 --tint 0x000000 \
+  --expand true --monitor primary --transparent true --alpha 38 --tint 0x000000 \
   --margin 6 --distance 6 --distancefrom top   # 6 px in and up, like the bar
+# --alpha: 0 solid tint, 255 clear. 38 lets as much wallpaper through as the
+# bar's alpha = 217 (85% black), so the two still look like one strip.
+# Icons (Claude, CopyQ, Flameshot) paint their own black square: trayer can't
+# give them a transparent background, so the bar stays dark enough to hide it.
 # (trayer counts the distance oddly: "from bottom" moved it down, "from top" moves it up)

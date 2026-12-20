@@ -1,4 +1,4 @@
--- xmobar: Theme A. Black bar, white text, Haskell purple for the λ and focus,
+-- xmobar: Theme A. See-through black bar, white text, Haskell purple for the λ and focus,
 -- one colour per status icon. Scripts it calls: ~/.local/bin/xm-*.
 --
 -- Clicks:  λ             run a program (dmenu)
@@ -20,6 +20,9 @@ Config
                       , "JetBrainsMono Nerd Font 15"   -- fn=2: λ logo
                       ]
   , bgColor      = "#000000"
+  , alpha        = 217   -- 85% opaque: the wallpaper shows faintly (needs picom);
+                         -- the tray matches it (xm-tray --alpha 38 = 255 - 217).
+                         -- Not lighter: tray icons draw their own black square
   , fgColor      = "#ffffff"
   -- floating: height 24, 6 px from the left, right and bottom edges (like the
   -- window gaps); the tray uses the same margins (xm-tray)
