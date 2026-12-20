@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Session menu for the power button in the bar's right corner.
-# Log out, reboot and shut down ask for confirmation first.
+# Session menu, opened by the laptop's power key (xmonad holds logind's
+# power-key inhibitor, so the key no longer powers off on its own).
+# Every entry acts at once; Escape closes the menu without doing anything.
 set -euo pipefail
 
 lock=$'\U000F033E  Lock'
@@ -12,14 +13,10 @@ poweroff=$'\U000F0425  Shut down'
 choice=$(printf '%s\n' "$lock" "$suspend" "$logout" "$reboot" "$poweroff" |
          xm-dmenu -p 'Session') || exit 0
 
-confirm() { # question
-  [[ $(printf 'No\nYes\n' | xm-dmenu -p "$1") == Yes ]]
-}
-
 case $choice in
   "$lock")     loginctl lock-session ;;
   "$suspend")  systemctl suspend ;;      # xss-lock locks the screen first
-  "$logout")   confirm 'Log out?'   && loginctl terminate-session "${XDG_SESSION_ID:-}" ;;
-  "$reboot")   confirm 'Reboot?'    && systemctl reboot ;;
-  "$poweroff") confirm 'Shut down?' && systemctl poweroff ;;
+  "$logout")   loginctl terminate-session "${XDG_SESSION_ID:-}" ;;
+  "$reboot")   systemctl reboot ;;
+  "$poweroff") systemctl poweroff ;;
 esac

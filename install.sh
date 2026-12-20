@@ -5,6 +5,7 @@
 #   autorandr/postswitch            -> ~/.config/autorandr/ (saved profiles kept)
 #   x11/Xresources, cursor theme    -> ~/.Xresources, ~/.icons/default/
 #   x11/xsessionrc                  -> ~/.xsessionrc (names the session "xmonad")
+#   x11/xinputrc                    -> ~/.xinputrc (no IBus in X sessions)
 #   xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
 #   x11/xorg.conf.d/*               -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
 #   bin/xm-*                        -> ~/.local/bin/
@@ -93,6 +94,7 @@ put "$src/gtk-4.0/settings.ini"   ~/.config/gtk-4.0/settings.ini
 put "$src/autorandr/postswitch"   ~/.config/autorandr/postswitch
 put "$src/x11/Xresources"         ~/.Xresources
 put "$src/x11/xsessionrc"         ~/.xsessionrc
+put "$src/x11/xinputrc"          ~/.xinputrc
 mkdir -p ~/.config/xdg-desktop-portal
 put "$src/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf
 put "$src/x11/cursor-index.theme" ~/.icons/default/index.theme

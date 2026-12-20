@@ -11,7 +11,6 @@
 --          USB drive     open, mount or eject (shown only while one is in)
 --          volume        left: mute   scroll: volume up/down
 --          power         next profile (power-saver / balanced / performance)
---          ⏻ (corner)    session menu: lock, suspend, log out, reboot, shut down
 --
 -- Wi-Fi interface is wlp3s0 (see `ip -br link`); change it below if it differs.
 
@@ -78,5 +77,5 @@ Config
       \<fn=1><fc=#8f4e8b>󰌌</fc></fn> %kbd%  \
       \<action=`xm-battery`>%battery%</action>  \
       \<action=`xm-power cycle`><fn=1>%power%</fn></action>\
-      \  <fc=#453a62>|</fc>  <action=`xm-calendar` button=1><action=`xm-calendar prev` button=4><action=`xm-calendar next` button=5>%date%</action></action></action> %_XMONAD_TRAYPAD%<hspace=8/><action=`xm-session`><fn=1><fc=#ff7b72>󰐥</fc></fn></action><hspace=11/>"
+      \  <fc=#453a62>|</fc>  <action=`xm-calendar` button=1><action=`xm-calendar prev` button=4><action=`xm-calendar next` button=5>%date%</action></action></action> %_XMONAD_TRAYPAD%"
   }

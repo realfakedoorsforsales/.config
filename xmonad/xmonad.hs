@@ -71,6 +71,7 @@ myKeys c = keymap
       ^++^ section "Launcher and session"
         [ ("M-S-<Return>", run "Terminator" myTerminal)
         , ("M-p",   run "Run a program (dmenu)"       "xm-dmenu run")
+        , ("<XF86PowerOff>", run "Session menu (power key)" "xm-session")
         , ("M-x",   run "Lock screen"                 "loginctl lock-session")
         , ("M-z",   run "Dim screen on/off"           "xm-dim toggle")
         , ("M-S-c", addName "Close window"            kill)
@@ -243,6 +244,8 @@ myStartupHook = do
   -- dim after 5 min idle, lock 60 s later; screen off after 10 min
   spawnOnce "xset s 300 60; xset dpms 600 600 600; xss-lock -n 'xm-dim idle' --transfer-sleep-lock -- xm-lock"
   spawnOnce "xm-tray"
+  -- the power key opens the session menu instead of powering off right away
+  spawnOnce "systemd-inhibit --what=handle-power-key --who=xmonad --why='Power key opens the session menu' --mode=block sleep infinity"
   spawn "sleep 2; xm-tray raise"   -- every start and restart: tray above the bar
   spawnOnce "sleep 2; copyq"   -- after the tray, so its icon lands there
   -- USB drives: mount on plug-in with a pop-up; the bar's USB icon has the menu

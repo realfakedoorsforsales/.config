@@ -1,0 +1,6 @@
+# No input-method framework (IBus) in X sessions: XKB handles gb/by/ru and
+# Super+Space; IBus grabbed Super+Space too and replaced the layouts with "us".
+# Installed to ~/.xinputrc (written by: im-config -n none).
+# im-config(8) generated on Sun, 20 Dec 2026 17:44:28 +0100
+run_im none
+# im-config signature: fa459320267c0bd5fc4598dea8a2506c  -

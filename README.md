@@ -49,6 +49,7 @@ All shortcuts: hold **Ctrl+Shift+/** (shown while held), or **Alt+Shift+/** /
 | Alt+Shift+z | Night light on/off (2700 K, on by default) |
 | Alt+Shift+p | Next power profile (power-saver → balanced → performance) |
 | Alt+x / Alt+z | Lock / dim on-off |
+| Power key | Session menu: lock, suspend, log out, reboot, shut down (no confirmation; Escape cancels) |
 | Fn+F1 / F2 / F3 | Mute / volume down / up |
 | Fn+F4 / F5 | Brightness down / up |
 | Fn+F7 | Keyboard light 0 → 33 → 66 → 100% (the firmware cycles it; `xm-events` shows the pop-up) |
@@ -61,7 +62,7 @@ Right Alt is a normal Alt (not AltGr), so Alt shortcuts work with either key.
 Left: λ (opens dmenu), workspaces (click to switch), layout, focused program.
 Right: CPU, AMD and NVIDIA load (`off` disabled, `zzz` asleep, `err`), memory,
 download/upload, IP, Wi-Fi, Bluetooth, volume, keyboard layout, battery, power
-profile, clock, tray, and the power button in the corner.
+profile, clock and tray.
 
 | Click | Does |
 |---|---|
@@ -73,7 +74,6 @@ profile, clock, tray, and the power button in the corner.
 | power profile | next profile |
 | clock | calendar; scroll for other months |
 | USB drive (only while one is in) | open, mount or eject |
-| ⏻ (corner) | lock, suspend, log out, reboot, shut down (the last three ask first) |
 
 ## Windows
 
@@ -94,7 +94,7 @@ closing the app you copied from (CopyQ puts the last item back).
 | `xm-xwatch` | keyboard layout pop-up; restores the clipboard when its app closes |
 | `xm-dim` | dims after 5 min idle, unless media is playing or a window is fullscreen |
 | `xm-lock`, `xm-lock-image` | i3lock via xss-lock (also before suspend) on a blurred, darkened copy of the wallpaper |
-| `xm-session` | power button menu |
+| `xm-session` | session menu on the power key |
 | `xm-bar` | Alt+B: close / bring back the bar and tray |
 | `xm-keys`, `xm-keys-hold` | cheat sheet: scrollable terminal / centred window while Ctrl+Shift+/ is held |
 | `xm-calendar`, `xm-battery` | clock and battery pop-ups |
