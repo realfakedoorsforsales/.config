@@ -8,6 +8,7 @@ stdin until it is closed:
 Options:
     --class NAME            WM_CLASS (instance and class)
     --dialog                _NET_WM_WINDOW_TYPE_DIALOG
+    --type NAME             _NET_WM_WINDOW_TYPE_<NAME>, e.g. popup_menu
     --fullscreen-at-map     ask for fullscreen as soon as the window is shown
                             (Terminator's config and Claude do this)
     --size WxH              initial size (default 400x300)
@@ -123,6 +124,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--class", dest="cls", default="TestWindow")
     ap.add_argument("--dialog", action="store_true")
+    ap.add_argument("--type", default=None)
     ap.add_argument("--fullscreen-at-map", action="store_true")
     ap.add_argument("--size", default="400x300")
     ap.add_argument("--colour", default="808080")
@@ -159,6 +161,9 @@ def main():
 
     if a.dialog:
         set_atoms("_NET_WM_WINDOW_TYPE", ["_NET_WM_WINDOW_TYPE_DIALOG"])
+    elif a.type:
+        set_atoms("_NET_WM_WINDOW_TYPE", ["_NET_WM_WINDOW_TYPE_" + a.type.upper()])
+
     def ask_fullscreen(on):
         ev = XEvent()
         ev.xclient.type = CLIENT_MESSAGE

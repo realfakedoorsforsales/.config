@@ -508,6 +508,46 @@ class ClosePuff(XmonadCase):
         self.assertFalse(self.saw_puff(lambda: w.close(hide_first=True)))
 
 
+class MenuShadow(XmonadCase):
+    """Your picom.conf on a white wallpaper: see-through menus and tooltips
+    (the Claude app's rounded spell-check menu) draw their own shadow, so
+    picom adds none (a square second border around the menu); other windows,
+    and opaque menus, keep picom's."""
+
+    def setUp(self):
+        super().setUp()
+        white = self.sb.root / "white.png"
+        from PIL import Image
+        Image.new("RGB", (8, 8), (255, 255, 255)).save(white)
+        subprocess.run(["/usr/bin/feh", "--no-fehbg", "--bg-tile", str(white)], env=self.sb.env)
+        picom = subprocess.Popen(["/usr/bin/picom", "--backend", "xrender", "--config",
+                                  str(TESTS.parent / "config/picom/picom.conf"), "--no-vsync"],
+                                 env=self.sb.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(picom.wait, 5)
+        self.addCleanup(picom.terminate)
+        time.sleep(1.5)
+
+    def shadow_left_of(self, **kw):
+        """Brightness 2 px left of the window, in the gap: below 255 is shadow."""
+        w = self.window(cls="M", colour="303030", paint_delay=0, **kw)
+        self.addCleanup(w.close)
+        time.sleep(0.5)
+        i = w.info()
+        return self.x.pixel(i["x"] - 2, i["y"] + 200)[0]
+
+    def test_see_through_menu_has_no_shadow_from_picom(self):
+        self.assertEqual(self.shadow_left_of(argb=True, window_type="popup_menu"), 255)
+
+    def test_see_through_tooltip_has_none_either(self):
+        self.assertEqual(self.shadow_left_of(argb=True, window_type="tooltip"), 255)
+
+    def test_normal_windows_keep_their_shadow(self):
+        self.assertLess(self.shadow_left_of(argb=True), 240)
+
+    def test_opaque_menus_keep_their_shadow(self):
+        self.assertLess(self.shadow_left_of(argb=False, window_type="popup_menu"), 240)
+
+
 BRIGHTNESSCTL = LOG_STUB + """case "$*" in
   *-m*) echo "amdgpu_bl1,backlight,100,50%,200" ;;
   *get*) echo 100 ;;

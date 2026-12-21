@@ -210,6 +210,7 @@ class ChosenSettings(unittest.TestCase):
         self.assertEqual(setting("no-ewmh-fullscreen"), "true")     # Claude/Terminator keep shadows
         self.assertEqual(setting("vsync"), "true")
         excluded = re.search(r"shadow-exclude\s*=\s*\[(.*?)\]", conf, re.S).group(1)
+        self.assertIn("argb && (window_type = 'popup_menu'", excluded)   # menus' own shadow only
         self.assertIn("window_type = 'dock'", excluded)              # no shadow under the bar
         self.assertIn('"fullscreen"', excluded)
 
