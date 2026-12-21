@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the tests before every push and stops the push if one fails.
-# install.sh turns it on (git config core.hooksPath githooks).
+# install.sh turns it on (git config core.hooksPath hooks).
 # Tests the commits being pushed, in a temporary checkout, so uncommitted
 # edits in this folder neither break nor rescue a push.
 # Skip once: git push --no-verify
@@ -23,7 +23,7 @@ trap cleanup EXIT
 for sha in "${shas[@]}"; do
   tree=$(mktemp -d "${TMPDIR:-/tmp}/xm-pre-push.XXXXXX")
   git -C "$top" worktree add --quiet --force --detach "$tree" "$sha"
-  echo "pre-push: testing $(git -C "$top" log -1 --format='%h %s' "$sha") (~45 s; skip once with --no-verify)" >&2
+  echo "pre-push: testing $(git -C "$top" log -1 --format='%h %s' "$sha") (~20 s; skip once with --no-verify)" >&2
   status=0
   "$tree/tests/run" -v >&2 || status=$?   # -v: each test's name and result; log in ~/.cache/xm-tests/last-run.log
   cleanup

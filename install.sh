@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
 # Installs the packages and copies this folder into place:
-#   xmonad/ xmobar/ dunst/ picom/   -> ~/.config/
-#   gtk-3.0/ gtk-4.0/ settings.ini  -> ~/.config/gtk-*/ (other files there kept)
-#   autorandr/postswitch            -> ~/.config/autorandr/ (saved profiles kept)
-#   x11/Xresources, cursor theme    -> ~/.Xresources, ~/.icons/default/
-#   x11/xsessionrc                  -> ~/.xsessionrc (names the session "xmonad")
-#   x11/xinputrc                    -> ~/.xinputrc (no IBus in X sessions)
-#   xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
-#   x11/xorg.conf.d/*               -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
-#   upower/*.conf                   -> /etc/UPower/UPower.conf.d/ (at 2% battery; sudo)
-#   bin/xm-*                        -> ~/.local/bin/
-#   githooks/                       this repo's git hooks: tests before every push
+#   xmonad/xmonad.hs, build                -> ~/.config/xmonad/
+#   xmonad/xmobar/                         -> ~/.config/xmobar/
+#   xmonad/bin/xm-*                        -> ~/.local/bin/
+#   config/dunst/ picom/ gammastep/        -> ~/.config/
+#   config/gtk-3.0/ gtk-4.0/ settings.ini  -> ~/.config/gtk-*/ (other files there kept)
+#   config/autorandr/postswitch            -> ~/.config/autorandr/ (saved profiles kept)
+#   config/x11/Xresources, cursor theme    -> ~/.Xresources, ~/.icons/default/
+#   config/x11/xsessionrc                  -> ~/.xsessionrc (names the session "xmonad")
+#   config/x11/xinputrc                    -> ~/.xinputrc (no IBus in X sessions)
+#   config/xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
+#   config/system/xorg.conf.d/*            -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
+#   config/system/upower/*.conf            -> /etc/UPower/UPower.conf.d/ (at 2% battery; sudo)
+#   hooks/                                 this repo's git hooks: tests before every push
 # An existing, different file or folder is moved to NAME.bak-DATE first.
 # Edit here in ~/dev/.config, then run again to update the copies.
 #   ./install.sh            packages + copy + recompile
@@ -18,6 +20,7 @@
 set -euo pipefail
 
 src=$(cd "$(dirname "$0")" && pwd)
+cfg=$src/config
 stamp=$(date +%Y%m%d-%H%M%S)
 
 packages=(
@@ -66,7 +69,7 @@ if [[ ${1:-} != --no-apt ]]; then
   fi
 
   # Touchpad and keyboard layouts for X11 sessions (GNOME on Wayland keeps its own).
-  for f in "$src"/x11/xorg.conf.d/*.conf; do
+  for f in "$cfg"/system/xorg.conf.d/*.conf; do
     dest=/etc/X11/xorg.conf.d/$(basename "$f")
     if ! cmp -s "$f" "$dest"; then
       sudo install -D -m 644 "$f" "$dest"
@@ -75,7 +78,7 @@ if [[ ${1:-} != --no-apt ]]; then
   done
 
   # Critical battery: power off (UPower reads its drop-in folder at start)
-  for f in "$src"/upower/*.conf; do
+  for f in "$cfg"/system/upower/*.conf; do
     dest=/etc/UPower/UPower.conf.d/$(basename "$f")
     if ! cmp -s "$f" "$dest"; then
       sudo install -D -m 644 "$f" "$dest"
@@ -107,25 +110,37 @@ put() { # source destination
 
 echo ":: copying"
 mkdir -p ~/.config ~/.local/bin
-chmod +x "$src"/bin/xm-* "$src/xmonad/build"
-chmod +x "$src/autorandr/postswitch"
-for d in xmonad xmobar dunst picom gammastep; do
-  put "$src/$d" ~/.config/"$d"
+chmod +x "$src"/xmonad/bin/xm-* "$src/xmonad/build"
+chmod +x "$cfg/autorandr/postswitch"
+mkdir -p ~/.config/xmonad
+put "$src/xmonad/xmonad.hs" ~/.config/xmonad/xmonad.hs
+put "$src/xmonad/build"     ~/.config/xmonad/build
+put "$src/xmonad/xmobar"    ~/.config/xmobar
+for d in dunst picom gammastep; do
+  put "$cfg/$d" ~/.config/"$d"
 done
 mkdir -p ~/.config/gtk-3.0 ~/.config/gtk-4.0 ~/.config/autorandr ~/.config/autostart ~/.icons/default
-put "$src/autostart/picom.desktop" ~/.config/autostart/picom.desktop
-put "$src/gtk-3.0/settings.ini"   ~/.config/gtk-3.0/settings.ini
-put "$src/gtk-4.0/settings.ini"   ~/.config/gtk-4.0/settings.ini
-put "$src/autorandr/postswitch"   ~/.config/autorandr/postswitch
-put "$src/x11/Xresources"         ~/.Xresources
-put "$src/x11/xsessionrc"         ~/.xsessionrc
-put "$src/x11/xinputrc"          ~/.xinputrc
+put "$cfg/autostart/picom.desktop" ~/.config/autostart/picom.desktop
+put "$cfg/gtk-3.0/settings.ini"   ~/.config/gtk-3.0/settings.ini
+put "$cfg/gtk-4.0/settings.ini"   ~/.config/gtk-4.0/settings.ini
+put "$cfg/autorandr/postswitch"   ~/.config/autorandr/postswitch
+put "$cfg/x11/Xresources"         ~/.Xresources
+put "$cfg/x11/xsessionrc"         ~/.xsessionrc
+put "$cfg/x11/xinputrc"          ~/.xinputrc
 mkdir -p ~/.config/xdg-desktop-portal
-put "$src/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf
-put "$src/x11/cursor-index.theme" ~/.icons/default/index.theme
-for f in "$src"/bin/xm-*; do
+put "$cfg/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf
+put "$cfg/x11/cursor-index.theme" ~/.icons/default/index.theme
+for f in "$src"/xmonad/bin/xm-*; do
   put "$f" ~/.local/bin/"$(basename "$f")"
 done
+# scripts this script put there before and the repo no longer has (xm-keys)
+while read -r path; do
+  if [[ $path == "$HOME"/.local/bin/xm-* && ! -e $src/xmonad/bin/${path##*/} ]]; then
+    rm -f "$path"
+    grep -vxF "$path" "$manifest" >"$manifest.tmp"; mv "$manifest.tmp" "$manifest"
+    echo "   removed $path (gone from the repo)"
+  fi
+done < <(cat "$manifest")
 
 # xmonad prefers ~/.xmonad over ~/.config/xmonad whenever that folder exists.
 if [[ -d ~/.xmonad ]]; then
@@ -143,8 +158,8 @@ xmonad --recompile && echo "   ok"
 
 if git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
   echo ":: git hooks"
-  chmod +x "$src"/githooks/*
-  git -C "$src" config core.hooksPath githooks
+  chmod +x "$src"/hooks/*
+  git -C "$src" config core.hooksPath hooks
   echo "   pre-push runs tests/run (skip once: git push --no-verify)"
 fi
 
@@ -152,6 +167,6 @@ cat <<'EOF'
 
 Done. Log out, pick "XMonad" on the login screen (gear icon), log in.
 Wallpaper: put images in ~/Pictures/Wallpapers, then Super+S.
-Shortcuts: hold Ctrl+Shift+/, or Alt+Shift+/ / Alt+F1. Programs: Super+letter. Keyboard layout: Super+Space. Window layouts: Alt+Space.
+Shortcuts: hold Alt+/. Programs: Super+letter. Keyboard layout: Super+Space (last used first). Window layouts: Alt+Space.
 Monitors: Alt+Shift+D. Save a layout there and autorandr reapplies it on plug-in.
 EOF

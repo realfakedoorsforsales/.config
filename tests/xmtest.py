@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-BIN = REPO / "bin"
+BIN = REPO / "xmonad" / "bin"
 TESTS = REPO / "tests"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "xm-tests"
 SCREEN = (1920, 1080)
@@ -53,7 +53,7 @@ def repo_scripts():
 
 
 class Sandbox:
-    """real: repo scripts (bin/xm-*) that run for real; every other xm-* is
+    """real: repo scripts (xmonad/bin/xm-*) that run for real; every other xm-* is
     a logging stub, as is everything in ALWAYS_STUBBED."""
 
     def __init__(self, real=()):
@@ -278,7 +278,9 @@ class Xmonad:
 
     @classmethod
     def build(cls):
-        if cls._built:
+        # tests/run builds once before starting its processes side by side:
+        # several "xmonad --recompile" at once would share these folders
+        if cls._built or os.environ.get("XM_TESTS_PREBUILT"):
             return
         for d in (cls.config_dir, cls.cache_dir, cls.build_cache, CACHE / "xmonad-data"):
             d.mkdir(parents=True, exist_ok=True)
@@ -373,6 +375,7 @@ def xdotool_key(key):
     parts = key.split("-")
     *ms, k = parts if not key.endswith("-") else parts[:-2] + ["-"]
     k = k[1:-1] if k.startswith("<") and k.endswith(">") else XDO_NAMES.get(k, k)
+    k = {"Space": "space"}.get(k, k)   # EZConfig's <Space> is X's "space"
     return "+".join([mods[m] for m in ms] + [k])
 
 
@@ -385,6 +388,41 @@ def key_dump():
     """Builds tests/haskell/KeyDump.hs against xmonad.hs (as module Config)
     and returns (final, named): the (mask, keysym) pairs xmonad really grabs,
     and myKeys' own as {(mask, keysym): cheat-sheet line} plus their count."""
+    final, named, count = set(), {}, 0
+    for line in _key_dump_lines():
+        if line.startswith("SHEET "):
+            continue
+        kind, mask, sym, *rest = line.split(" ", 3)
+        if kind == "KEY":
+            final.add((int(mask), sym))
+        else:
+            named[(int(mask), sym)] = rest[0] if rest else ""
+            count += 1
+    return final, named, count
+
+
+SHEET_MODS = (("M4-", "Super+"), ("M1-", "Alt+"), ("S-", "Shift+"), ("C-", "Ctrl+"))
+
+
+def cheat_sheet():
+    """The cheat sheet as xmonad.hs's showSheet writes it to
+    $XDG_RUNTIME_DIR/xmonad-keys.txt (the help windows read that file)."""
+    out = []
+    for line in _key_dump_lines():
+        if not line.startswith("SHEET "):
+            continue
+        line = line[6:].replace("\\n", "\n")
+        if line and not line.startswith(">>"):   # showSheet's pretty, headings too
+            key, _, rest = line.partition(" ")
+            name = ""
+            while mod := next(((m, n) for m, n in SHEET_MODS if key.startswith(m)), None):
+                name, key = name + mod[1], key[len(mod[0]):]
+            line = (name + key).ljust(24) + rest.lstrip(" ")
+        out.append(line)
+    return "\n".join(out) + "\n"
+
+
+def _key_dump_lines():
     d = CACHE / "keydump"
     (d / "build").mkdir(parents=True, exist_ok=True)
     config = "module Config where\n" + xmonad_source()
@@ -398,16 +436,7 @@ def key_dump():
                        capture_output=True, text=True, timeout=600)
     if r.returncode != 0:
         raise RuntimeError("KeyDump failed to build:\n" + r.stdout + r.stderr)
-    out = subprocess.run([str(d / "keydump")], capture_output=True, text=True, check=True).stdout
-    final, named, count = set(), {}, 0
-    for line in out.splitlines():
-        kind, mask, sym, *rest = line.split(" ", 3)
-        if kind == "KEY":
-            final.add((int(mask), sym))
-        else:
-            named[(int(mask), sym)] = rest[0] if rest else ""
-            count += 1
-    return final, named, count
+    return subprocess.run([str(d / "keydump")], capture_output=True, text=True, check=True).stdout.splitlines()
 
 
 # ---------------------------------------------------------------- CPU use

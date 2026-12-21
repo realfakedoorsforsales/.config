@@ -1,0 +1,160 @@
+#!/usr/bin/python3
+"""Super+Space: keyboard layout, last used first (like Alt+Tab for windows).
+
+Tap Super+Space: back to the layout you used before. Keep Super down and
+press Space again: one further back. Letting go of Super keeps the one
+you are on and puts it on top of the stack.
+
+The stack (layout numbers, last used first) lives in
+$XDG_RUNTIME_DIR/xm-kbd-stack. A layout changed some other way (the lock
+screen goes back to gb) moves to the top at the next press. xm-xwatch
+shows the pop-up on every change, as before.
+
+    xm-kbd next    what Super+Space runs
+
+The first press keeps running while Super is held (reading the key state
+through libX11 every 40 ms); later presses only tell it to step on.
+"""
+import ctypes
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import time
+
+POLL, TIMEOUT = 0.04, 10.0   # seconds; Super held longer than TIMEOUT: kept anyway
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+STACK, LOCK, PID = (os.path.join(RUN, f) for f in ("xm-kbd-stack", "xm-kbd.lock", "xm-kbd.pid"))
+XKB_USE_CORE_KBD = 0x0100
+
+
+class XkbStateRec(ctypes.Structure):
+    _fields_ = [
+        ("group", ctypes.c_ubyte), ("locked_group", ctypes.c_ubyte),
+        ("base_group", ctypes.c_ushort), ("latched_group", ctypes.c_ushort),
+        ("mods", ctypes.c_ubyte), ("base_mods", ctypes.c_ubyte),
+        ("latched_mods", ctypes.c_ubyte), ("locked_mods", ctypes.c_ubyte),
+        ("compat_state", ctypes.c_ubyte), ("grab_mods", ctypes.c_ubyte),
+        ("compat_grab_mods", ctypes.c_ubyte), ("lookup_mods", ctypes.c_ubyte),
+        ("compat_lookup_mods", ctypes.c_ubyte), ("ptr_buttons", ctypes.c_ushort),
+    ]
+
+
+x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XkbQueryExtension.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_int)] * 5
+x11.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(XkbStateRec)]
+x11.XkbLockGroup.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
+x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
+x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+SUPER_L, SUPER_R = 0xFFEB, 0xFFEC
+
+
+def layout_count():
+    try:
+        out = subprocess.run(["setxkbmap", "-query"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return 1
+    for line in out.splitlines():
+        if line.startswith("layout:"):
+            return len(line.split()[1].split(","))
+    return 1
+
+
+def read_stack(n):
+    try:
+        with open(STACK) as f:
+            stack = [int(g) for g in f.read().split()]
+    except (OSError, ValueError):
+        stack = []
+    stack = [g for g in stack if 0 <= g < n]
+    return list(dict.fromkeys(stack + list(range(n))))   # every layout once
+
+
+def write_stack(stack):
+    tmp = STACK + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(" ".join(map(str, stack)) + "\n")
+    os.replace(tmp, STACK)
+
+
+def poke_holder():
+    """Another press is still waiting for Super to come up: tell it to step on."""
+    for _ in range(25):   # it may not have written its pid yet
+        try:
+            with open(PID) as f:
+                os.kill(int(f.read()), signal.SIGUSR1)
+            return
+        except (OSError, ValueError):
+            time.sleep(0.02)
+
+
+def main():
+    if sys.argv[1:] != ["next"]:
+        sys.exit("usage: xm-kbd next")
+    with open(LOCK, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            poke_holder()
+            return
+        hold()
+
+
+def hold():
+    """The first press: switch, and keep stepping while Super is held."""
+    steps = [1]
+    signal.signal(signal.SIGUSR1, lambda *_: steps.append(1))
+    with open(PID, "w") as f:
+        f.write(str(os.getpid()))
+    try:
+        switch(steps)
+    finally:
+        signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+        os.remove(PID)   # no stale pid for a later press to signal
+
+
+def switch(steps):
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        sys.exit("xm-kbd: cannot open the X display")
+    ints = [ctypes.c_int() for _ in range(3)] + [ctypes.c_int(1), ctypes.c_int(0)]
+    if not x11.XkbQueryExtension(dpy, *map(ctypes.byref, ints)):
+        sys.exit("xm-kbd: the X server has no XKB extension")
+    n = layout_count()
+    if n < 2:
+        return
+    state = XkbStateRec()
+    x11.XkbGetState(dpy, XKB_USE_CORE_KBD, ctypes.byref(state))
+    stack = read_stack(n)
+    if state.group in stack:   # changed some other way since: it is the last used
+        stack.remove(state.group)
+        stack.insert(0, state.group)
+
+    codes = [c for c in (x11.XKeysymToKeycode(dpy, s) for s in (SUPER_L, SUPER_R)) if c]
+    keymap = ctypes.create_string_buffer(32)
+
+    def super_down():
+        x11.XQueryKeymap(dpy, keymap)
+        return any(keymap.raw[c // 8] & (1 << (c % 8)) for c in codes)
+
+    shown, end = 0, time.monotonic() + TIMEOUT
+    while True:
+        if len(steps) != shown:
+            shown = len(steps)
+            x11.XkbLockGroup(dpy, XKB_USE_CORE_KBD, stack[shown % n])
+            x11.XSync(dpy, 0)
+        if not super_down() or time.monotonic() > end:
+            break
+        time.sleep(POLL)
+    picked = stack[shown % n]   # what is on screen, even if a press came in just now
+    stack.remove(picked)
+    write_stack([picked] + stack)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,227 @@
+#!/usr/bin/python3
+"""Shows the xmonad cheat sheet in a centred window while Alt+/ is held,
+and closes as soon as any of those keys is released (or Escape, or after 60 s).
+
+xmonad writes the sheet to a file and starts this with its path. Holding the
+keys makes X repeat the key press; xmonad starts this only while no sheet
+window is open, and a lock keeps any extra start to a single window. The
+cheap checks (lock, keys still held) come before GTK loads: a start that
+finds the keys already up quits without showing anything, so the window
+can't flash again after you let go.
+Reads the physical key state through libX11 every 40 ms.
+"""
+import ctypes
+import fcntl
+import os
+import sys
+
+POLL_MS, TIMEOUT_S = 40, 60
+
+# one window at a time (key repeat would start one per repeat)
+lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xm-keys-hold.lock"), "w")
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(0)
+
+# --- physical key state ------------------------------------------------------
+x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+dpy = x11.XOpenDisplay(None)
+if not dpy:
+    sys.exit("xm-keys-hold: cannot open the X display")
+keymap = ctypes.create_string_buffer(32)
+KEYSYMS = {"slash": 0x2F, "Alt_L": 0xFFE9, "Alt_R": 0xFFEA}   # Right Alt is a plain Alt here
+code = {name: x11.XKeysymToKeycode(dpy, sym) for name, sym in KEYSYMS.items()}
+
+
+def down(*names):
+    return any(keymap.raw[code[n] // 8] & (1 << (code[n] % 8)) for n in names if code[n])
+
+
+def still_held():
+    x11.XQueryKeymap(dpy, keymap)
+    return down("slash") and down("Alt_L", "Alt_R")
+
+
+# Started late (by a key repeat, or after a slow start) when the keys are
+# already up: nothing to show.
+if not still_held():
+    sys.exit(0)
+
+import gi  # noqa: E402  (after the checks above: GTK takes ~0.2 s to load)
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk, Gdk  # noqa: E402
+
+GLib.set_prgname("xm-keys")   # WM_CLASS: xmonad centres and floats it
+
+
+# --- sheet -> rows -----------------------------------------------------------
+ROW_PX = 28
+MOD_ORDER = ["Ctrl", "Alt", "Shift", "Super"]
+# what is printed on the key, for names that aren't a plain letter
+KEYCAPS = {
+    "<Return>": ["Enter"], "<Tab>": ["Tab"], "<Space>": ["Space"],
+    "<L>": ["←"], "<R>": ["→"], "<Left>": ["←"], "<Right>": ["→"],
+    "<Print>": ["PrtSc"], "<F1>": ["F1"],
+    "<XF86AudioMute>": ["Fn", "F1"], "<XF86AudioLowerVolume>": ["Fn", "F2"],
+    "<XF86AudioRaiseVolume>": ["Fn", "F3"], "<XF86MonBrightnessDown>": ["Fn", "F4"],
+    "<XF86MonBrightnessUp>": ["Fn", "F5"], "<XF86AudioMicMute>": ["\U000F036D"],
+    "<XF86AudioPlay>": ["\U000F040E"], "<XF86AudioPrev>": ["\U000F04AE"],
+    "<XF86AudioNext>": ["\U000F04AD"], "<XF86PowerOff>": ["\U000F0425"],
+}
+
+
+def caps(key):
+    """"Alt+Shift+<Return>" -> ["Alt", "Shift", "Enter"]"""
+    *mods, k = key.split("+") if not key.endswith("+") else key[:-1].split("+")[:-1] + ["+"]
+    mods = sorted(mods, key=lambda m: MOD_ORDER.index(m) if m in MOD_ORDER else 9)
+    return mods + KEYCAPS.get(k, [k.upper() if len(k) == 1 else k.strip("<>")])
+
+
+def sections(text):
+    """[(title, [(alternatives, description)])]: keys next to each other with
+    the same description share a row, e.g. ([["Super", "["], ["Super", "]"]],
+    "Previous / next wallpaper")."""
+    out = []
+    for line in text.splitlines():
+        if line.startswith(">>"):
+            out.append((line[2:].strip().rstrip(":"), []))
+        elif line.strip() and out:
+            key, desc = (line.split(None, 1) + [""])[:2]   # a long key leaves one space
+            rows = out[-1][1]
+            if rows and rows[-1][1] == desc.strip():
+                rows[-1][0].append(caps(key))
+            else:
+                rows.append(([caps(key)], desc.strip()))
+    return out
+
+
+def shared(alts):
+    """The caps every alternative starts with (keeping one of its own each):
+    Alt+W, Alt+E, Alt+R -> ["Alt"], [["W"], ["E"], ["R"]]"""
+    n = 0
+    while all(len(a) > n + 1 for a in alts) and len({a[n] for a in alts}) == 1:
+        n += 1
+    return alts[0][:n], [a[n:] for a in alts]
+
+
+def columns(secs, n=3):
+    """Sections split into n columns in order, the tallest column as short as can be."""
+    sizes = [len(rows) + 2 for _, rows in secs]   # title and the gap after it
+    best = None
+
+    def split(start, parts):
+        if parts == 1:
+            yield [secs[start:]]
+            return
+        for end in range(start + 1, len(secs) - parts + 2):
+            for rest in split(end, parts - 1):
+                yield [secs[start:end]] + rest
+    for cols in split(0, min(n, len(secs))):
+        height = max(sum(sizes[secs.index(s)] for s in col) for col in cols)
+        if best is None or height < best[0]:
+            best = (height, cols)
+    return best[1]
+
+
+CSS = b"""
+window  { background: #000000; border: 2px solid #5e5086; }
+label   { font-family: "JetBrainsMono Nerd Font"; }
+.title  { color: #8f4e8b; font-size: 11pt; font-weight: bold; }
+.desc   { color: #cccccc; font-size: 11pt; }
+.or     { color: #5e5086; font-size: 10pt; }
+.cap {
+  color: #ffffff; font-size: 10pt; font-weight: bold;
+  min-width: 16px; padding: 2px 7px;
+  background-image: linear-gradient(to bottom, #3d3354, #221c31);
+  border: 1px solid #5e5086; border-bottom: 3px solid #2e2645;
+  border-radius: 5px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.9), inset 0 1px rgba(255, 255, 255, 0.15);
+}
+.cap.icon { font-size: 13pt; padding: 0 6px; }
+"""
+
+
+def label(text, cls):
+    w = Gtk.Label(label=text, xalign=0)
+    w.get_style_context().add_class(cls)
+    return w
+
+
+def cap(text):
+    w = label(text, "cap")
+    w.set_xalign(0.5)
+    if len(text) == 1 and ord(text) > 0xFFFF:   # a Nerd Font icon: drawn larger
+        w.get_style_context().add_class("icon")
+    return w
+
+
+def keys_box(alts):
+    box = Gtk.Box(spacing=4)
+    common, rest = shared(alts)
+    for c in common:
+        box.pack_start(cap(c), False, False, 0)
+    for i, alt in enumerate(rest):
+        if i:
+            box.pack_start(label("/", "or"), False, False, 0)
+        for c in alt:
+            box.pack_start(cap(c), False, False, 0)
+    box.set_valign(Gtk.Align.CENTER)
+    box.set_size_request(-1, ROW_PX)   # icon keys are taller: every row the same
+    return box
+
+
+def column(secs):
+    """One grid per column: keys left, descriptions all starting at one line."""
+    grid = Gtk.Grid(column_spacing=18, row_spacing=7)
+    grid.set_valign(Gtk.Align.START)
+    row = 0
+    for title, rows in secs:
+        if row:
+            grid.attach(Gtk.Box(height_request=8), 0, row, 2, 1)
+            row += 1
+        grid.attach(label(title, "title"), 0, row, 2, 1)
+        row += 1
+        for alts, desc in rows:
+            grid.attach(keys_box(alts), 0, row, 1, 1)
+            grid.attach(label(desc, "desc"), 1, row, 1, 1)
+            row += 1
+    return grid
+
+
+def main():
+    text = open(sys.argv[1]).read() if len(sys.argv) > 1 else ">> No cheat sheet"
+    css = Gtk.CssProvider(); css.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    win = Gtk.Window(title="xmonad keys")
+    win.set_decorated(False)
+    win.set_keep_above(True)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=48)
+    box.set_margin_top(22); box.set_margin_bottom(22)
+    box.set_margin_start(28); box.set_margin_end(28)
+    for col in columns(sections(text)):
+        box.pack_start(column(col), False, False, 0)
+    win.add(box)
+    win.connect("key-press-event",
+                lambda _w, e: Gtk.main_quit() if e.keyval == Gdk.KEY_Escape else None)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+
+    def poll():
+        if not still_held():
+            Gtk.main_quit()
+            return False
+        return True
+    GLib.timeout_add(POLL_MS, poll)
+    GLib.timeout_add_seconds(TIMEOUT_S, Gtk.main_quit)
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

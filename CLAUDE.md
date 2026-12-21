@@ -6,16 +6,27 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 ## Keys
 - Alt = xmonad/system (windows, layouts, resize, workspaces); Super+letter = programs.
   Never mix Mod+Shift into the program scheme.
-- Super+Space = keyboard layout (gb/by/ru); Alt+Space = window layout.
+- Super+Space = keyboard layout, last used first (xm-kbd; not XKB's grp: toggle);
+  Alt+Space = window layout. Alt+/ (held) = help window: Claude takes Ctrl+Shift+/.
   Volume, brightness and keyboard light are on the Fn keys.
-- New or changed binding: check it collides with nothing, then update README's key
-  table and the cheat sheet.
+- Removed on purpose, don't bring back: Alt+1..9, Alt+Shift+1..9, Alt+J/K/M,
+  Alt+Shift+J/K, Alt+X, Alt+F1 / Alt+Shift+/ (terminal cheat sheet).
+- New or changed binding: check it collides with nothing, give it a short
+  description in xmonad.hs (a pair of keys next to each other with the same
+  description shares one line: "Previous / next wallpaper"; a key name the help
+  window can't draw goes in KEYCAPS in xm-keys-hold), then redraw the README's
+  picture (`python3 tests/shoot_help.py`; test_static fails until you do).
 
 ## Behaviour rules
 - Every user-visible state change shows a dunst pop-up (top-right).
 - Never dim or lock while a video plays.
 - No confirmation dialogs (the power key acts at once).
 - Bar fields keep a fixed width (nothing jumps when the net speed changes).
+
+## Layout
+- xmonad/ = the XMonad environment (xmonad.hs, build, xmobar/, bin/xm-*);
+  config/ = other programs' settings, config/system/ = files installed into /etc
+  with sudo; tests/; hooks/ (git core.hooksPath). A new file goes in one of these.
 
 ## Workflow
 - Edit in this repo, never in ~/.config or ~/.local/bin directly.

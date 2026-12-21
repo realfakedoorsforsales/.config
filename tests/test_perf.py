@@ -1,5 +1,5 @@
 """CPU budgets: what runs all the time (the bar's scripts, xm-events,
-xm-xwatch) and the help window while Ctrl+Shift+/ is held. Programs that
+xm-xwatch) and the help window while Alt+/ is held. Programs that
 could reach your session are stubs, so these measure the scripts' own cost;
 tests/run --live (live_perf.py) measures them with the real programs.
 
@@ -11,7 +11,7 @@ import signal
 import time
 import unittest
 
-from xmtest import LOG_STUB, REPO, Sandbox, Xvfb, cpu_share, repo_scripts, wait_for
+from xmtest import BIN, LOG_STUB, REPO, Sandbox, Xvfb, cpu_share, repo_scripts, wait_for
 
 # GTK alone takes ~0.2 s of CPU to load; a start that quits early takes ~0.05
 EARLY_QUIT_CPU = 0.12
@@ -24,13 +24,13 @@ def child_cpu():
 
 def bar_commands():
     """(alias, argv, seconds between runs) for every Run Com in xmobarrc."""
-    rc = (REPO / "xmobar/xmobarrc").read_text()
+    rc = (REPO / "xmonad/xmobar/xmobarrc").read_text()
     for prog, args, alias, rate in re.findall(r'^\s*,\s*Run Com "([^"]+)"\s*\[([^\]]*)\]\s*"(\w+)"\s+(\d+)', rc, re.M):
         yield alias, [prog, *re.findall(r'"([^"]*)"', args)], int(rate) / 10
 
 
 class HelpWindow(unittest.TestCase):
-    """xm-keys-hold, the window shown while Ctrl+Shift+/ is held. Holding
+    """xm-keys-hold, the window shown while Alt+/ is held. Holding
     the keys used to start it again on every key repeat (85% CPU), and a
     start still loading when the keys came up flashed the window again."""
 
@@ -53,7 +53,7 @@ class HelpWindow(unittest.TestCase):
         return child_cpu() - before
 
     def hold(self, down):
-        self.x._run("xdotool", "keydown" if down else "keyup", "ctrl+shift+slash")
+        self.x._run("xdotool", "keydown" if down else "keyup", "alt+slash")
 
     def test_a_start_after_the_keys_came_up_shows_nothing(self):
         cpu = self.start()
@@ -154,7 +154,7 @@ class BarScripts(unittest.TestCase):
     def test_nothing_polls_the_nvidia_card(self):
         """nvidia-smi every 2 s kept the card awake all session on battery."""
         for alias, argv, _ in bar_commands():
-            code = [line.split("#")[0] for line in (REPO / "bin" / argv[0]).read_text().splitlines()]
+            code = [line.split("#")[0] for line in (BIN / argv[0]).read_text().splitlines()]
             self.assertFalse([c for c in code if "nvidia-smi" in c], alias)
 
 

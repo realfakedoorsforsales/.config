@@ -3,6 +3,9 @@
 --   KEY <modifier mask> <keysym name>
 -- and the ones xmonad.hs names itself (myKeys), as the cheat sheet shows them:
 --   NAMED <modifier mask> <keysym name> <cheat-sheet line>
+-- and the whole cheat sheet, headings included, before xmonad.hs pretties it
+-- (one entry per line; a heading's entry starts with a newline, written \\n):
+--   SHEET <entry>
 -- Built by tests/test_static.py from a copy of xmonad.hs made into module Config.
 import qualified Data.Map as M
 import Config (myConfig, myKeys)
@@ -17,3 +20,5 @@ main = do
         (filter (not . heading) (M.keys (keys conf conf)))
   mapM_ (\b@((m, s), _) -> putStrLn ("NAMED " ++ show m ++ " " ++ keysymToString s ++ " " ++ unwords (showKm [b])))
         (filter (not . heading . fst) (myKeys conf))
+  mapM_ (putStrLn . ("SHEET " ++) . concatMap (\c -> if c == '\n' then "\\n" else [c]))
+        (showKm (myKeys conf))

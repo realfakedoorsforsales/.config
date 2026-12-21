@@ -2,11 +2,12 @@
 # Runs the tests. None of them touch your session: X tests get a hidden X
 # server of their own (Xvfb), and every program that could reach your
 # desktop (lock, pop-ups, the bar, apps, pkill) is a stub that only logs.
-#   tests/run                 everything (~40 s: the files run side by side;
-#                             the first run also builds xmonad.hs)
+#   tests/run                 everything (~20 s: the test classes run side by side;
+#                             the first run also builds xmonad.hs, ~1 min)
 #   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts, perf
 #   tests/run -k Fullscreen   only tests whose name contains this
-#   tests/run -v              list every test (each file's list once it's done)
+#   XM_TEST_JOBS=4 tests/run  at most 4 at once (default: half the cores)
+#   tests/run -v              list every test (each class's list once it's done)
 #   tests/run --live          checks on your real screen (asks first; see live_screen.py)
 # The whole output of the last run is kept in ~/.cache/xm-tests/last-run.log
 # (outside this folder, so the pre-push hook's runs are kept too): a failure
@@ -45,44 +46,112 @@ if [[ ${1:-} == --live ]]; then
   exit "${PIPESTATUS[0]}"
 fi
 
+files=(test_*.py)
 if (( $# )) && [[ -f test_$1.py ]]; then
-  module=test_$1
+  files=("test_$1.py")
   shift
-  python3 -m unittest "$module" "$@" 2>&1 | tee "$log"
-  exit "${PIPESTATUS[0]}"
 fi
 
-# Every file at once, each in its own process (each X test has its own
-# hidden X server, and the xmonad and key-dump builds use separate folders).
-# One after another took ~1.7 min; now the slowest file sets the time.
+# Side by side, one process per test class, and per test for the slowest
+# class (wallpaper Fade, 33 s in one go). Each X test has its own hidden X
+# server, so they don't meet. One after another took ~1.7 min; one process
+# per file ~45 s, the slowest file setting the time; now ~20 s.
 start=$SECONDS
 out=$(mktemp -d "${TMPDIR:-/tmp}/xm-tests.XXXXXX")
 trap 'rm -rf "$out"' EXIT
+mapfile -t units < <(python3 - "${files[@]}" <<'EOF'
+import sys
+import unittest
+PER_TEST = {"test_wallpaper.Fade"}
+
+def tests(suite):
+    for t in suite:
+        yield from tests(t) if isinstance(t, unittest.TestSuite) else [t]
+
+for f in sys.argv[1:]:
+    mod, units = f[:-3], []
+    for t in tests(unittest.defaultTestLoader.loadTestsFromName(mod)):
+        cls = type(t)
+        # a file that doesn't import runs whole, so its error shows
+        unit = (mod if cls.__module__ != mod else
+                t.id() if f"{mod}.{cls.__name__}" in PER_TEST else f"{mod}.{cls.__name__}")
+        if unit not in units:
+            units.append(unit)
+    print("\n".join(units))
+EOF
+)
+
+# xmonad.hs is built once first (0.1 s when unchanged): several builds at
+# once would share one cache folder.
+if grep -q 'Xmonad(' "${files[@]}"; then
+  if ! python3 -c 'import xmtest; xmtest.Xmonad.build()' >"$out/build.log" 2>&1; then
+    cat "$out/build.log" >&2
+    echo "tests/run: xmonad.hs failed to build" >&2
+    exit 1
+  fi
+  export XM_TESTS_PREBUILT=1
+fi
+
+# At most $jobs at once, the longest (by the last run) first. All ~35 at
+# once made tests that wait on a clock fail (key timeouts). Three that
+# measure timing run last, with nothing else (~5 s): the crossfade drops
+# frames when other fades' worker pools share the CPU, the picom flash check
+# needs 20+ screen grabs in its window, and the bar scripts' CPU budget
+# (5% of a core) came out at 5.1% under load.
+QUIET="test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_perf.BarScripts"
+times=$(dirname "$log")/unit-times
+jobs=${XM_TEST_JOBS:-$(( $(nproc) / 2 > 2 ? $(nproc) / 2 : 2 ))}
+mapfile -t units < <(for u in "${units[@]}"; do
+  t=$(awk -v u="$u" '$2 == u { print $1 }' "$times" 2>/dev/null) || t=
+  q=0; [[ " $QUIET " == *" $u "* ]] && q=1
+  echo "$q ${t:-999} $u"        # new ones first: their time is unknown
+done | LC_ALL=C sort -s -k1,1n -k2,2rn | cut -d' ' -f3)
+
+declare -A rcs=()
 names=() pids=()
-for f in test_*.py; do
-  names+=("${f%.py}")
-  python3 -m unittest "${f%.py}" "$@" >"$out/${f%.py}.log" 2>&1 &
-  pids+=($!)
+running=0
+reap() {   # wait for one to finish and keep its exit code
+  local rc=0 done_pid
+  wait -n -p done_pid || rc=$?
+  rcs[$done_pid]=$rc; running=$((running - 1))
+}
+for u in "${units[@]}"; do
+  if [[ " $QUIET " == *" $u "* ]]; then
+    if [[ -z ${quiet:-} ]]; then   # the rest done first; the quiet ones together
+      while ((running)); do reap; done
+      quiet=1
+    fi
+  else
+    while ((running >= jobs)); do reap; done
+  fi
+  python3 -m unittest "$u" "$@" >"$out/$u.log" 2>&1 &
+  pids+=($!) names+=("$u"); running=$((running + 1))
 done
 
 : >"$log"
 status=0 total=0 failed=()
+: >"$times.new"
 for i in "${!names[@]}"; do
-  rc=0
-  wait "${pids[i]}" || rc=$?
-  ((rc == 5)) && rc=0   # -k matched nothing in this file ("NO TESTS RAN")
+  rc=${rcs[${pids[i]}]:-}
+  if [[ -z $rc ]]; then rc=0; wait "${pids[i]}" || rc=$?; fi
+  ((rc == 5)) && rc=0   # -k matched nothing in this part ("NO TESTS RAN")
   file=$out/${names[i]}.log
   { echo "=== ${names[i]} (exit $rc)"; cat "$file"; echo; } >>"$log"
-  ran=$(sed -n 's/^Ran \([0-9]*\) tests\{0,1\} in.*/\1/p' "$file" | tail -1)
+  read -r ran secs < <(sed -n 's/^Ran \([0-9]*\) tests\{0,1\} in \([0-9.]*\)s$/\1 \2/p' "$file" | tail -1) || true
   total=$((total + ${ran:-0}))
+  # -k runs only part of a class: its time says nothing
+  [[ ${ran:-0} -gt 0 && " $* " != *" -k "* ]] && echo "$secs ${names[i]}" >>"$times.new"
   if ((rc)); then
     status=1 failed+=("${names[i]}")
   elif [[ " $* " == *" -v "* ]]; then
     grep -E ' \.\.\. ' "$file" || true
   fi
 done
+# keep the times of parts this run skipped (tests/run xmonad, -k)
+{ cat "$times.new"; awk 'NR == FNR { seen[$2]; next } !($2 in seen)' "$times.new" "$times" 2>/dev/null; } >"$times.tmp" || true
+mv "$times.tmp" "$times"; rm -f "$times.new"
 
-for name in "${failed[@]}"; do   # all of a failing file's output
+for name in "${failed[@]}"; do   # all of a failing part's output
   echo "=== ${name}" >&2
   cat "$out/$name.log" >&2
 done

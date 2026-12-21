@@ -1,7 +1,0 @@
-#!/bin/bash
-# Shows the cheat sheet that xmonad writes (Alt+Shift+/ or Alt+F1)
-# in a centred floating Terminator window. Press q to close.
-file=${1:?usage: xm-keys FILE}
-# -r sets the window role, which xmonad matches to centre and float it
-exec terminator -u -r xm-keys -T 'xmonad keys' --geometry=1000x720 \
-  -x less -S -P 'xmonad keys  (q to close, / to search)' "$file"

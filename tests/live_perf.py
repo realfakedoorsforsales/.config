@@ -40,7 +40,7 @@ class BarScripts(unittest.TestCase):
         """They used ~31% of a core: powerprofilesctl (Python), nvidia-smi,
         Python for the USB icon, and a coreutils program per value read
         (Ubuntu's are slow to start: /usr/bin/env alone ~6 ms)."""
-        rc = (REPO / "xmobar/xmobarrc").read_text()
+        rc = (REPO / "xmonad/xmobar/xmobarrc").read_text()
         # your own XDG_RUNTIME_DIR: wpctl finds PipeWire through it (xm-net's
         # speeds stay right: it divides by the time between its runs)
         env = dict(os.environ)
@@ -89,7 +89,7 @@ class Running(unittest.TestCase):
         self.assertLess(share, RUNNING_BAR_BUDGET)
 
     def test_running_xm_events(self):
-        share = self.share_of("bin/xm-events")
+        share = self.share_of("xmonad/bin/xm-events")
         print(f"\n  xm-events and xm-xwatch: {share:.1%} of a core")
         self.assertLess(share, EVENTS_BUDGET)
 

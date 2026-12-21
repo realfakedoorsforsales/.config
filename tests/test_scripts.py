@@ -1,14 +1,20 @@
 """Small scripts, with their outside programs stubbed."""
+import fcntl
+import importlib.machinery
+import importlib.util
 import os
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
+import unittest.mock
 from pathlib import Path
 
-from xmtest import LOG_STUB, REPO, Sandbox, Window, Xvfb, wait_for
+from xmtest import BIN, LOG_STUB, REPO, Sandbox, Window, Xvfb, wait_for
 
 IP_ONLINE = LOG_STUB + 'echo "1.1.1.1 via 192.168.1.1 dev wlp3s0 src 192.168.1.23 uid 1000 \\    cache"\n'
 IP_OFFLINE = LOG_STUB + 'echo "RTNETLINK answers: Network is unreachable" >&2; exit 2\n'
@@ -247,7 +253,7 @@ class PowerProfile(ScriptCase):
                                     and profile.replace("-", " ") in c for c in calls), calls)
 
     def test_xm_events_calls_it_on_both_plug_changes(self):
-        events = (REPO / "bin/xm-events").read_text()
+        events = (BIN / "xm-events").read_text()
         self.assertIn("xm-power charger on", events)
         self.assertIn("xm-power charger off", events)
 
@@ -319,7 +325,7 @@ class WifiAndBluetoothCache(ScriptCase):
         self.assertIn("Home", self.sb.run("xm-wifi", "bar").stdout)
 
     def test_xm_events_refreshes_both(self):
-        events = (REPO / "bin/xm-events").read_text()
+        events = (BIN / "xm-events").read_text()
         self.assertIn("xm-wifi refresh", events)
         self.assertIn("xm-bt refresh", events)
 
@@ -345,7 +351,7 @@ class DoNotDisturb(ScriptCase):
         self.assertTrue(any(c.startswith("xm-notify dnd") and "3 pop-ups waited" in c for c in calls), calls)
 
     def test_dunst_lets_its_own_and_critical_popups_through(self):
-        rc = (REPO / "dunst/dunstrc").read_text()
+        rc = (REPO / "config/dunst/dunstrc").read_text()
         for section in ("dnd", "critical_through_dnd"):
             body = re.search(rf"^\[{section}\]\n(.*?)(?=^\[|\Z)", rc, re.S | re.M).group(1)
             level = int(re.search(r"override_pause_level = (\d+)", body).group(1))
@@ -388,6 +394,98 @@ class Media(ScriptCase):
         self.sb.env["XM_NO_PLAYER"] = "1"
         (line,) = self.popup("previous")
         self.assertIn("No media player", line)
+
+
+class FakeKeyboard:
+    """Stands in for xm-kbd's libX11 calls: three layouts, Super held for a
+    number of checks, and a second Super+Space press sent while it is held."""
+    SUPER = 133
+
+    def __init__(self, group=0, held=0, press_at=()):
+        self.group, self.held, self.press_at, self.checks = group, held, set(press_at), 0
+        self.locks = []
+
+    def XOpenDisplay(self, _):
+        return 1
+
+    def XkbQueryExtension(self, *_):
+        return 1
+
+    def XkbGetState(self, _dpy, _dev, ref):
+        ref._obj.group = self.group
+
+    def XkbLockGroup(self, _dpy, _dev, group):
+        self.group = group
+        self.locks.append(group)
+
+    def XSync(self, *_):
+        pass
+
+    def XKeysymToKeycode(self, _dpy, _sym):
+        return self.SUPER
+
+    def XQueryKeymap(self, _dpy, buf):
+        self.checks += 1
+        if self.checks in self.press_at:
+            os.kill(os.getpid(), signal.SIGUSR1)   # what a second xm-kbd sends
+        down = self.checks <= self.held
+        buf[self.SUPER // 8] = bytes([1 << (self.SUPER % 8)]) if down else b"\0"
+
+
+class KeyboardLayoutStack(unittest.TestCase):
+    """xm-kbd (Super+Space): last used layout first. Xvfb holds only one
+    layout, so the X calls are a fake keyboard here; the real switch is for
+    your own keyboard to confirm."""
+
+    def setUp(self):
+        loader = importlib.machinery.SourceFileLoader("xm_kbd", str(BIN / "xm-kbd"))
+        self.kbd = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_kbd", loader))
+        with unittest.mock.patch.object(sys, "dont_write_bytecode", True):   # no __pycache__ in xmonad/bin
+            loader.exec_module(self.kbd)
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d)
+        self.kbd.STACK, self.kbd.LOCK, self.kbd.PID = (str(d / n) for n in ("stack", "lock", "pid"))
+        self.kbd.layout_count = lambda: 3
+        self.kbd.POLL = 0
+        self.addCleanup(signal.signal, signal.SIGUSR1, signal.SIG_DFL)
+
+    def press(self, kb):
+        self.kbd.x11 = kb
+        with unittest.mock.patch.object(sys, "argv", ["xm-kbd", "next"]):
+            self.kbd.main()
+        return [int(g) for g in Path(self.kbd.STACK).read_text().split()]
+
+    def test_a_tap_goes_back_to_the_last_used(self):
+        kb = FakeKeyboard(group=0)                       # gb, nothing used yet
+        self.assertEqual(self.press(kb), [1, 0, 2])      # -> by
+        self.assertEqual(kb.group, 1)
+        self.assertEqual(self.press(kb), [0, 1, 2])      # -> gb again, not ru
+        self.assertEqual(kb.group, 0)
+
+    def test_pressing_space_again_while_super_is_held_goes_further_back(self):
+        kb = FakeKeyboard(group=0, held=4, press_at=[2])
+        self.assertEqual(self.press(kb), [2, 0, 1])      # gb -> by -> ru, ru kept
+        self.assertEqual(kb.locks, [1, 2])
+        self.assertFalse(Path(self.kbd.PID).exists())
+
+    def test_a_layout_changed_elsewhere_counts_as_last_used(self):
+        Path(self.kbd.STACK).write_text("0 1 2\n")
+        kb = FakeKeyboard(group=2)                       # the lock screen or a click set ru
+        self.assertEqual(self.press(kb), [0, 2, 1])      # back to gb, ru next
+        self.assertEqual(kb.group, 0)
+
+    def test_a_second_press_only_tells_the_first_one(self):
+        got = []
+        signal.signal(signal.SIGUSR1, lambda *_: got.append(1))
+        Path(self.kbd.PID).write_text(str(os.getpid()))
+        lock = open(self.kbd.LOCK, "w")
+        self.addCleanup(lock.close)
+        fcntl.flock(lock, fcntl.LOCK_EX)                 # the first press, still held
+        self.kbd.x11 = FakeKeyboard()
+        with unittest.mock.patch.object(sys, "argv", ["xm-kbd", "next"]):
+            self.kbd.main()
+        self.assertEqual(got, [1])
+        self.assertFalse(Path(self.kbd.STACK).exists())
 
 
 if __name__ == "__main__":

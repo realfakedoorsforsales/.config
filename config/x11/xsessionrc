@@ -4,7 +4,7 @@
 # In the XMonad session, name the desktop "xmonad". Otherwise the session
 # claims to be GNOME, the desktop portal picks its GNOME backend, that backend
 # waits forever for GNOME Shell, and snap apps (Telegram, Firefox) hang at
-# startup. xdg-desktop-portal/xmonad-portals.conf points it at the GTK backend.
+# startup. config/xdg-desktop-portal/xmonad-portals.conf points it at the GTK backend.
 if [ "$DESKTOP_SESSION" = xmonad ] || [ "$GDMSESSION" = xmonad ]; then
   XDG_CURRENT_DESKTOP=xmonad
   export XDG_CURRENT_DESKTOP

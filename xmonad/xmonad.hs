@@ -1,7 +1,8 @@
 -- xmonad.hs: a light config.
 -- Bar: xmobar (~/.config/xmobar/xmobarrc). Helper scripts: ~/.local/bin/xm-*.
+-- In the repo: xmonad/xmonad.hs, xmonad/xmobar/, xmonad/bin/.
 -- Keys: Alt (mod) for windows and system, Super+letter starts programs.
--- Cheat sheet with every shortcut: Alt+Shift+/ or Alt+F1.
+-- Every shortcut: hold Alt+/.
 
 import XMonad
 import XMonad.Actions.CycleWS (nextWS, prevWS, shiftToNext, shiftToPrev)
@@ -59,119 +60,112 @@ myWorkspaces = map show [1 .. 9 :: Int]
 myKeys :: XConfig Layout -> [((KeyMask, KeySym), NamedAction)]
 myKeys c = keymap
   where
-    section heading ks = subtitle heading : mkNamedKeymap c ks
+    -- one binding at a time keeps their order here (mkNamedKeymap sorts a list)
+    section heading ks = subtitle heading : concatMap (mkNamedKeymap c . pure) ks
     run name cmd = addName name (spawn cmd)
+    -- Keys next to each other with the same description share one line in
+    -- the help window ("Previous / next wallpaper": Super + [ ]).
 
     keymap =
-      section "Help  (keyboard layout gb/by/ru: Super+Space)"
-        [ ("M-<F1>",  cheatSheet keymap)
-        , ("C-S-/",   cheatSheetHold keymap)
+      section "Keyboard"
+        [ ("M-/",        cheatSheetHold keymap)
+        , ("M4-<Space>", run "Layout gb/by/ru, last used first" "xm-kbd next")
         ]
 
-      ^++^ section "Programs (Super+key)"
-        [ ("M4-t", run "Telegram"           "telegram-desktop")
-        , ("M4-c", run "Claude"             "xm-claude")
-        , ("M4-w", run "LibreWolf"          "librewolf")
-        , ("M4-f", run "Nautilus"           "nautilus")
-        , ("M4-s", run "Wallpaper picker"   "xm-wallpaper pick")
-        , ("M4-]", run "Next wallpaper (crossfade)"     "xm-wallpaper next")
-        , ("M4-[", run "Previous wallpaper (crossfade)" "xm-wallpaper prev")
+      ^++^ section "Programs"
+        [ ("M4-t", run "Telegram"                  "telegram-desktop")
+        , ("M4-c", run "Claude"                    "xm-claude")
+        , ("M4-w", run "LibreWolf"                 "librewolf")
+        , ("M4-f", run "Files"                     "nautilus")
+        , ("M4-s", run "Wallpaper picker"          "xm-wallpaper pick")
+        , ("M4-[", run "Previous / next wallpaper" "xm-wallpaper prev")
+        , ("M4-]", run "Previous / next wallpaper" "xm-wallpaper next")
         ]
 
-      ^++^ section "Launcher and session"
-        [ ("M-S-<Return>", run "Terminator" myTerminal)
-        , ("M-p",   run "Run a program (dmenu)"       "xm-dmenu run")
-        , ("<XF86PowerOff>", run "Session menu (power key)" "xm-session")
-        , ("M-x",   run "Lock screen"                 "loginctl lock-session")
-        , ("M-l",   run "Lock screen now, even without xss-lock" "xm-lock now")
-        , ("M-z",   run "Dim screen on/off"           "xm-dim toggle")
-        , ("M-S-c", addName "Close window"            kill)
-        , ("M-q",   run "Recompile and restart xmonad"
+      ^++^ section "Session"
+        [ ("<XF86PowerOff>", run "Session menu"    "xm-session")
+        , ("M-l",   run "Lock screen"              "xm-lock now")
+        , ("M-z",   run "Dim screen on/off"        "xm-dim toggle")
+        , ("M-p",   run "Run a program"            "xm-dmenu run")
+        , ("M-S-<Return>", run "Terminal" myTerminal)
+        , ("M-S-c", addName "Close window"         kill)
+        , ("M-q",   run "Restart / quit xmonad"
                       "xmonad --recompile && xmonad --restart || xm-notify -u critical xmonad 'Recompile failed' 'Run xmonad --recompile in a terminal'")
-        , ("M-S-q", addName "Quit xmonad"             (io exitSuccess))
+        , ("M-S-q", addName "Restart / quit xmonad" (io exitSuccess))
         ]
 
       ^++^ section "Tools"
-        [ ("M-`",   addName "Drop-down terminal"      (namedScratchpadAction scratchpads "terminal"))
-        , ("M-v",   run "Clipboard history (CopyQ)"   "copyq menu")
-        , ("M-S-`", run "Show the last pop-up again"  "dunstctl history-pop")
-        , ("M-C-`", run "Close all pop-ups"           "dunstctl close-all")
-        , ("M-S-d", run "Display layout menu"         "xm-display")
-        , ("M-S-z", run "Night light on/off"          "xm-nightlight toggle")
-        , ("M-S-p", run "Next power profile"          "xm-power cycle")
-        , ("M-S-n", run "Do not disturb on/off (pop-ups wait)" "xm-dnd toggle")
+        [ ("M-`",   addName "Drop-down terminal"   (namedScratchpadAction scratchpads "terminal"))
+        , ("M-v",   run "Clipboard history"        "copyq menu")
+        , ("M-S-`", run "Last pop-up / close all"  "dunstctl history-pop")
+        , ("M-C-`", run "Last pop-up / close all"  "dunstctl close-all")
+        , ("M-S-d", run "Display layout"           "xm-display")
+        , ("M-S-z", run "Night light on/off"       "xm-nightlight toggle")
+        , ("M-S-p", run "Next power profile"       "xm-power cycle")
+        , ("M-S-n", run "Do not disturb on/off"    "xm-dnd toggle")
         ]
 
       ^++^ section "Windows"
-        [ ("M-j",        addName "Focus next window"        (windows W.focusDown))
-        , ("M-k",        addName "Focus previous window"    (windows W.focusUp))
-        , ("M-<Tab>",    addName "Focus next window"        (windows W.focusDown))
-        , ("M-S-<Tab>",  addName "Focus previous window"    (windows W.focusUp))
-        , ("M-m",        addName "Focus master window"      (windows W.focusMaster))
-        , ("M-<Return>", addName "Swap with master"         (windows W.swapMaster))
-        , ("M-S-j",      addName "Swap with next window"    (windows W.swapDown))
-        , ("M-S-k",      addName "Swap with previous window" (windows W.swapUp))
-        , ("M-t",        addName "Put floating window back into tiling" (withFocused (windows . W.sink)))
+        [ ("M-<Tab>",    addName "Next / previous window" (windows W.focusDown))
+        , ("M-S-<Tab>",  addName "Next / previous window" (windows W.focusUp))
+        , ("M-<Return>", addName "Swap with the main one" (windows W.swapMaster))
+        , ("M-t",        addName "Tile a floating window" (withFocused (windows . W.sink)))
         ]
 
       ^++^ section "Layout"
-        [ ("M-<Space>",   addName "Next layout (tall, wide, full)" (sendMessage NextLayout))
-        , ("M-S-<Space>", addName "Reset layout"                   (setLayout (layoutHook c)))
-        , ("M-[",         addName "Narrower: shrink master area"   (sendMessage Shrink))
-        , ("M-]",         addName "Wider: expand master area"      (sendMessage Expand))
-        , ("M-;",         addName "Shorter: shrink focused window" (sendMessage MirrorShrink))
-        , ("M-'",         addName "Taller: grow focused window"    (sendMessage MirrorExpand))
-        , ("M-,",         addName "More windows in master"         (sendMessage (IncMasterN 1)))
-        , ("M-.",         addName "Fewer windows in master"        (sendMessage (IncMasterN (-1))))
-        , ("M-b",         run "Close / bring back the bar and tray" "xm-bar toggle")
-        , ("M-n",         addName "Refresh window sizes"           refresh)
+        [ ("M-<Space>",   addName "Next layout / reset"       (sendMessage NextLayout))
+        , ("M-S-<Space>", addName "Next layout / reset"       (setLayout (layoutHook c)))
+        , ("M-[",         addName "Main area narrower / wider" (sendMessage Shrink))
+        , ("M-]",         addName "Main area narrower / wider" (sendMessage Expand))
+        , ("M-;",         addName "Window shorter / taller"   (sendMessage MirrorShrink))
+        , ("M-'",         addName "Window shorter / taller"   (sendMessage MirrorExpand))
+        , ("M-,",         addName "More / fewer in main area" (sendMessage (IncMasterN 1)))
+        , ("M-.",         addName "More / fewer in main area" (sendMessage (IncMasterN (-1))))
+        , ("M-b",         run "Bar and tray on/off"           "xm-bar toggle")
+        , ("M-n",         addName "Refresh window sizes"      refresh)
         ]
 
       ^++^ section "Workspaces"
-        (  [ ("M-C-<Left>",    addName "Previous workspace"              prevWS)
-           , ("M-C-<Right>",   addName "Next workspace"                  nextWS)
-           , ("M-C-S-<Left>",  addName "Move window to previous workspace" (shiftToPrev >> prevWS))
-           , ("M-C-S-<Right>", addName "Move window to next workspace"     (shiftToNext >> nextWS))
-           ]
-        ++ [ ("M-" ++ ws,   addName ("Go to workspace " ++ ws)          (windows (W.greedyView ws))) | ws <- myWorkspaces ]
-        ++ [ ("M-S-" ++ ws, addName ("Move window to workspace " ++ ws) (windows (W.shift ws)))      | ws <- myWorkspaces ]
-        )
-
-      ^++^ section "Monitors"
-        (  [ ("M-" ++ k,   addName ("Focus monitor " ++ show (i + 1))          (onScreen i W.view))  | (k, i) <- screenKeys ]
-        ++ [ ("M-S-" ++ k, addName ("Move window to monitor " ++ show (i + 1)) (onScreen i W.shift)) | (k, i) <- screenKeys ]
-        )
-
-      ^++^ section "Volume and brightness (Fn + F-key). Fn+F7 keyboard light: firmware cycles it, xm-events shows the pop-up"
-        [ ("<XF86AudioMute>",         run "Mute on/off (Fn+F1)"        "xm-volume mute")
-        , ("<XF86AudioLowerVolume>",  run "Volume down (Fn+F2)"        "xm-volume down")
-        , ("<XF86AudioRaiseVolume>",  run "Volume up (Fn+F3)"          "xm-volume up")
-        , ("<XF86AudioMicMute>",      run "Microphone mute on/off"     "xm-volume mic")
-        , ("<XF86MonBrightnessDown>", run "Brightness down (Fn+F4)"    "xm-brightness down")
-        , ("<XF86MonBrightnessUp>",   run "Brightness up (Fn+F5)"      "xm-brightness up")
-        , ("<XF86AudioPlay>",         run "Play/pause media"           "xm-media play-pause")
-        , ("<XF86AudioNext>",         run "Next track"                 "xm-media next")
-        , ("<XF86AudioPrev>",         run "Previous track"             "xm-media previous")
+        [ ("M-C-<Left>",    addName "Previous / next workspace"     prevWS)
+        , ("M-C-<Right>",   addName "Previous / next workspace"     nextWS)
+        , ("M-C-S-<Left>",  addName "Same, taking the window"      (shiftToPrev >> prevWS))
+        , ("M-C-S-<Right>", addName "Same, taking the window"      (shiftToNext >> nextWS))
         ]
 
-      ^++^ section "Screenshots (Flameshot, saved to ~/Pictures/Screenshots)"
-        [ ("<Print>",   run "Select an area, annotate, copy or save" "xm-screenshot gui")
-        , ("S-<Print>", run "Whole desktop, saved and copied"        "xm-screenshot full")
-        , ("C-<Print>", run "Monitor under the mouse, saved and copied" "xm-screenshot screen")
+      ^++^ section "Monitors"
+        (  [ ("M-" ++ k,   addName "Focus monitor 1 / 2 / 3"        (onScreen i W.view))  | (k, i) <- screenKeys ]
+        ++ [ ("M-S-" ++ k, addName "Move the window to 1 / 2 / 3"   (onScreen i W.shift)) | (k, i) <- screenKeys ]
+        )
+
+      ^++^ section "Sound and light"
+        [ ("<XF86AudioMute>",         run "Mute"                     "xm-volume mute")
+        , ("<XF86AudioLowerVolume>",  run "Volume down / up"         "xm-volume down")
+        , ("<XF86AudioRaiseVolume>",  run "Volume down / up"         "xm-volume up")
+        , ("<XF86MonBrightnessDown>", run "Brightness down / up"     "xm-brightness down")
+        , ("<XF86MonBrightnessUp>",   run "Brightness down / up"     "xm-brightness up")
+        , ("<XF86AudioMicMute>",      run "Microphone mute"          "xm-volume mic")
+        , ("<XF86AudioPlay>",         run "Play / pause"             "xm-media play-pause")
+        , ("<XF86AudioPrev>",         run "Previous / next track"    "xm-media previous")
+        , ("<XF86AudioNext>",         run "Previous / next track"    "xm-media next")
+        ]
+
+      ^++^ section "Screenshots"
+        [ ("<Print>",   run "Area: annotate, copy, save" "xm-screenshot gui")
+        , ("S-<Print>", run "Whole desktop"              "xm-screenshot full")
+        , ("C-<Print>", run "Monitor under the mouse"    "xm-screenshot screen")
         ]
 
     screenKeys = zip ["w", "e", "r"] [0 :: Int ..]
     onScreen i f = screenWorkspace (S i) >>= flip whenJust (windows . f)
 
--- Cheat sheet: a floating terminal you can scroll and search (stays open),
--- or a centred window shown only while Ctrl+Shift+/ is held.
-cheatSheet, cheatSheetHold :: [((KeyMask, KeySym), NamedAction)] -> NamedAction
-cheatSheet ks = addName "Show this cheat sheet" (showSheet "xm-keys" ks)
+-- The help window: shown only while Alt+/ is held (Ctrl+Shift+/ clashed
+-- with Claude's own shortcuts).
 -- Holding the keys repeats the key press ~25 times a second. Only a press
 -- with no sheet window open starts one: every repeat used to start the
 -- viewer (85% CPU while held), and one still starting when the keys came up
 -- flashed the window once more.
-cheatSheetHold ks = addName "Show shortcuts while held down" $ do
+cheatSheetHold :: [((KeyMask, KeySym), NamedAction)] -> NamedAction
+cheatSheetHold ks = addName "These shortcuts (hold)" $ do
   open <- withWindowSet (fmap or . mapM (runQuery (resource =? "xm-keys")) . W.allWindows)
   unless open (showSheet "xm-keys-hold" ks)
 
@@ -268,7 +262,6 @@ myManageHook :: ManageHook
 myManageHook = composeAll
   [ isDialog                 --> doCenterFloat
   , resource  =? "xm-keys"   --> doCenterFloat   -- held-keys help window
-  , role      =? "xm-keys"   --> doCenterFloat   -- scrollable help terminal
   , className =? "Nsxiv"     --> doCenterFloat
   , className =? "flameshot" --> doFullFloat
   , className =? "copyq"     --> doCenterFloat
@@ -386,7 +379,10 @@ main = xmonad myConfig
 myConfig = ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
      . docks          -- keeps windows off the bar and tray
      . withSB mySB
-     . addDescrKeys' ((mod1Mask .|. shiftMask, xK_slash), cheatSheet) myKeys
+       -- addDescrKeys' is the one way to turn myKeys into key bindings; the
+       -- extra key it wants is Alt+/, already in myKeys and doing the
+       -- same, and "drop 1" keeps that extra copy out of the help window
+     . addDescrKeys' ((mod1Mask, xK_slash), cheatSheetHold . drop 1) myKeys
      $ def
          { modMask            = mod1Mask   -- Alt; programs use Super (mod4)
            -- only myKeys: addDescrKeys' adds them on top of these, and xmonad's

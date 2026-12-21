@@ -11,7 +11,7 @@
 # Widths are fixed so the bar doesn't shift when a value or state changes.
 
 grey='#555555'
-# vendor logos (xmobar/icons/); text if an icon file is missing
+# vendor logos (xmonad/xmobar/icons/ in the repo); text if an icon file is missing
 icons=$HOME/.config/xmobar/icons
 if [[ -r $icons/amd.xpm ]];    then amd_label="<icon=$icons/amd.xpm/>";    else amd_label='<fc=#ff7b72>AMD</fc>'; fi
 if [[ -r $icons/nvidia.xpm ]]; then nv_label="<icon=$icons/nvidia.xpm/>"; else nv_label='<fc=#76b900>NV</fc>'; fi

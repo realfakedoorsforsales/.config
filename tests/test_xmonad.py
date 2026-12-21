@@ -91,17 +91,19 @@ class Tiling(XmonadCase):
         wait_for(lambda: b.info()["width"] < width, what="narrower master")
 
     def test_workspace_keys(self):
+        """Ctrl+Alt+arrows only: Alt+1..9 and Alt+Shift+1..9 are gone."""
         w = self.window()
         self.x.key("alt+3")
-        wait_for(lambda: self.x.current_ws() == 2, what="workspace 3")
-        self.assertFalse(w.mapped())
-        self.x.key("alt+1")
-        wait_for(lambda: self.x.current_ws() == 0, what="workspace 1")
-        self.x.key("alt+shift+2")
-        wait_for(lambda: self.x.desktop_of(w.id) == 1, what="window moved to workspace 2")
-        self.assertFalse(w.mapped())
+        time.sleep(0.2)
+        self.assertEqual(self.x.current_ws(), 0)
         self.x.key("ctrl+alt+Right")
         wait_for(lambda: self.x.current_ws() == 1, what="next workspace")
+        self.assertFalse(w.mapped())
+        self.x.key("ctrl+alt+Left")
+        wait_for(lambda: self.x.current_ws() == 0, what="previous workspace")
+        self.x.key("ctrl+alt+shift+Right")
+        wait_for(lambda: self.x.desktop_of(w.id) == 1, what="window taken to workspace 2")
+        self.assertEqual(self.x.current_ws(), 1)
         self.assertTrue(w.mapped())
 
     def test_dialogs_float_in_the_middle(self):
@@ -140,12 +142,12 @@ class Fullscreen(XmonadCase):
         wait_for(lambda: not self.tiled.mapped(), what="tiled window hidden")
 
     def test_switching_away_and_back(self):
-        self.x.key("alt+2")
+        self.x.key("ctrl+alt+Right")
         wait_for(lambda: not self.video.mapped(), what="video hidden on workspace 2")
         self.assertFalse(self.tiled.mapped())
         self.wait_bar("windowed")
         self.sb.clear_calls()
-        self.x.key("alt+1")
+        self.x.key("ctrl+alt+Left")
         wait_for(lambda: self.video.mapped(), what="video back")
         self.assertFalse(self.tiled.mapped(), "the window behind the video was shown again")
         self.assertTrue(self.is_fullscreen(self.video))
@@ -163,13 +165,13 @@ class Fullscreen(XmonadCase):
         self.xm.restart()
         wait_for(lambda: not self.tiled.mapped(), what="tiled window hidden after restart")
         self.assertTrue(self.is_fullscreen(self.video))
-        self.x.key("alt+2")
+        self.x.key("ctrl+alt+Right")
         wait_for(lambda: self.x.current_ws() == 1)
         time.sleep(0.2)
         self.assertFalse(self.tiled.mapped(), "still mapped on another workspace")
 
     def test_focusing_the_window_behind_keeps_it_hidden(self):
-        self.x.key("alt+j")
+        self.x.key("alt+Tab")
         time.sleep(0.3)
         self.assertFalse(self.tiled.mapped())
         self.assertTrue(self.video.mapped())
@@ -194,7 +196,7 @@ class FlashThroughPicom(XmonadCase):
         wait_for(lambda: self.is_fullscreen(video), what="fullscreen")
         strip = (0, SCREEN[1] // 2, SCREEN[0], SCREEN[1] // 2 + 2)
         for n in range(3):
-            self.x.key("alt+2")
+            self.x.key("ctrl+alt+Right")
             wait_for(lambda: self.x.current_ws() == 1)
             time.sleep(0.2)
             seen, stop = [], threading.Event()
@@ -204,7 +206,7 @@ class FlashThroughPicom(XmonadCase):
                     seen.append(ImageGrab.grab(bbox=strip, xdisplay=self.x.display))
             t = threading.Thread(target=grab)
             t.start()
-            self.x.key("alt+1")
+            self.x.key("ctrl+alt+Left")
             time.sleep(0.4)
             stop.set()
             t.join()
@@ -247,15 +249,14 @@ class Keys(XmonadCase):
         for xkey, cmd in [("alt+l", "xm-lock now"),
                           ("super+bracketright", "xm-wallpaper next"),
                           ("super+bracketleft", "xm-wallpaper prev"),
-                          ("alt+x", "loginctl lock-session")]:
+                          ("super+space", "xm-kbd next")]:
             with self.subTest(key=xkey):
                 self.sb.clear_calls()
                 self.x.key(xkey)
                 self.wait_calls(cmd)
 
     def test_cheat_sheets(self):
-        for xkey, prog in [("alt+F1", "xm-keys"), ("alt+shift+slash", "xm-keys"),
-                           ("ctrl+shift+slash", "xm-keys-hold")]:
+        for xkey, prog in [("alt+slash", "xm-keys-hold")]:
             with self.subTest(key=xkey):
                 self.sb.clear_calls()
                 self.x.key(xkey)
@@ -265,25 +266,28 @@ class Keys(XmonadCase):
         self.x.key("alt+grave")
         self.wait_calls("terminator -u -r scratchpad -T scratchpad")
 
-    def test_super_space_is_left_to_the_keyboard_layout(self):
+    def test_super_space_switches_the_layout_not_the_windows(self):
         self.sb.clear_calls()
         log = self.x.root_prop("_XMONAD_LOG")
         self.x.key("super+space")
-        time.sleep(0.3)
-        self.assertEqual(self.calls(), [])
-        self.assertEqual(self.x.root_prop("_XMONAD_LOG"), log)
+        self.wait_calls("xm-kbd next")
+        self.assertEqual(self.x.root_prop("_XMONAD_LOG"), log)   # window layout unchanged
 
     def test_only_the_keys_in_xmonad_hs(self):
-        """xmonad's own default keys are gone: Alt+H shrank the main area
-        after its binding was removed. (Alt+? can't be pressed apart from
-        Alt+Shift+/, the cheat sheet; test_static checks it is unbound.)"""
+        """xmonad's own default keys are gone (Alt+H shrank the main area
+        after its binding was removed), and so are the keys taken out on
+        purpose: Alt+J/K/M, Alt+Shift+J/K, Alt+1..9, Alt+X, Alt+F1."""
         self.window(cls="A")
         b = self.window(cls="B")
+        active = self.x.window_id_prop("_NET_ACTIVE_WINDOW")
         width = b.info()["width"]
         self.sb.clear_calls()
-        self.x.key("alt+h")
+        self.x.key("alt+h", "alt+j", "alt+k", "alt+m", "alt+shift+j", "alt+2", "alt+shift+2",
+                   "alt+x", "alt+F1")
         time.sleep(0.3)
         self.assertEqual(b.info()["width"], width)
+        self.assertEqual(self.x.window_id_prop("_NET_ACTIVE_WINDOW"), active)
+        self.assertEqual(self.x.current_ws(), 0)
         self.assertEqual(self.calls(), [])
 
 
@@ -311,14 +315,14 @@ KEYS_HOLD_STUB = LOG_STUB + f'sleep 3 | exec python3 {TESTS}/xclient.py --class 
 
 class HeldCheatSheet(XmonadCase):
     def test_key_repeat_starts_one_window(self):
-        """Holding Ctrl+Shift+/ repeats the key ~25 times a second; each
+        """Holding Alt+/ repeats the key ~25 times a second; each
         repeat started the viewer again (85% CPU while held)."""
         self.sb.stub("xm-keys-hold", KEYS_HOLD_STUB)
-        self.x.key("ctrl+shift+slash")
+        self.x.key("alt+slash")
         wait_for(lambda: self.x._run("xdotool", "search", "--classname", "^xm-keys$").stdout.strip(),
                  what="the help window")
         for _ in range(25):                     # what X's key repeat sends
-            self.x._run("xdotool", "key", "ctrl+shift+slash")
+            self.x._run("xdotool", "key", "alt+slash")
         time.sleep(0.3)
         starts = [c for c in self.sb.calls() if c.startswith("xm-keys-hold")]
         self.assertEqual(len(starts), 1, starts)
@@ -343,7 +347,7 @@ class IdleDim(XmonadCase):
         self.sb.stub("brightnessctl", BRIGHTNESSCTL)
         self.sb.stub("playerctl", PLAYERCTL_STATUS)
         self.sb.unstub("xm-dim")   # the real one
-        (self.sb.realbin / "xm-dim").symlink_to(TESTS.parent / "bin/xm-dim")
+        (self.sb.realbin / "xm-dim").symlink_to(TESTS.parent / "xmonad/bin/xm-dim")
 
     def idle(self, players=""):
         """'dimmed' or 'skipped'"""
