@@ -4,7 +4,9 @@
 # windows stay where they are.
 #   xm-bar toggle | hide | show
 #   xm-bar fullscreen | windowed   hide / show the bar and tray windows without
-#                                  stopping them (xmonad runs these when a
+#                                  stopping them
+#   xm-bar sync                    hide or show them as $XDG_RUNTIME_DIR/xm-bar.state
+#                                  says (xmonad writes it and runs this when a
 #                                  fullscreen window comes and goes)
 set -u
 
@@ -29,20 +31,41 @@ bar_windows() {
   xdotool search --classname '^panel$' 2>/dev/null   # the tray
 }
 
+run=${XDG_RUNTIME_DIR:-/tmp}
+state=$run/xm-bar.state
+
+# Makes the bar and tray windows match $state ("fullscreen" or "windowed").
+# xmonad writes the state itself, in order, then starts `xm-bar sync`; those
+# runs can start out of order (a slower hide once finished after the show
+# that followed it, leaving the bar hidden for good). One at a time, each
+# applies the state as it is then, so the last run always leaves it right.
+apply() {
+  local want=windowed w
+  exec 8>"$run/xm-bar.lock"
+  flock 8
+  [[ -r $state ]] && read -r want <"$state"
+  if [[ $want == fullscreen ]]; then
+    for w in $(bar_windows); do xdotool windowunmap "$w"; done
+  else
+    for w in $(bar_windows); do xdotool windowmap "$w"; done
+    xm-tray raise
+  fi
+  exec 8>&-
+}
+
+sync() {
+  apply
+  # after an xmonad restart the bar starts again a moment later: check again
+  if [[ -r $state && $(<"$state") == fullscreen ]]; then ( sleep 2; apply ) & fi
+}
+
 case ${1:-toggle} in
   hide) hide ;;
   show) show ;;
-  fullscreen)
-    flag=${XDG_RUNTIME_DIR:-/tmp}/xm-bar.fullscreen
-    touch "$flag"
-    for w in $(bar_windows); do xdotool windowunmap "$w"; done
-    # after an xmonad restart the bar starts again a moment later: hide that too
-    ( sleep 2; [[ -e $flag ]] && for w in $(bar_windows); do xdotool windowunmap "$w"; done ) &
-    ;;
-  windowed)
-    rm -f "${XDG_RUNTIME_DIR:-/tmp}/xm-bar.fullscreen"
-    for w in $(bar_windows); do xdotool windowmap "$w"; done
-    xm-tray raise ;;
+  fullscreen|windowed)
+    echo "$1" >"$state.new" && mv -f "$state.new" "$state"
+    sync ;;
+  sync) sync ;;
   toggle) if pgrep -x xmobar >/dev/null; then hide; else show; fi ;;
-  *) echo "usage: xm-bar toggle|hide|show|fullscreen|windowed" >&2; exit 2 ;;
+  *) echo "usage: xm-bar toggle|hide|show|fullscreen|windowed|sync" >&2; exit 2 ;;
 esac

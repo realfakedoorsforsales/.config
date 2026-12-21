@@ -112,6 +112,20 @@ class Bar(ScriptCase):
         time.sleep(2.3)   # the delayed second hide (after a restart) must not fire now
         self.assertTrue(self.bar.mapped())
 
+    def test_a_late_run_applies_the_latest_state(self):
+        """xmonad writes the state in order, but the xm-bar runs it starts
+        may finish out of order: a hide that ran last left the bar hidden."""
+        state = self.sb.run_dir / "xm-bar.state"
+        state.write_text("fullscreen\n")
+        self.sb.run("xm-bar", "sync")
+        wait_for(lambda: not self.bar.mapped() and not self.tray.mapped(), what="hidden")
+        state.write_text("windowed\n")   # the video went away...
+        self.sb.run("xm-bar", "sync")
+        self.sb.run("xm-bar", "sync")      # ...and the run started for the hide comes last
+        wait_for(lambda: self.bar.mapped() and self.tray.mapped(), what="bar and tray back")
+        time.sleep(2.3)
+        self.assertTrue(self.bar.mapped())
+
     def test_alt_b_closes_both_when_running(self):
         self.sb.env["XM_TEST_RUNNING"] = "xmobar"
         self.sb.run("xm-bar", "toggle")

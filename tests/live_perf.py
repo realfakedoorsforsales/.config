@@ -70,11 +70,15 @@ class Running(unittest.TestCase):
         pid = pid_of(pattern)
         if pid is None:
             self.skipTest(f"{pattern} is not running")
-        # bash keeps its script open: "(deleted)" once install.sh replaced it
+        # bash keeps its script open: "(deleted)" once install.sh replaced
+        # it, which it does on every run; older only if the text differs
         for fd in Path(f"/proc/{pid}/fd").iterdir():
             try:
-                if os.readlink(fd).endswith(" (deleted)") and "/bin/xm-" in os.readlink(fd):
-                    self.skipTest(f"the running {pattern} is an older copy: log out and in again")
+                link = os.readlink(fd)
+                if link.endswith(" (deleted)") and "/bin/xm-" in link:
+                    installed = Path(link.removesuffix(" (deleted)"))
+                    if not installed.exists() or fd.read_bytes() != installed.read_bytes():
+                        self.skipTest(f"the running {pattern} is an older copy: log out and in again")
             except OSError:
                 pass
         return cpu_share(session_of(pid), seconds)
@@ -105,12 +109,14 @@ class NvidiaSleeps(unittest.TestCase):
             "find /proc/[0-9]*/fd -maxdepth 1 -lname '/dev/nvidia[0-9]*' 2>/dev/null"
             " | cut -d/ -f3 | sort -u | xargs -r -I{} cat /proc/{}/comm",
             shell=True, capture_output=True, text=True).stdout.split()
+        # A program holding it open (LibreWolf's video decoder does) doesn't
+        # keep it awake by itself: wait first, then blame only if it's used.
         users = [u for u in users if u != "Xorg"]
-        if users:
-            self.skipTest(f"in use by {', '.join(users)}")
         end = time.monotonic() + 30
         while status.read_text().strip() != "suspended":
             if time.monotonic() > end:
+                if users:
+                    self.skipTest(f"awake, and open in {', '.join(sorted(set(users)))}")
                 self.fail(f"the NVIDIA card stayed {status.read_text().strip()} for 30 s with nothing using it")
             time.sleep(1)
 

@@ -138,6 +138,7 @@ class Root:
             ("XKillClient", I, [P, L]),
             ("XSetCloseDownMode", I, [P, I]),
             ("XSync", I, [P, I]),
+            ("XFlush", I, [P]),
             ("XCloseDisplay", I, [P]),
         ]:
             getattr(x, name).restype = res
@@ -186,9 +187,25 @@ class Root:
                 free = [x.XCreatePixmap(self.dpy, self.win, w, h, 24)]
                 self.frames += free
             pm = free[0]
+        self._put(data, pm)
+        self.show_pixmap(pm)
+
+    def _put(self, data, pm):
+        x, (w, h) = self.x, self.size
         ximg = x.XCreateImage(self.dpy, self.visual, 24, 2, 0, data, w, h, 32, 0)  # ZPixmap
         x.XPutImage(self.dpy, pm, self.gc, ximg, 0, 0, 0, 0, w, h)
         x.XFree(ximg)   # the struct only: data belongs to Python
+
+    def prepare_at(self, data):
+        """A final image in a pixmap of its own, sent to X but not shown:
+        show_pixmap puts it up at once."""
+        pm = self.x.XCreatePixmap(self.dpy, self.win, *self.size, 24)
+        self._put(data, pm)
+        self.x.XFlush(self.dpy)
+        return pm
+
+    def show_pixmap(self, pm):
+        x = self.x
         self._set_prop(self.xrootpmap, pm)
         x.XSetWindowBackgroundPixmap(self.dpy, self.win, pm)
         x.XClearWindow(self.dpy, self.win)
@@ -242,8 +259,9 @@ def fade(root, canvas, src, dst_path):
     w, h = root.size
     size, n, k = w * h * 4, round(DURATION * FPS), WORKERS + 4
     _pair = (src, canvas(dst_path))
-    _slots = mmap.mmap(-1, size * k)   # shared with the forked workers
+    _slots = mmap.mmap(-1, size * (k + 1))   # shared with the forked workers; slot k: the end
     base = ctypes.addressof(ctypes.c_char.from_buffer(_slots))
+    prepared = 0   # the final image, in X already (see below)
     try:
         with multiprocessing.get_context("fork").Pool(WORKERS) as pool:
             jobs = deque()
@@ -254,6 +272,10 @@ def fade(root, canvas, src, dst_path):
 
             for i in range(1, k + 1):
                 ask(i)
+            # The final image goes to X during the fade, off screen. Done
+            # after the last frame (convert, upload, after the workers had
+            # stopped) it held the fade still for ~100 ms before its end.
+            last = pool.apply_async(_frame, (k, 1.0))
             for i in range(1, n):
                 jobs.popleft().get()
                 if i == 1:   # the clock starts with the first frame
@@ -266,10 +288,19 @@ def fade(root, canvas, src, dst_path):
                     if target() != dst_path:   # leaving the pool stops the workers
                         frame = _slots[i % k * size:(i % k + 1) * size]
                         return Image.frombytes("RGB", (w, h), frame, "raw", "BGRX"), False
+                if not prepared and last.ready():
+                    prepared = root.prepare_at(base + k * size)
                 ask(i + k)
+            if not prepared:
+                last.get()
+                prepared = root.prepare_at(base + k * size)
+            time.sleep(max(0.0, start + n / FPS - time.monotonic()))
+            root.show_pixmap(prepared)
+            prepared = 0
     finally:
+        if prepared:   # the target changed before the end: never shown
+            root.spare.append(prepared)
         _slots.close()
-    root.show(_pair[1], final=True)
     return _pair[1], True
 
 

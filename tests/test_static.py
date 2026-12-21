@@ -87,8 +87,8 @@ class KeyBindings(unittest.TestCase):
         self.assertIn("Lock screen now", self.named[(alt, "l")])
         self.assertIn("Next wallpaper", self.named[(sup, "bracketright")])
         self.assertIn("Previous wallpaper", self.named[(sup, "bracketleft")])
-        self.assertIn("last workspace", self.named[(alt, "Tab")])          # was a 2nd Alt+J
-        self.assertNotIn((alt | MODS["Shift"], "Tab"), self.final)
+        self.assertIn("Focus next window", self.named[(alt, "Tab")])          # windows, not workspaces
+        self.assertIn("Focus previous window", self.named[(alt | MODS["Shift"], "Tab")])
         self.assertIn("Do not disturb", self.named[(alt | MODS["Shift"], "n")])
 
     def test_super_space_is_for_the_keyboard_layout(self):
@@ -96,7 +96,8 @@ class KeyBindings(unittest.TestCase):
         self.assertIn("grp:win_space_toggle", text("x11/xorg.conf.d/00-keyboard.conf"))
 
     def test_no_two_keys_do_the_same(self):
-        allowed = {}
+        """Alt+Tab / Alt+Shift+Tab repeat Alt+J / Alt+K on purpose."""
+        allowed = {"(windows W.focusDown)": 2, "(windows W.focusUp)": 2}
         seen = {}
         for key, name, kind, what in bindings():
             seen.setdefault(what, []).append(key)

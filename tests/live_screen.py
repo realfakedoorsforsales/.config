@@ -58,6 +58,15 @@ class Live(unittest.TestCase):
         cls.s._run("xdotool", "set_desktop", str(cls.home_ws))
         if cls.home_focus:
             cls.s._run("xdotool", "windowactivate", str(cls.home_focus))
+        # never leave you without the bar, whatever a check did: as xmonad says
+        time.sleep(0.5)
+        if not cls.bar_shown():
+            subprocess.run(["xm-bar", "sync"])
+
+    @classmethod
+    def bar_shown(cls):
+        ids = cls.s._run("xdotool", "search", "--classname", "^xmobar$").stdout.split()
+        return bool(ids) and all("IsViewable" in cls.s._run("xwininfo", "-id", i).stdout for i in ids)
 
     @classmethod
     def screen_size(cls):
@@ -123,6 +132,14 @@ class FullscreenFlash(Live):
                 self.assertFalse(flashes, f"the window behind the fullscreen one showed for "
                                  f"~{(flashes[-1] - flashes[0]) * 1000:.0f} ms" if flashes else "")
                 self.assertTrue(near(frames[-1][1].getpixel((w // 2, 0)), VIDEO), "video never drawn")
+        # The bar comes back once the video is gone. Quick switches used to
+        # leave it hidden: a late "hide" finished after the "show".
+        video.close()
+        behind.close()
+        self.go(self.ws_away)
+        wait_for(self.bar_shown, 3, what="the bar back after the video closed")
+        time.sleep(2.5)   # past xm-bar's second look after a restart
+        self.assertTrue(self.bar_shown(), "the bar was hidden again")
 
 
 class WallpaperFade(Live):

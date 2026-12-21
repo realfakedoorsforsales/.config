@@ -112,8 +112,14 @@ class Fullscreen(XmonadCase):
         self.video.fullscreen(True)
         wait_for(lambda: self.is_fullscreen(self.video), what="fullscreen")
 
+    def wait_bar(self, want):
+        """xmonad wrote the state and ran xm-bar sync, which applies it."""
+        state = self.sb.run_dir / "xm-bar.state"
+        wait_for(lambda: state.exists() and state.read_text() == want + "\n", what=f"bar state {want}")
+        self.wait_calls("xm-bar sync")
+
     def test_covers_the_screen_without_border_and_hides_the_bar(self):
-        self.wait_calls("xm-bar fullscreen")
+        self.wait_bar("fullscreen")
 
     def test_windows_behind_it_are_hidden(self):
         wait_for(lambda: not self.tiled.mapped(), what="tiled window hidden")
@@ -122,13 +128,13 @@ class Fullscreen(XmonadCase):
         self.x.key("alt+2")
         wait_for(lambda: not self.video.mapped(), what="video hidden on workspace 2")
         self.assertFalse(self.tiled.mapped())
-        self.wait_calls("xm-bar windowed")
+        self.wait_bar("windowed")
         self.sb.clear_calls()
         self.x.key("alt+1")
         wait_for(lambda: self.video.mapped(), what="video back")
         self.assertFalse(self.tiled.mapped(), "the window behind the video was shown again")
         self.assertTrue(self.is_fullscreen(self.video))
-        self.wait_calls("xm-bar fullscreen")
+        self.wait_bar("fullscreen")
 
     def test_leaving_fullscreen_brings_the_others_back(self):
         self.sb.clear_calls()
@@ -136,7 +142,7 @@ class Fullscreen(XmonadCase):
         wait_for(lambda: self.tiled.mapped(), what="tiled window back")
         wait_for(lambda: not self.is_fullscreen(self.video), what="video tiled again")
         self.assertEqual(self.video.info()["border"], 3)
-        self.wait_calls("xm-bar windowed")
+        self.wait_bar("windowed")
 
     def test_restart_does_not_leave_hidden_windows_on_screen(self):
         self.xm.restart()
@@ -266,14 +272,22 @@ class Keys(XmonadCase):
         self.assertEqual(self.calls(), [])
 
 
-class Workspaces(XmonadCase):
-    def test_alt_tab_goes_back_to_the_last_workspace(self):
-        self.x.key("alt+3")
-        wait_for(lambda: self.x.current_ws() == 2, what="workspace 3")
-        self.x.key("alt+Tab")
-        wait_for(lambda: self.x.current_ws() == 0, what="back on workspace 1")
-        self.x.key("alt+Tab")
-        wait_for(lambda: self.x.current_ws() == 2, what="workspace 3 again")
+class AltTab(XmonadCase):
+    def test_alt_tab_goes_through_the_windows_on_this_workspace(self):
+        """Not the workspaces: it was "back to the last workspace" for a while."""
+        a, b, c = (self.window(cls=n) for n in "ABC")
+        active = lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW")
+        wait_for(lambda: active() == c.id, what="the newest window focused")
+        seen = []
+        for _ in range(3):
+            before = active()
+            self.x.key("alt+Tab")
+            wait_for(lambda: active() != before, what="focus to move")
+            seen.append(active())
+        self.assertEqual(sorted(seen), sorted([a.id, b.id, c.id]))   # each once, then round again
+        self.assertEqual(self.x.current_ws(), 0)
+        self.x.key("alt+shift+Tab")
+        wait_for(lambda: active() == seen[-2], what="back to the previous window")
 
 
 # The help window stand-in: a window with xm-keys-hold's class, open 3 s

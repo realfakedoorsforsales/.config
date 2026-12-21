@@ -40,13 +40,13 @@ All shortcuts: hold **Ctrl+Shift+/** (shown while held), or **Alt+Shift+/** /
 | Alt+; / Alt+' | Focused window shorter / taller |
 | Alt+, / Alt+. | More / fewer windows in the main area |
 | Alt+j / Alt+k | Focus next / previous window |
+| Alt+Tab / Alt+Shift+Tab | The same: next / previous window on this workspace |
 | Alt+Shift+j / Alt+Shift+k | Swap the focused window with the next / previous one |
 | Alt+m | Focus the main window |
 | Alt+Return | Swap the focused window into the main area |
 | Alt+t | Put a floating window back into the tiling |
 | Alt+n | Refresh window sizes |
 | Alt+1…9 / Alt+Shift+1…9 | Go to workspace / move window there |
-| Alt+Tab | Back to the workspace you were on before |
 | Ctrl+Alt+Left / Right / Ctrl+Alt+Shift+Left / Right | Previous / next workspace / the same, taking the window along |
 | Alt+w / e / r / Alt+Shift+w / e / r | Focus monitor 1 / 2 / 3 / move the window there |
 | Alt+Shift+c / Alt+q / Alt+Shift+q | Close window / restart xmonad / quit |
@@ -154,7 +154,7 @@ is replaced by a stub that only records what would have run.
 | File | Checks |
 |---|---|
 | `test_static.py` | shellcheck, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, README keys all bound and every bound key in the README, settings you chose (picom, bar/tray match, Claude pop-ups 30 s) |
-| `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, Alt+Tab, held Ctrl+Shift+/ starting one help window, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float |
+| `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, Alt+Tab through the windows, held Ctrl+Shift+/ starting one help window, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float |
 | `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image |
 | `test_lock.py` | Alt+L with and without xss-lock, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, layout reset to gb, the sleep lock released before suspend |
 | `test_scripts.py` | `xm-ip`, `xm-nvrun`, `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen, bar fields keeping their width in every state, the volume cache, do not disturb, media pop-ups |
@@ -178,7 +178,7 @@ or mouse meanwhile:
 
 | Check | What happens on screen |
 |---|---|
-| no flash behind a fullscreen video | on two empty workspaces, a magenta window behind a fullscreen dark-green one; switches between them 5 times |
+| no flash behind a fullscreen video | on two empty workspaces, a magenta window behind a fullscreen dark-green one; switches between them 5 times; then the bar must come back and stay |
 | smooth wallpaper fade | the next wallpaper fades in (at least 15 frames, no stall over 70 ms, the bar still running after), then yours fades back |
 | bar and tray: one see-through strip | reads the bar's top row: 85% black over the wallpaper, the tray the same |
 | Claude pop-ups stay | two test pop-ups: another app's closes after 2 s, Claude's stays (then both close) |

@@ -4,7 +4,7 @@
 -- Cheat sheet with every shortcut: Alt+Shift+/ or Alt+F1.
 
 import XMonad
-import XMonad.Actions.CycleWS (nextWS, prevWS, shiftToNext, shiftToPrev, toggleWS')
+import XMonad.Actions.CycleWS (nextWS, prevWS, shiftToNext, shiftToPrev)
 import XMonad.Hooks.EwmhDesktops (ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
 import XMonad.Hooks.ManageDocks (avoidStruts, docks)
 import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog)
@@ -30,6 +30,7 @@ import Control.Monad (unless, when)
 import Data.Char (toUpper)
 import Data.List (find)
 import Data.Maybe (fromMaybe)
+import System.Directory (renameFile)
 import System.Environment (lookupEnv)
 import System.Exit (exitSuccess)
 
@@ -104,6 +105,8 @@ myKeys c = keymap
       ^++^ section "Windows"
         [ ("M-j",        addName "Focus next window"        (windows W.focusDown))
         , ("M-k",        addName "Focus previous window"    (windows W.focusUp))
+        , ("M-<Tab>",    addName "Focus next window"        (windows W.focusDown))
+        , ("M-S-<Tab>",  addName "Focus previous window"    (windows W.focusUp))
         , ("M-m",        addName "Focus master window"      (windows W.focusMaster))
         , ("M-<Return>", addName "Swap with master"         (windows W.swapMaster))
         , ("M-S-j",      addName "Swap with next window"    (windows W.swapDown))
@@ -129,7 +132,6 @@ myKeys c = keymap
            , ("M-C-<Right>",   addName "Next workspace"                  nextWS)
            , ("M-C-S-<Left>",  addName "Move window to previous workspace" (shiftToPrev >> prevWS))
            , ("M-C-S-<Right>", addName "Move window to next workspace"     (shiftToNext >> nextWS))
-           , ("M-<Tab>",       addName "Back to the last workspace"        (toggleWS' [scratchpadWorkspaceTag]))
            ]
         ++ [ ("M-" ++ ws,   addName ("Go to workspace " ++ ws)          (windows (W.greedyView ws))) | ws <- myWorkspaces ]
         ++ [ ("M-S-" ++ ws, addName ("Move window to workspace " ++ ws) (windows (W.shift ws)))      | ws <- myWorkspaces ]
@@ -298,9 +300,16 @@ fullscreenBar = do
   let fills w = M.lookup w (W.floating ws) == Just (W.RationalRect 0 0 1 1)
       full    = any fills (W.index ws)          -- windows on this workspace
   BarHidden hidden <- XS.get
-  if hidden /= Just full
-    then XS.put (BarHidden (Just full)) >> spawn (if full then "xm-bar fullscreen" else "xm-bar windowed")
-    else pure ()
+  when (hidden /= Just full) $ do
+    XS.put (BarHidden (Just full))
+    -- Written here, in order; then xm-bar applies it. Its runs may start out
+    -- of order: "fullscreen" then "windowed" as two commands once left the
+    -- bar hidden, when a later-started hide finished last.
+    dir <- io $ fromMaybe "/tmp" <$> lookupEnv "XDG_RUNTIME_DIR"
+    let file = dir ++ "/xm-bar.state"
+    io $ writeFile (file ++ ".new") (if full then "fullscreen\n" else "windowed\n")
+    io $ renameFile (file ++ ".new") file
+    spawn "xm-bar sync"
 
 ------------------------------------------------------------------------
 -- Autostart. spawnOnce: not started again on xmonad restart.
