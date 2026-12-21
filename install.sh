@@ -8,6 +8,7 @@
 #   x11/xinputrc                    -> ~/.xinputrc (no IBus in X sessions)
 #   xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
 #   x11/xorg.conf.d/*               -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
+#   upower/*.conf                   -> /etc/UPower/UPower.conf.d/ (at 2% battery; sudo)
 #   bin/xm-*                        -> ~/.local/bin/
 #   githooks/                       this repo's git hooks: tests before every push
 # An existing, different file or folder is moved to NAME.bak-DATE first.
@@ -70,6 +71,16 @@ if [[ ${1:-} != --no-apt ]]; then
     if ! cmp -s "$f" "$dest"; then
       sudo install -D -m 644 "$f" "$dest"
       echo "   $f -> $dest (applies at next login)"
+    fi
+  done
+
+  # Critical battery: power off (UPower reads its drop-in folder at start)
+  for f in "$src"/upower/*.conf; do
+    dest=/etc/UPower/UPower.conf.d/$(basename "$f")
+    if ! cmp -s "$f" "$dest"; then
+      sudo install -D -m 644 "$f" "$dest"
+      sudo systemctl restart upower
+      echo "   $f -> $dest"
     fi
   done
 fi

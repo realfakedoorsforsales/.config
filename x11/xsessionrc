@@ -21,3 +21,21 @@ if xrandr --listproviders 2>/dev/null | grep -q 'name:NVIDIA-0'; then
   xrandr --setprovideroutputsource modesetting NVIDIA-0
   xrandr --auto
 fi
+
+# Video decoding and EGL on the AMD chip. The first render node,
+# /dev/dri/renderD128, is the NVIDIA card here, and EGL loads every vendor's
+# library: LibreWolf's video process opened the NVIDIA card, which can wake
+# it (and drain the battery) or decode there. The AMD node is looked up at
+# every login, since the numbers can change. xm-nvrun undoes all three for
+# programs meant for NVIDIA.
+for node in /sys/class/drm/renderD*; do
+  if [ "$(basename "$(readlink -f "$node/device/driver")")" = amdgpu ]; then
+    MOZ_DRM_DEVICE=/dev/dri/$(basename "$node")   # Firefox / LibreWolf VA-API device
+    LIBVA_DRIVER_NAME=radeonsi
+    __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json
+    export MOZ_DRM_DEVICE LIBVA_DRIVER_NAME __EGL_VENDOR_LIBRARY_FILENAMES
+    dbus-update-activation-environment --systemd MOZ_DRM_DEVICE LIBVA_DRIVER_NAME \
+      __EGL_VENDOR_LIBRARY_FILENAMES 2>/dev/null
+    break
+  fi
+done

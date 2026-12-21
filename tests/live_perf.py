@@ -121,5 +121,59 @@ class NvidiaSleeps(unittest.TestCase):
             time.sleep(1)
 
 
+def pid_cpu(pids):
+    """CPU seconds used so far by these processes (and their reaped children)."""
+    total = 0
+    for pid in pids:
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            continue
+        total += sum(int(v) for v in stat[stat.rindex(")") + 2:].split()[11:15])
+    return total / os.sysconf("SC_CLK_TCK")
+
+
+class BarRedraw(unittest.TestCase):
+    """What drawing the bar costs: Xorg, picom and xmobar with the bar shown,
+    against the same with its window hidden (xmobar keeps running and its
+    scripts keep polling). The bar redraws every second (net speed, volume);
+    the difference says whether a 2 s refresh would be worth having."""
+
+    def test_cost_of_showing_the_bar(self):
+        if not os.environ.get("DISPLAY"):
+            self.skipTest("no DISPLAY: run from your desktop")
+        names = {"Xorg": None, "picom": None, "xmobar": None}
+        for name in names:
+            names[name] = pid_of(f"^(/usr/lib/xorg/)?{name}( |$)")
+        if None in names.values():
+            self.skipTest(f"not running: {[n for n, p in names.items() if p is None]}")
+        bar = subprocess.run(["xdotool", "search", "--classname", "^xmobar$"],
+                             capture_output=True, text=True).stdout.split()
+        if not bar:
+            self.skipTest("no bar window")
+        pids = list(names.values())
+
+        def share(seconds=10):
+            before = pid_cpu(pids)
+            time.sleep(seconds)
+            return (pid_cpu(pids) - before) / seconds
+
+        shown = share()
+        for w in bar:
+            subprocess.run(["xdotool", "windowunmap", w])
+        try:
+            time.sleep(1)
+            hidden = share()
+        finally:
+            subprocess.run(["xm-bar", "sync"])   # back as xmonad wants it
+        time.sleep(1)
+        self.assertTrue(all("IsViewable" in subprocess.run(["xwininfo", "-id", w], capture_output=True,
+                                                           text=True).stdout for w in bar),
+                        "the bar didn't come back: Alt+Q brings it")
+        print(f"\n  Xorg + picom + xmobar: {shown:.1%} of a core with the bar shown, "
+              f"{hidden:.1%} hidden: drawing it costs {shown - hidden:.1%}")
+        self.assertLess(shown - hidden, 0.05, "drawing the bar costs more than 5% of a core")
+
+
 if __name__ == "__main__":
     unittest.main()

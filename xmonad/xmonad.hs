@@ -364,7 +364,9 @@ programName = withWindowSet $ \ws -> case W.peek ws of
     cls <- runQuery className w
     let name = tidy cls
     winTitle <- runQuery title w
-    pure . Just . xmobarColor "#cccccc" "" . xmobarRaw . shorten 30 $
+    -- 12 characters at most (was 30): the bar has room for that next to the
+    -- right side's fixed-width fields, a longer name ran into them
+    pure . Just . xmobarColor "#cccccc" "" . xmobarRaw . shorten 12 $
       if null name then winTitle else name
   where
     tidy = capitalise . reverse . takeWhile (/= '.') . reverse

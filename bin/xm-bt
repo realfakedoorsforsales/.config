@@ -3,6 +3,7 @@
 #   xm-bt bar      print the xmobar segment
 #   xm-bt menu     connect/disconnect a paired device (left click)
 #   xm-bt toggle   power on or off                    (right click)
+#   xm-bt refresh  work the bar segment out again (xm-events, on a change)
 set -euo pipefail
 
 colour='#79c0ff'
@@ -30,23 +31,46 @@ power() { # on|off
   else
     xm-notify -u critical bluetooth "$g_off  Bluetooth: could not turn $1"
   fi
+  refresh >/dev/null
+}
+
+render() {
+  if ! powered; then echo "<fn=1><fc=#555555>$g_off</fc></fn>$(battery_slot)"; return; fi
+  # icon only (the bar is full): the connected icon says a device is on;
+  # its name shows in the pop-up when it connects and in the click menu
+  local mac='' batt=''
+  [[ $(bluetoothctl devices Connected 2>/dev/null) =~ Device\ ([0-9A-F:]{17}) ]] && mac=${BASH_REMATCH[1]}
+  if [[ -n $mac ]]; then
+    # headset battery, when the device reports it ("Battery Percentage: 0x55 (85)")
+    [[ $(bluetoothctl info "$mac" 2>/dev/null) =~ Battery\ Percentage:[^\(]*\(([0-9]+)\) ]] &&
+      batt=${BASH_REMATCH[1]}
+    echo "<fn=1><fc=$colour>$g_conn</fc></fn>$(battery_slot "$batt")"
+  else
+    echo "<fn=1><fc=$colour>$g_on</fc></fn>$(battery_slot)"
+  fi
+}
+
+# The bar asks every 5 s; bluetoothctl is ~25 ms of CPU a call. It reads the last
+# answer from a cache instead: xm-events refreshes it on every change it
+# sees, and the bar asks again itself once it is 30 s old (a headset's
+# battery level sends no event).
+cache=${XDG_RUNTIME_DIR:-/tmp}/xm-bt.bar
+max_age=30
+cached() { # the cached segment, if fresh
+  local when line
+  [[ -r $cache ]] && { IFS= read -r when && IFS= read -r line; } <"$cache" &&
+    ((EPOCHSECONDS - when < max_age)) && printf '%s\n' "$line"
+}
+refresh() { # work it out, cache it, print it
+  local line
+  line=$(render)
+  printf '%s\n%s\n' "$EPOCHSECONDS" "$line" >"$cache.new" && mv -f "$cache.new" "$cache"
+  printf '%s\n' "$line"
 }
 
 case ${1:-bar} in
-  bar)
-    if ! powered; then echo "<fn=1><fc=#555555>$g_off</fc></fn>$(battery_slot)"; exit 0; fi
-    # icon only (the bar is full): the connected icon says a device is on;
-    # its name shows in the pop-up when it connects and in the click menu
-    mac='' batt=''
-    [[ $(bluetoothctl devices Connected 2>/dev/null) =~ Device\ ([0-9A-F:]{17}) ]] && mac=${BASH_REMATCH[1]}
-    if [[ -n $mac ]]; then
-      # headset battery, when the device reports it ("Battery Percentage: 0x55 (85)")
-      [[ $(bluetoothctl info "$mac" 2>/dev/null) =~ Battery\ Percentage:[^\(]*\(([0-9]+)\) ]] &&
-        batt=${BASH_REMATCH[1]}
-      echo "<fn=1><fc=$colour>$g_conn</fc></fn>$(battery_slot "$batt")"
-    else
-      echo "<fn=1><fc=$colour>$g_on</fc></fn>$(battery_slot)"
-    fi ;;
+  bar) cached || refresh ;;
+  refresh) refresh >/dev/null ;;
 
   toggle) if powered; then power off; else power on; fi ;;
 
@@ -83,5 +107,5 @@ case ${1:-bar} in
         xm-notify -u critical bluetooth "$g_off  Could not connect" "$name"
     fi ;;
 
-  *) echo "usage: xm-bt bar|menu|toggle" >&2; exit 2 ;;
+  *) echo "usage: xm-bt bar|menu|toggle|refresh" >&2; exit 2 ;;
 esac

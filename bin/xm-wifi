@@ -3,6 +3,7 @@
 #   xm-wifi bar      print the xmobar segment (icon + network name)
 #   xm-wifi menu     pick a network in dmenu        (left click)
 #   xm-wifi toggle   turn the Wi-Fi radio on or off (right click)
+#   xm-wifi refresh  work the bar segment out again (xm-events, on a change)
 set -euo pipefail
 
 colour='#56d4dd'
@@ -30,31 +31,53 @@ slot() { # name
 # nmcli -t escapes ':' and '\' in values; the SSID is always the last field.
 unescape() { local s=${1//\\:/:}; printf '%s' "${s//\\\\/\\}"; }
 
+render() {
+  # one nmcli call when connected (the usual case); the radio is asked
+  # only when there is no network
+  local line='' l rest signal ssid
+  while IFS= read -r l; do [[ $l == yes:* ]] && { line=$l; break; }; done \
+    < <(nmcli -t -f ACTIVE,SIGNAL,SSID dev wifi list --rescan no 2>/dev/null)
+  if [[ -z $line && $(nmcli radio wifi 2>/dev/null) != enabled ]]; then
+    echo "$off$(slot '')"; return
+  fi
+  if [[ -z $line ]]; then
+    echo "<fn=1><fc=#555555>$(glyph 0)</fc></fn>$(slot '')"; return
+  fi
+  rest=${line#yes:}
+  signal=${rest%%:*}
+  ssid=$(unescape "${rest#*:}")
+  echo "<fn=1><fc=$colour>$(glyph "$signal")</fc></fn>$(slot "$ssid")"
+}
+
+# The bar asks every 5 s; nmcli is ~30 ms of CPU a call. It reads the last
+# answer from a cache instead: xm-events refreshes it on every change it
+# sees, and the bar asks again itself once it is 30 s old (signal strength
+# changes send no event).
+cache=${XDG_RUNTIME_DIR:-/tmp}/xm-wifi.bar
+max_age=30
+cached() { # the cached segment, if fresh
+  local when line
+  [[ -r $cache ]] && { IFS= read -r when && IFS= read -r line; } <"$cache" &&
+    ((EPOCHSECONDS - when < max_age)) && printf '%s\n' "$line"
+}
+refresh() { # work it out, cache it, print it
+  local line
+  line=$(render)
+  printf '%s\n%s\n' "$EPOCHSECONDS" "$line" >"$cache.new" && mv -f "$cache.new" "$cache"
+  printf '%s\n' "$line"
+}
+
 case ${1:-bar} in
-  bar)
-    # one nmcli call when connected (the usual case); the radio is asked
-    # only when there is no network (each nmcli call is ~30 ms of CPU)
-    line=''
-    while IFS= read -r l; do [[ $l == yes:* ]] && { line=$l; break; }; done \
-      < <(nmcli -t -f ACTIVE,SIGNAL,SSID dev wifi list --rescan no 2>/dev/null)
-    if [[ -z $line && $(nmcli radio wifi 2>/dev/null) != enabled ]]; then
-      echo "$off$(slot '')"; exit 0
-    fi
-    if [[ -z $line ]]; then
-      echo "<fn=1><fc=#555555>$(glyph 0)</fc></fn>$(slot '')"
-      exit 0
-    fi
-    rest=${line#yes:}
-    signal=${rest%%:*}
-    ssid=$(unescape "${rest#*:}")
-    echo "<fn=1><fc=$colour>$(glyph "$signal")</fc></fn>$(slot "$ssid")" ;;
+  bar) cached || refresh ;;
+  refresh) refresh >/dev/null ;;
 
   toggle)
     if [[ $(nmcli radio wifi) == enabled ]]; then
       nmcli radio wifi off && xm-notify network $'\U000F092E  Wi-Fi off'
     else
       nmcli radio wifi on && xm-notify network $'\U000F0928  Wi-Fi on'
-    fi ;;
+    fi
+    refresh >/dev/null ;;
 
   menu)
     declare -A ssid_of=() seen=()
@@ -93,5 +116,5 @@ case ${1:-bar} in
       exec terminator -x nmtui-connect "$ssid"
     fi ;;
 
-  *) echo "usage: xm-wifi bar|menu|toggle" >&2; exit 2 ;;
+  *) echo "usage: xm-wifi bar|menu|toggle|refresh" >&2; exit 2 ;;
 esac

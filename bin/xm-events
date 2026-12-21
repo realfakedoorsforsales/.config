@@ -3,10 +3,12 @@
 # keys (another app, a headset, the firmware, plugging the charger...).
 #   volume / mute       pactl subscribe     (event stream; also keeps the bar's
 #                                            volume and mic cache current)
-#   Wi-Fi               nmcli monitor       (event stream)
+#   Wi-Fi               nmcli monitor       (event stream; also keeps the bar's
+#                                            Wi-Fi cache current)
 #   brightness, kbd     sysfs, every 1 s    (backlight changes send no events)
-#   battery, charger    sysfs, every 5 s
-#   Bluetooth devices   bluetoothctl, every 5 s
+#   battery, charger    sysfs, every 5 s (plugging in or out also switches the
+#                       power profile: balanced / power saver, see xm-power)
+#   Bluetooth devices   bluetoothctl, every 5 s (and the bar's Bluetooth cache)
 #   CPU temperature     sysfs, every 5 s: warns at 90 °C (the bar's colour
 #                       can't be seen while fullscreen video hides it)
 #   NVIDIA card         sysfs, every 5 s: warns when it stays awake on battery
@@ -43,7 +45,9 @@ watch_network() {
   while true; do
     dev=$(nmcli -t -f DEVICE,TYPE device 2>/dev/null | awk -F: '$2 == "wifi" { print $1; exit }')
     if [[ -z $dev ]]; then sleep 10; continue; fi
+    xm-wifi refresh   # the bar reads Wi-Fi from this cache
     while read -r line; do
+      xm-wifi refresh
       case $line in
         "$dev: connected")
           ssid=$(nmcli -g GENERAL.CONNECTION device show "$dev" 2>/dev/null)
@@ -112,8 +116,8 @@ poll() {
       # charger
       read_file "$ac/online"; online=$REPLY
       if [[ -n $online && $online != "$ac_last" ]]; then
-        if ((online)); then xm-notify power $'\U000F0084  Charging'
-        else xm-notify power $'\U000F0079  On battery'; fi
+        # the pop-up, and the power profile that goes with it
+        if ((online)); then xm-power charger on; else xm-power charger off; fi
         ac_last=$online
         warned=100
       fi
@@ -142,6 +146,7 @@ poll() {
             xm-notify bluetooth $'\U000F00AF  Disconnected' "$(cut -d' ' -f3- <<<"$line")"
         done <<<"$bt_last"
         bt_last=$bt
+        xm-bt refresh   # the bar reads Bluetooth from this cache
       fi
       # CPU temperature: warn at 90 °C, again only after it was below 80 °C
       read_file "$temp"; v=$((${REPLY:-0} / 1000))

@@ -2,6 +2,10 @@
 # Power profile (power-profiles-daemon): power-saver / balanced / performance.
 #   xm-power bar     print the xmobar segment
 #   xm-power cycle   switch to the next profile (bar click, Alt+Shift+P)
+#   xm-power charger on|off
+#                    the charger was plugged in / out (xm-events): balanced on
+#                    the charger, power saver on battery, with one pop-up.
+#                    Alt+Shift+P still picks another until the next plug change.
 set -euo pipefail
 
 glyph() {
@@ -44,5 +48,16 @@ case ${1:-bar} in
       balanced)    xm-notify power $'\U000F05D1  Balanced' ;;
       performance) xm-notify power $'\U000F14DE  Performance' ;;
     esac ;;
-  *) echo "usage: xm-power bar|cycle" >&2; exit 2 ;;
+  charger)
+    case ${2:-} in
+      on)  want=balanced    title=$'\U000F0084  Charging' ;;
+      off) want=power-saver title=$'\U000F0079  On battery' ;;
+      *) echo "usage: xm-power charger on|off" >&2; exit 2 ;;
+    esac
+    if powerprofilesctl set "$want" 2>/dev/null; then
+      xm-notify power "$title" "Power profile: ${want/-/ }"
+    else
+      xm-notify power "$title"
+    fi ;;
+  *) echo "usage: xm-power bar|cycle|charger on|off" >&2; exit 2 ;;
 esac

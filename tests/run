@@ -1,14 +1,20 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Runs the tests. None of them touch your session: X tests get a hidden X
 # server of their own (Xvfb), and every program that could reach your
 # desktop (lock, pop-ups, the bar, apps, pkill) is a stub that only logs.
-#   tests/run                 everything (~1.5 min; the first run builds xmonad.hs)
-#   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts
+#   tests/run                 everything (~40 s: the files run side by side;
+#                             the first run also builds xmonad.hs)
+#   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts, perf
 #   tests/run -k Fullscreen   only tests whose name contains this
-#   tests/run -v              list every test as it runs
+#   tests/run -v              list every test (each file's list once it's done)
 #   tests/run --live          checks on your real screen (asks first; see live_screen.py)
+# The whole output of the last run is kept in ~/.cache/xm-tests/last-run.log
+# (outside this folder, so the pre-push hook's runs are kept too): a failure
+# that doesn't happen again still has its name and error there.
 set -euo pipefail
 cd "$(dirname "$0")"
+log=${XDG_CACHE_HOME:-$HOME/.cache}/xm-tests/last-run.log
+mkdir -p "$(dirname "$log")"
 
 missing=()
 for p in Xvfb shellcheck ghc xdotool xprop xwininfo xrandr; do
@@ -26,21 +32,63 @@ if [[ ${1:-} == --live ]]; then
     echo "tests/run --live: no DISPLAY; run it from your desktop" >&2
     exit 2
   fi
-  echo "Live checks on your real screen (~30 s). They will:" >&2
+  echo "Live checks on your real screen (~1.5 min). They will:" >&2
   echo "  - switch to two empty workspaces and open test windows there (magenta, dark green)" >&2
   echo "  - change the wallpaper to the next one and fade back to yours" >&2
   echo "  - show two test pop-ups" >&2
-  echo "  - measure the CPU the bar and background scripts use (~40 s, nothing on screen)" >&2
+  echo "  - measure the CPU the bar and background scripts use (~1 min; the bar is hidden for 10 s)" >&2
   echo "then return you to this workspace. Don't touch the keyboard or mouse meanwhile." >&2
   if [[ -t 0 ]]; then
     read -r -p "Press Enter to start, Ctrl+C to cancel. " _
   fi
-  exec python3 -m unittest discover -s . -p 'live_*.py' "$@"
+  python3 -m unittest discover -s . -p 'live_*.py' "$@" 2>&1 | tee "$log"
+  exit "${PIPESTATUS[0]}"
 fi
 
 if (( $# )) && [[ -f test_$1.py ]]; then
   module=test_$1
   shift
-  exec python3 -m unittest "$module" "$@"
+  python3 -m unittest "$module" "$@" 2>&1 | tee "$log"
+  exit "${PIPESTATUS[0]}"
 fi
-exec python3 -m unittest discover -s . -p 'test_*.py' "$@"
+
+# Every file at once, each in its own process (each X test has its own
+# hidden X server, and the xmonad and key-dump builds use separate folders).
+# One after another took ~1.7 min; now the slowest file sets the time.
+start=$SECONDS
+out=$(mktemp -d "${TMPDIR:-/tmp}/xm-tests.XXXXXX")
+trap 'rm -rf "$out"' EXIT
+names=() pids=()
+for f in test_*.py; do
+  names+=("${f%.py}")
+  python3 -m unittest "${f%.py}" "$@" >"$out/${f%.py}.log" 2>&1 &
+  pids+=($!)
+done
+
+: >"$log"
+status=0 total=0 failed=()
+for i in "${!names[@]}"; do
+  rc=0
+  wait "${pids[i]}" || rc=$?
+  ((rc == 5)) && rc=0   # -k matched nothing in this file ("NO TESTS RAN")
+  file=$out/${names[i]}.log
+  { echo "=== ${names[i]} (exit $rc)"; cat "$file"; echo; } >>"$log"
+  ran=$(sed -n 's/^Ran \([0-9]*\) tests\{0,1\} in.*/\1/p' "$file" | tail -1)
+  total=$((total + ${ran:-0}))
+  if ((rc)); then
+    status=1 failed+=("${names[i]}")
+  elif [[ " $* " == *" -v "* ]]; then
+    grep -E ' \.\.\. ' "$file" || true
+  fi
+done
+
+for name in "${failed[@]}"; do   # all of a failing file's output
+  echo "=== ${name}" >&2
+  cat "$out/$name.log" >&2
+done
+if ((status)); then
+  echo "tests/run: FAILED in ${failed[*]} ($total tests, $((SECONDS - start)) s); output kept in $log" >&2
+else
+  echo "tests/run: OK, $total tests in $((SECONDS - start)) s (output: $log)"
+fi
+exit "$status"

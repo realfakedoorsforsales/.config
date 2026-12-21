@@ -6,4 +6,7 @@
 export __NV_PRIME_RENDER_OFFLOAD=1          # OpenGL through NVIDIA
 export __GLX_VENDOR_LIBRARY_NAME=nvidia
 export __VK_LAYER_NV_optimus=NVIDIA_only    # Vulkan through NVIDIA
+# ~/.xsessionrc keeps EGL and video decoding on AMD for everything else
+export __EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json
+unset MOZ_DRM_DEVICE LIBVA_DRIVER_NAME
 exec "$@"

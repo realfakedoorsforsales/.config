@@ -53,10 +53,15 @@ class Launchers(ScriptCase):
     real = ("xm-nvrun", "xm-claude", "xm-notify")
 
     def test_nvrun_puts_the_program_on_nvidia(self):
+        # what ~/.xsessionrc sets for everything else: AMD
+        self.sb.env.update(MOZ_DRM_DEVICE="/dev/dri/renderD129", LIBVA_DRIVER_NAME="radeonsi",
+                           __EGL_VENDOR_LIBRARY_FILENAMES="/usr/share/glvnd/egl_vendor.d/50_mesa.json")
         out = self.sb.run("xm-nvrun", "env").stdout
         for var in ("__NV_PRIME_RENDER_OFFLOAD=1", "__GLX_VENDOR_LIBRARY_NAME=nvidia",
-                    "__VK_LAYER_NV_optimus=NVIDIA_only"):
+                    "__VK_LAYER_NV_optimus=NVIDIA_only",
+                    "__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/10_nvidia.json"):
             self.assertIn(var, out.splitlines())
+        self.assertFalse([v for v in out.splitlines() if v.startswith(("MOZ_DRM_DEVICE=", "LIBVA_DRIVER_NAME="))])
         self.assertEqual(self.sb.run("xm-nvrun").returncode, 2)
 
     def test_claude_starts_with_the_white_tray_icon(self):
@@ -165,8 +170,9 @@ class FixedWidth(ScriptCase):
     def widths(self, cmd, states):
         out = {}
         for name, env in states.items():
-            for f in self.sb.run_dir.glob("xm-volume.*"):   # no cached volume
-                f.unlink()
+            for pattern in ("xm-volume.*", "xm-*.bar"):   # nothing cached
+                for f in self.sb.run_dir.glob(pattern):
+                    f.unlink()
             self.sb.env.update(env)
             r = self.sb.run(*cmd)
             self.assertEqual(r.returncode, 0, r.stderr)
@@ -226,6 +232,26 @@ class FixedWidth(ScriptCase):
         self.assertNotEqual(out["off"], out["on"])
 
 
+class PowerProfile(ScriptCase):
+    """Plugging the charger in or out (xm-events) picks the profile."""
+    real = ("xm-power",)
+
+    def test_charger_on_is_balanced_off_is_power_saver(self):
+        for state, profile, title in (("on", "balanced", "Charging"), ("off", "power-saver", "On battery")):
+            with self.subTest(charger=state):
+                self.sb.clear_calls()
+                self.assertEqual(self.sb.run("xm-power", "charger", state).returncode, 0)
+                calls = self.sb.calls()
+                self.assertIn(f"powerprofilesctl set {profile}", calls)
+                self.assertTrue(any(c.startswith("xm-notify power") and title in c
+                                    and profile.replace("-", " ") in c for c in calls), calls)
+
+    def test_xm_events_calls_it_on_both_plug_changes(self):
+        events = (REPO / "bin/xm-events").read_text()
+        self.assertIn("xm-power charger on", events)
+        self.assertIn("xm-power charger off", events)
+
+
 class VolumeCache(ScriptCase):
     """The bar reads volume and mic from a cache (wpctl is ~21 ms of CPU and
     the bar asks every second); xm-events refreshes it on every change."""
@@ -257,6 +283,45 @@ class VolumeCache(ScriptCase):
         """Without xm-events nothing refreshes it: after 30 s wpctl is asked."""
         (self.sb.run_dir / "xm-volume.DEFAULT_AUDIO_SINK").write_text("10 0 1000\n")
         self.assertIn(" 45%", self.sb.run("xm-volume", "bar").stdout)
+
+
+class WifiAndBluetoothCache(ScriptCase):
+    """nmcli and bluetoothctl are ~25-30 ms of CPU a call and the bar asks
+    every 5 s: it reads a cache that xm-events refreshes on every change."""
+    real = ("xm-wifi", "xm-bt")
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("nmcli", NMCLI)
+        self.sb.stub("bluetoothctl", BLUETOOTHCTL)
+
+    def asked(self, prog):
+        return [c for c in self.sb.calls() if c.startswith(prog)]
+
+    def test_bar_uses_the_cache_until_a_refresh(self):
+        for script, prog, env, before, after in (
+                ("xm-wifi", "nmcli", {"XM_WIFI": "yes:80:Home"}, "Home", "Work"),
+                ("xm-bt", "bluetoothctl", {"XM_BT_DEV": "1", "XM_BT_BATT": "85"}, "85%", "40%")):
+            with self.subTest(script=script):
+                self.sb.env.update(env)
+                self.assertIn(before, self.sb.run(script, "bar").stdout)
+                self.sb.env.update({"XM_WIFI": "yes:80:Work", "XM_BT_BATT": "40"})
+                self.sb.clear_calls()
+                self.assertIn(before, self.sb.run(script, "bar").stdout)
+                self.assertEqual(self.asked(prog), [])
+                self.sb.run(script, "refresh")            # what xm-events runs on a change
+                self.assertIn(after, self.sb.run(script, "bar").stdout)
+
+    def test_an_old_cache_is_worked_out_again(self):
+        """Signal strength and headset battery send no event: 30 s at most."""
+        self.sb.env["XM_WIFI"] = "yes:80:Home"
+        (self.sb.run_dir / "xm-wifi.bar").write_text("1000\nold\n")
+        self.assertIn("Home", self.sb.run("xm-wifi", "bar").stdout)
+
+    def test_xm_events_refreshes_both(self):
+        events = (REPO / "bin/xm-events").read_text()
+        self.assertIn("xm-wifi refresh", events)
+        self.assertIn("xm-bt refresh", events)
 
 
 class DoNotDisturb(ScriptCase):

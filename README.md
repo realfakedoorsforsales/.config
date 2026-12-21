@@ -16,6 +16,7 @@ gtk-3.0, gtk-4.0           theme, icons, cursor, font for GTK apps (Yaru-magenta
 x11/                       Xresources, cursor theme, ~/.xsessionrc,
                            touchpad + keyboard layouts (Xorg)
 xdg-desktop-portal/        GTK portal for the xmonad session (snap apps need it)
+upower/                    at 2% battery: power off (/etc/UPower/UPower.conf.d/, sudo)
 autostart/picom.desktop    keeps picom out of GNOME
 bin/xm-*                   helper scripts
 install.sh                 apt packages + copy + recompile
@@ -121,10 +122,10 @@ closing the app you copied from (CopyQ puts the last item back).
 | `xm-nvrun` | run a program on the NVIDIA card (`xm-nvrun PROGRAM`) |
 | `xm-wifi-agent` | Wi-Fi password agent for NetworkManager (zenity dialog, no icon) |
 | `xm-usb`, `xm-usb-menu` | USB icon on the bar while a drive is in (bash answers "none" without starting Python); open / mount / eject menu |
-| `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off |
+| `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off; the bar reads a cache that `xm-events` refreshes on every change (at most 30 s old) |
 | `xm-wallpaper`, `xm-wallpaper-fade` | feh + nsxiv: pick (m to mark, q to apply), next / prev, random, restore at login; changes crossfade; images in `~/Pictures/Wallpapers` |
 | `xm-ip`, `xm-net` | active IP (click copies it); download/upload speed |
-| `xm-power` | power profile icon in the bar; click switches |
+| `xm-power` | power profile icon in the bar; click switches; plugging the charger in picks balanced, out power saver (one pop-up; Alt+Shift+P overrides until the next plug change) |
 | `xm-gpu` | AMD load, NVIDIA state; never opens the NVIDIA card (polling `nvidia-smi` kept it awake all session) |
 | `xm-nightlight` | gammastep: 2700 K from sunset to sunrise (Warsaw, `gammastep/config.ini`); on/off survives logins |
 | `xm-charge` | battery charge limit 80% / 100%; restored at login |
@@ -146,7 +147,9 @@ plugged in, a USB icon on the bar opens a menu to open, mount or eject it
 tests/run
 ```
 
-About 100 tests, ~1.5 min (the first run also builds `xmonad.hs`, ~1 min). They never
+About 105 tests, ~45 s: the files run side by side (the first run also builds `xmonad.hs`,
+~1 min). The whole output of the last run stays in `~/.cache/xm-tests/last-run.log`,
+so a failure that doesn't happen again still has its name and error. They never
 touch your desktop: X tests start a hidden X server of their own (Xvfb), and every
 program that could reach your session (lock, pop-ups, bar, tray, apps, `pkill`)
 is replaced by a stub that only records what would have run.
@@ -157,7 +160,7 @@ is replaced by a stub that only records what would have run.
 | `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, Alt+Tab through the windows, held Ctrl+Shift+/ starting one help window, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float |
 | `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image |
 | `test_lock.py` | Alt+L with and without xss-lock, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, layout reset to gb, the sleep lock released before suspend |
-| `test_scripts.py` | `xm-ip`, `xm-nvrun`, `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen, bar fields keeping their width in every state, the volume cache, do not disturb, media pop-ups |
+| `test_scripts.py` | `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the volume, Wi-Fi and Bluetooth caches, power profile on charger changes, do not disturb, media pop-ups |
 | `test_perf.py` | CPU budgets: the help window while Ctrl+Shift+/ is held (one window, no flash after letting go), `xm-events` and `xm-xwatch` under 1% of a core, the bar scripts' own cost, nothing on the bar polling the NVIDIA card |
 
 `tests/run xmonad` runs one file; `tests/run -k Fullscreen` only matching tests.
@@ -182,7 +185,8 @@ or mouse meanwhile:
 | smooth wallpaper fade | the next wallpaper fades in (at least 15 frames, no stall over 70 ms, the bar still running after), then yours fades back |
 | bar and tray: one see-through strip | reads the bar's top row: 85% black over the wallpaper, the tray the same |
 | Claude pop-ups stay | two test pop-ups: another app's closes after 2 s, Claude's stays (then both close) |
-| CPU use (`live_perf.py`, nothing on screen) | the bar's scripts with the real programs (under 6% of a core; was ~31%), the running bar and `xm-events`, the idle NVIDIA card going to sleep within 30 s |
+| CPU use (`live_perf.py`) | the bar's scripts with the real programs (under 6% of a core; was ~31%), the running bar and `xm-events`, the idle NVIDIA card going to sleep within 30 s |
+| drawing the bar (`live_perf.py`) | Xorg + picom + xmobar for 10 s with the bar shown, 10 s with it hidden, then the bar back: drawing it once a second costs ~0.2% of a core, so it keeps its 1 s refresh |
 
 Afterwards you are back on your workspace with the same window focused. Each check
 skips itself if it can't run (no picom or bar, fewer than two empty workspaces, one wallpaper).
@@ -198,5 +202,7 @@ skips itself if it can't run (no picom or bar, fewer than two empty workspaces, 
   desktop, NVIDIA sleeps until a program is started with `xm-nvrun`. In
   `nvidia` mode everything renders on NVIDIA (laggy here, more battery);
   `~/.xsessionrc` then routes its picture to the panel, or the screen stays
-  black. The kernel module comes from
+  black. `~/.xsessionrc` also keeps EGL and video decoding on AMD (the first
+  render node, `renderD128`, is NVIDIA's, and LibreWolf opened it); `xm-nvrun`
+  switches both to NVIDIA. The kernel module comes from
   `linux-modules-nvidia-595-open-generic-hwe-26.04`, which follows kernel updates.

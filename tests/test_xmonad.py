@@ -23,6 +23,21 @@ class XmonadCase(unittest.TestCase):
         self.addCleanup(self.x.stop)
         self.xm = Xmonad(self.x)
         self.addCleanup(self.xm.stop)
+        self.wait_startup()
+
+    def wait_startup(self):
+        """Until xmonad's start-up commands have all run. Under load they
+        came in after a test had begun, and a test expecting no commands
+        found xmobar, udiskie... (failed now and then)."""
+        startup = ("xmobar ", "udiskie ", "systemd-inhibit ")
+        wait_for(lambda: all(any(c.startswith(p) for c in self.sb.calls()) for p in startup),
+                 10, what="xmonad's start-up commands")
+        last, still = None, 0
+        while still < 3:   # and nothing new for 0.3 s
+            n = len(self.calls())
+            still = still + 1 if n == last else 0
+            last = n
+            time.sleep(0.1)
 
     def window(self, **kw):
         w = Window(self.x, **kw)
