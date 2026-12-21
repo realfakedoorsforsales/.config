@@ -37,6 +37,7 @@ xmonad/                    the XMonad environment
 config/                    other programs' settings (-> ~/.config, ~)
   dunst/  picom/           pop-ups; vsync only, against screen tearing
   gammastep/               night light
+  terminator/              terminal colours: the desktop's black, purple, bright bar colours
   autorandr/postswitch     after a monitor change: wallpaper, night light, bar, tray
   autostart/               keeps picom out of GNOME
   gtk-3.0/  gtk-4.0/       theme, icons, cursor, font for GTK apps (Yaru-magenta)
@@ -99,10 +100,10 @@ python3 tests/shoot_help.py
 | USB | only while a drive is in | open, mount or eject |
 | Volume | | left: mute · scroll: up/down |
 | Microphone | red while muted | mute on/off |
-| Keyboard layout | gb / by / ru | |
 | Battery | `/80` while the charge limit is on | left: details (time left, power draw, health) · right: charge limit 80% ↔ 100% |
 | Power profile | power-saver / balanced / performance | next profile |
 | Bell | do not disturb, red while on | on/off |
+| Keyboard layout | gb / by / ru, next to the clock | |
 | Clock | | calendar; scroll for other months |
 | Tray | | |
 
@@ -169,7 +170,7 @@ python3 tests/shoot_help.py
 tests/run
 ```
 
-About 110 tests, ~20 s (the first run also builds `xmonad.hs`, ~1 min). They never
+About 117 tests, ~20 s (the first run also builds `xmonad.hs`, ~1 min). They never
 touch your desktop: X tests start a hidden X server of their own (Xvfb), and every
 program that could reach your session (lock, pop-ups, bar, tray, apps, `pkill`) is
 replaced by a stub that only records what would have run.
@@ -191,11 +192,11 @@ replaced by a stub that only records what would have run.
 
 | File | Checks |
 |---|---|
-| `test_static.py` | shellcheck, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, the removed keys staying removed, the README's help-window picture showing the keys `xmonad.hs` has now, settings you chose (picom, bar/tray match, Claude pop-ups 30 s) |
+| `test_static.py` | shellcheck, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, the removed keys staying removed, the README's help-window picture showing the keys `xmonad.hs` has now, the help window drawing every key as keycaps (pairs on one line, balanced columns), settings you chose (picom, bar/tray match, the layout next to the clock, Terminator's colours, Claude pop-ups 30 s) |
 | `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, Alt+Tab through the windows, held Alt+/ starting one help window, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float |
 | `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image |
 | `test_lock.py` | Alt+L with and without xss-lock, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, layout reset to gb, the sleep lock released before suspend |
-| `test_scripts.py` | `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the volume, Wi-Fi and Bluetooth caches, power profile on charger changes, do not disturb, media pop-ups, the keyboard layout stack (taps, Super held, a layout set elsewhere) |
+| `test_scripts.py` | `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the volume, Wi-Fi and Bluetooth caches, power profile on charger changes, do not disturb, media pop-ups, the keyboard layout stack (taps, Super held, a layout set elsewhere), `install.sh` into an empty home (every file in place, scripts gone from the repo removed) |
 | `test_perf.py` | CPU budgets: the help window while Alt+/ is held (one window, no flash after letting go), `xm-events` and `xm-xwatch` under 1% of a core, the bar scripts' own cost, nothing on the bar polling the NVIDIA card |
 
 </details>

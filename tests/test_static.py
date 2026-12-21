@@ -62,10 +62,67 @@ def install_packages():
     return {w for line in block.splitlines() for w in line.split("#")[0].split()}
 
 
+def help_window_layout():
+    """xm-keys-hold's functions that turn the sheet into rows of keycaps and
+    columns (the part between its markers; the rest needs held keys and GTK)."""
+    src = (BIN / "xm-keys-hold").read_text()
+    part = src[src.index("# --- sheet -> rows"):src.index("\nCSS = b")]
+    ns = {}
+    exec(compile(part, "xm-keys-hold", "exec"), ns)
+    return ns
+
+
 class KeyBindings(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.final, cls.named, cls.count = key_dump()
+        cls.hw = help_window_layout()
+        cls.sections = cls.hw["sections"](cheat_sheet())
+
+    def rows(self):
+        return [(title, alts, desc) for title, rows in self.sections for alts, desc in rows]
+
+    def test_help_window_draws_every_key_as_keycaps(self):
+        """No "<XF86AudioMute>" or "<Return>" left: a key it can't draw
+        needs a line in KEYCAPS."""
+        for _, alts, desc in self.rows():
+            for caps in alts:
+                with self.subTest(key=caps, desc=desc):
+                    for cap in caps:
+                        self.assertNotRegex(cap, r"[<>]|XF86", "not in KEYCAPS")
+                        self.assertLessEqual(len(cap), 6, "too long for a keycap")
+
+    def test_help_window_puts_modifiers_in_one_order(self):
+        order = self.hw["MOD_ORDER"]
+        for _, alts, _ in self.rows():
+            for caps in alts:
+                mods = [c for c in caps if c in order]
+                self.assertEqual(mods, sorted(mods, key=order.index), caps)
+        caps = self.hw["caps"]
+        self.assertEqual(caps("Alt+Shift+Ctrl+<L>"), ["Ctrl", "Alt", "Shift", "←"])
+        self.assertEqual(caps("<XF86AudioRaiseVolume>"), ["Fn", "F3"])
+        self.assertEqual(caps("Super+t"), ["Super", "T"])
+
+    def test_help_window_pairs_share_a_line(self):
+        """Keys next to each other with one description: one row, the
+        modifiers drawn once ("Super [ / ]")."""
+        rows = {desc: alts for _, alts, desc in self.rows()}
+        shared = self.hw["shared"]
+        self.assertEqual(shared(rows["Previous / next wallpaper"]), (["Super"], [["["], ["]"]]))
+        self.assertEqual(shared(rows["Focus monitor 1 / 2 / 3"]), (["Alt"], [["W"], ["E"], ["R"]]))
+        self.assertEqual(shared(rows["Next / previous window"]), (["Alt"], [["Tab"], ["Shift", "Tab"]]))
+        self.assertEqual(shared(rows["Volume down / up"]), (["Fn"], [["F2"], ["F3"]]))
+        for title, sec_rows in self.sections:
+            descs = [d for _, d in sec_rows]
+            self.assertEqual(len(descs), len(set(descs)), f"{title}: a pair not next to each other")
+
+    def test_help_window_columns_are_balanced(self):
+        cols = self.hw["columns"](self.sections)
+        self.assertEqual(len(cols), 3)
+        self.assertEqual([s for col in cols for s in col], self.sections, "sections out of order")
+        heights = [sum(len(rows) + 2 for _, rows in col) for col in cols]
+        tallest_section = max(len(rows) + 2 for _, rows in self.sections)
+        self.assertLessEqual(max(heights) - min(heights), tallest_section, heights)
 
     def test_xmonad_grabs_only_the_keys_in_xmonad_hs(self):
         """Not xmonad's built-in defaults: Alt+H kept shrinking after its
@@ -155,6 +212,24 @@ class ChosenSettings(unittest.TestCase):
         self.assertEqual((h, left, right, bottom), (24, 6, 6, 6))
         self.assertIn("--height 24", tray)
         self.assertIn("--margin 6 --distance 6", tray)
+
+    def test_keyboard_layout_sits_next_to_the_clock(self):
+        template = re.search(r"template\s*=(.*?)\n\s*}", text("xmonad/xmobar/xmobarrc"), re.S).group(1)
+        self.assertEqual(template.count("%kbd%"), 1)
+        between = template[template.index("%kbd%") + len("%kbd%"):template.index("%date%")]
+        self.assertNotRegex(between, r"%\w+%", "a field between the layout and the clock")
+        self.assertLess(template.rindex("|"), template.index("%kbd%"), "after the last separator")
+
+    def test_terminator_uses_the_desktop_colours(self):
+        conf = text("config/terminator/config")
+        get = lambda k: re.search(rf'^\s*{k} = "(.*?)"', conf, re.M).group(1)
+        self.assertEqual(get("background_color"), "#000000")      # like the bar and pop-ups
+        self.assertEqual(get("cursor_bg_color"), "#c678dd")       # the focused border
+        palette = get("palette").split(":")
+        self.assertEqual(len(palette), 16)
+        bar = text("xmonad/xmobar/xmobarrc")
+        for colour in palette[1:4]:                               # red, green, yellow
+            self.assertIn(colour, bar, "the bar's own colours")
 
     def test_claude_popups_stay_30_seconds(self):
         conf = text("config/dunst/dunstrc")

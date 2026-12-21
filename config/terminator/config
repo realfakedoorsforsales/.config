@@ -1,0 +1,35 @@
+[global_config]
+  window_state = fullscreen
+[keybindings]
+[profiles]
+  [[default]]
+    # The desktop's colours: black like the bar, white text, the purple of the
+    # focused window border for the cursor, and the bar icons' bright set for
+    # the palette (normal 8 = the bar's colours, bright 8 a step lighter).
+    background_color = "#000000"
+    foreground_color = "#ffffff"
+    cursor_color_default = False
+    cursor_bg_color = "#c678dd"
+    cursor_fg_color = "#000000"
+    font = Ubuntu Sans Mono 14
+    scrollback_lines = 5000
+    disable_mousewheel_zoom = True
+    palette = "#3b3b3b:#ff7b72:#7ee787:#f2cc60:#79c0ff:#d2a8ff:#56d4dd:#cccccc:#666666:#ffa198:#aff5b4:#f8e3a1:#a5d6ff:#e2c5ff:#b3f0ff:#ffffff"
+    use_system_font = False
+    bold_is_bright = True
+    copy_on_selection = True
+    title_hide_sizetext = True
+    title_transmit_bg_color = "#5e5086"
+    title_receive_bg_color = "#453a62"
+    title_inactive_bg_color = "#000000"
+    title_use_system_font = False
+    title_font = Sans 14
+[layouts]
+  [[default]]
+    [[[window0]]]
+      type = Window
+      parent = ""
+    [[[child1]]]
+      type = Terminal
+      parent = window0
+[plugins]

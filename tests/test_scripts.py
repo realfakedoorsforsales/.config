@@ -488,5 +488,68 @@ class KeyboardLayoutStack(unittest.TestCase):
         self.assertFalse(Path(self.kbd.STACK).exists())
 
 
+class InstallScript(ScriptCase):
+    """install.sh --no-apt on a copy of the repo, into a throwaway home: every
+    file lands where the session reads it (the folders moved once), and a
+    script it installed before that the repo no longer has is removed."""
+
+    WHERE = {   # repo file -> where it must land under $HOME
+        "xmonad/xmonad.hs": ".config/xmonad/xmonad.hs",
+        "xmonad/build": ".config/xmonad/build",
+        "xmonad/xmobar/xmobarrc": ".config/xmobar/xmobarrc",
+        "xmonad/xmobar/icons/amd.xpm": ".config/xmobar/icons/amd.xpm",
+        "xmonad/bin/xm-kbd": ".local/bin/xm-kbd",
+        "config/dunst/dunstrc": ".config/dunst/dunstrc",
+        "config/picom/picom.conf": ".config/picom/picom.conf",
+        "config/gammastep/config.ini": ".config/gammastep/config.ini",
+        "config/terminator/config": ".config/terminator/config",
+        "config/gtk-3.0/settings.ini": ".config/gtk-3.0/settings.ini",
+        "config/gtk-4.0/settings.ini": ".config/gtk-4.0/settings.ini",
+        "config/autorandr/postswitch": ".config/autorandr/postswitch",
+        "config/autostart/picom.desktop": ".config/autostart/picom.desktop",
+        "config/xdg-desktop-portal/xmonad-portals.conf": ".config/xdg-desktop-portal/xmonad-portals.conf",
+        "config/x11/Xresources": ".Xresources",
+        "config/x11/xsessionrc": ".xsessionrc",
+        "config/x11/xinputrc": ".xinputrc",
+        "config/x11/cursor-index.theme": ".icons/default/index.theme",
+    }
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.sb.root / "repo"
+        shutil.copytree(REPO, self.repo, ignore=shutil.ignore_patterns(".git", "tests", "docs", "__pycache__"))
+        self.sb.stub("git", LOG_STUB + "exit 1\n")   # not a repo: leaves git's hooks setting alone
+
+    def install(self):
+        r = self.sb.run("bash", self.repo / "install.sh", "--no-apt", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_every_file_lands_where_the_session_reads_it(self):
+        self.install()
+        for src, dest in self.WHERE.items():
+            with self.subTest(file=src):
+                self.assertEqual((self.sb.home / dest).read_bytes(), (self.repo / src).read_bytes())
+        for script in (self.repo / "xmonad/bin").glob("xm-*"):
+            self.assertTrue(os.access(self.sb.home / ".local/bin" / script.name, os.X_OK), script.name)
+        self.assertFalse((self.sb.home / ".config/xmonad/bin").exists(), "the scripts went into xmonad's folder")
+        self.assertFalse((self.sb.home / ".config/xmonad/xmobar").exists())
+        self.assertIn("xmonad --recompile", self.sb.calls())
+
+    def test_a_script_gone_from_the_repo_is_removed(self):
+        self.install()
+        old = self.sb.home / ".local/bin/xm-keys"
+        mine = self.sb.home / ".local/bin/xm-mine"
+        for f in (old, mine):
+            f.write_text("#!/bin/sh\n")
+        manifest = self.sb.home / ".config/.xm-installed"
+        manifest.write_text(manifest.read_text() + f"{old}\n")   # install.sh put it there once
+        out = self.install()
+        self.assertFalse(old.exists())
+        self.assertNotIn(str(old), manifest.read_text().split())
+        self.assertIn("removed", out)
+        self.assertTrue(mine.exists(), "a script of your own, never installed by install.sh")
+
+
 if __name__ == "__main__":
     unittest.main()

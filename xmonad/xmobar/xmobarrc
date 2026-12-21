@@ -87,8 +87,7 @@ Config
       \<action=`xm-bt menu` button=1><action=`xm-bt toggle` button=3>%bt%</action></action>  \
       \<action=`xm-usb menu`>%usb%</action>\
       \<action=`xm-volume mute` button=1><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%vol%</action></action></action> <action=`xm-volume mic`>%mic%</action>  \
-      \<fn=1><fc=#8f4e8b>󰌌</fc></fn> %kbd%  \
       \<action=`xm-battery` button=1><action=`xm-charge toggle` button=3>%battery%%charge%</action></action>  \
       \<action=`xm-power cycle`><fn=1>%power%</fn></action>  <action=`xm-dnd toggle`>%dnd%</action>\
-      \  <fc=#453a62>|</fc>  <action=`xm-calendar` button=1><action=`xm-calendar prev` button=4><action=`xm-calendar next` button=5>%date%</action></action></action> %_XMONAD_TRAYPAD%"
+      \  <fc=#453a62>|</fc>  <fn=1><fc=#8f4e8b>󰌌</fc></fn> %kbd%  <action=`xm-calendar` button=1><action=`xm-calendar prev` button=4><action=`xm-calendar next` button=5>%date%</action></action></action> %_XMONAD_TRAYPAD%"
   }

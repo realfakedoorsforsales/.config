@@ -4,6 +4,7 @@
 #   xmonad/xmobar/                         -> ~/.config/xmobar/
 #   xmonad/bin/xm-*                        -> ~/.local/bin/
 #   config/dunst/ picom/ gammastep/        -> ~/.config/
+#   config/terminator/config               -> ~/.config/terminator/ (colours: the desktop's)
 #   config/gtk-3.0/ gtk-4.0/ settings.ini  -> ~/.config/gtk-*/ (other files there kept)
 #   config/autorandr/postswitch            -> ~/.config/autorandr/ (saved profiles kept)
 #   config/x11/Xresources, cursor theme    -> ~/.Xresources, ~/.icons/default/
@@ -90,6 +91,7 @@ fi
 
 # Paths this script installed before: replaced without a backup.
 manifest=~/.config/.xm-installed
+mkdir -p ~/.config   # a fresh account has none yet
 touch "$manifest"
 
 put() { # source destination
@@ -127,6 +129,8 @@ put "$cfg/autorandr/postswitch"   ~/.config/autorandr/postswitch
 put "$cfg/x11/Xresources"         ~/.Xresources
 put "$cfg/x11/xsessionrc"         ~/.xsessionrc
 put "$cfg/x11/xinputrc"          ~/.xinputrc
+mkdir -p ~/.config/terminator
+put "$cfg/terminator/config" ~/.config/terminator/config
 mkdir -p ~/.config/xdg-desktop-portal
 put "$cfg/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf
 put "$cfg/x11/cursor-index.theme" ~/.icons/default/index.theme
