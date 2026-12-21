@@ -1,13 +1,17 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Battery charge limit (Asus): stop charging at 80% (longer battery life) or
 # charge to 100% (before a trip). Writable without sudo through a udev rule
 # that install.sh adds; the choice is saved and set again at login.
 #   xm-charge bar       "/80" after the battery percentage while limited
+#                       (three spaces otherwise: the bar keeps its width)
 #   xm-charge toggle    80% <-> 100%  (right click on the battery)
 #   xm-charge restore   set the saved limit (login)
 set -u
 
-file=$(ls /sys/class/power_supply/BAT*/charge_control_end_threshold 2>/dev/null | head -1)
+# (globs and read, not ls, head or $(<...): the bar runs this every 10 s)
+files=(/sys/class/power_supply/BAT*/charge_control_end_threshold)
+file=${files[0]}; [[ -e $file ]] || file=''
+limit=100; [[ -n $file ]] && read -r limit <"$file"
 state=${XDG_STATE_HOME:-$HOME/.local/state}/xm-charge
 [[ -n $file ]] || { [[ ${1:-} == bar ]] && echo ""; exit 0; }
 
@@ -22,10 +26,9 @@ set_limit() { # percent
 
 case ${1:-bar} in
   bar)
-    limit=$(<"$file")
-    ((limit < 100)) && echo "<fc=#888888>/$limit</fc>" || echo "" ;;
+    if ((limit < 100)); then printf '<fc=#888888>/%-2s</fc>\n' "$limit"; else echo "   "; fi ;;
   toggle)
-    if (($(<"$file") < 100)); then
+    if ((limit < 100)); then
       set_limit 100 && xm-notify power $'\U000F0079  Charge to 100%' 'For a trip; switch back for battery health'
     else
       set_limit 80 && xm-notify power $'\U000F0084  Charge limit 80%' 'Keeps the battery healthy longer'

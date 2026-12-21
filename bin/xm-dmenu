@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # dmenu with the theme colours, so every menu looks the same.
 #   xm-dmenu run        program launcher (dmenu_run)
 #   xm-dmenu [ARGS...]  plain dmenu, reads choices from stdin

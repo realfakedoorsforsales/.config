@@ -1,7 +1,8 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Screen locker, run by xss-lock (idle, `loginctl lock-session`, before sleep).
 # Follows xss-lock's transfer-sleep-lock example so the screen is locked
-# before the laptop suspends. Pop-ups are paused while locked.
+# before the laptop suspends. Pop-ups are paused while locked, and the
+# screen goes off 30 s after locking.
 #   xm-lock now   lock right away (Alt+L): through xss-lock when it runs,
 #                 else directly, so the screen locks even if xss-lock died
 set -u
@@ -27,8 +28,27 @@ reset_layout() {
   [[ -n $layout ]] && setxkbmap -layout "$layout" -option '' ${options:+-option "$options"}
 }
 
-pre_lock()  { dunstctl set-paused true 2>/dev/null; reset_layout; }
-post_lock() { dunstctl set-paused false 2>/dev/null; }
+# Pop-ups: paused while locked (pause level 100 holds back even the ones
+# that may show during do-not-disturb), then back to the level before, so
+# unlocking doesn't end do-not-disturb.
+pause_level=0
+# Screen: off 30 s after locking (it stayed lit on the lock picture for up
+# to 10 min), then back to the usual timeouts.
+lock_dpms=30
+dpms_before=()
+
+pre_lock() {
+  pause_level=$(dunstctl get-pause-level 2>/dev/null) || pause_level=0
+  dunstctl set-pause-level 100 2>/dev/null
+  reset_layout
+  read -ra dpms_before < <(xset q 2>/dev/null |
+    awk '/Standby:/ && /Suspend:/ && /Off:/ { print $2, $4, $6 }')
+  if ((${#dpms_before[@]} == 3)); then xset dpms "$lock_dpms" "$lock_dpms" "$lock_dpms"; fi
+}
+post_lock() {
+  dunstctl set-pause-level "${pause_level:-0}" 2>/dev/null
+  if ((${#dpms_before[@]} == 3)); then xset dpms "${dpms_before[@]}"; fi
+}
 
 pre_lock
 if [[ -e /dev/fd/${XSS_SLEEP_LOCK_FD:--1} ]]; then

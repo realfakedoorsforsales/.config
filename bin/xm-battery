@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Battery details as a pop-up (click on the battery in the bar): state,
 # charge, time to full or empty, power draw, and health (how much of its
 # original capacity the battery still holds).

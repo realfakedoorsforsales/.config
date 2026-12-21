@@ -33,13 +33,19 @@ ALWAYS_STUBBED = """
     gammastep flameshot nsxiv powerprofilesctl prime-select nvidia-smi zenity
     dmenu dmenu_run terminator telegram-desktop librewolf firefox nautilus
     claude-desktop btop sudo pkexec apt apt-get xmessage xdg-open upower rfkill
-    ip xmonad
+    ip xmonad xset busctl
 """.split()
 
 LOG_STUB = '#!/bin/sh\nprintf \'%s\\n\' "$(basename "$0")${*:+ $*}" >>"$XM_TEST_LOG"\n'
 
 # pgrep: "running" are the names in $XM_TEST_RUNNING (the last argument is the name)
 PGREP_STUB = LOG_STUB + 'for n; do last=$n; done\nfor r in $XM_TEST_RUNNING; do [ "$r" = "$last" ] && exit 0; done\nexit 1\n'
+
+
+# xset: "xset q" answers like the real one (DPMS 600 s); everything is logged
+XSET_STUB = LOG_STUB + """[ "$1" = q ] && printf 'DPMS (Display Power Management Signaling):\\n  Standby: 600    Suspend: 600    Off: 600\\n  DPMS is Enabled\\n'
+exit 0
+"""
 
 
 def repo_scripts():
@@ -65,6 +71,7 @@ class Sandbox:
             self.stub(name)
         self.stub("pgrep", PGREP_STUB)
         self.stub("pkill", PGREP_STUB)   # pkill -0 NAME: "is it running?"
+        self.stub("xset", XSET_STUB)
         for name in real:
             (self.realbin / name).symlink_to(BIN / name)
         self.env = {
@@ -85,7 +92,8 @@ class Sandbox:
 
     def stub(self, name, body=LOG_STUB):
         p = self.stubs / name
-        p.write_text(body)
+        # the name written in: $(basename "$0") started a program per call
+        p.write_text(body.replace('$(basename "$0")', name))
         p.chmod(0o755)
 
     def unstub(self, name):
@@ -400,3 +408,30 @@ def key_dump():
             named[(int(mask), sym)] = rest[0] if rest else ""
             count += 1
     return final, named, count
+
+
+# ---------------------------------------------------------------- CPU use
+
+TICK = os.sysconf("SC_CLK_TCK")
+
+
+def session_cpu(sid):
+    """CPU seconds used so far by every process in session sid, counting
+    the children they have already reaped (short-lived commands)."""
+    total = 0
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            data = stat.read_text()
+        except OSError:
+            continue
+        f = data[data.rindex(")") + 2:].split()   # f[0] is field 3 (state)
+        if int(f[3]) == sid:
+            total += sum(int(v) for v in f[11:15])   # utime stime cutime cstime
+    return total / TICK
+
+
+def cpu_share(sid, seconds):
+    """Share of one core that session sid uses over the next `seconds`."""
+    before = session_cpu(sid)
+    time.sleep(seconds)
+    return (session_cpu(sid) - before) / seconds

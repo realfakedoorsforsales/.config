@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """Wi-Fi password agent for the XMonad session, without a tray icon.
 
 NetworkManager asks a "secret agent" for a password when a network needs one

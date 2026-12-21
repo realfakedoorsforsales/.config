@@ -1,12 +1,13 @@
-#!/usr/bin/env bash
-# GPU segment for xmobar: AMD (integrated) and NVIDIA (discrete), each with
-# its load, or why it isn't working:
-#   12%    working, with its load
+#!/bin/bash
+# GPU segment for xmobar: AMD (integrated) and NVIDIA (discrete):
+#   12%    AMD working, with its load
+#   on     NVIDIA awake (powered up: a program uses it, or it hasn't gone
+#          back to sleep yet)
 #   zzz    driver loaded, card powered down to save battery
 #   off    disabled: no driver loaded, or card not on the PCI bus
-#   err    nvidia-smi failed
-# nvidia-smi only runs while the NVIDIA card is already awake: calling it on a
-# sleeping card would wake it up and drain the battery.
+# NVIDIA's load would need nvidia-smi, which opens the card: run every 2 s it
+# kept the card from ever going back to sleep (awake a whole session on
+# battery, with nothing using it). For its load, run nvidia-smi yourself.
 # Widths are fixed so the bar doesn't shift when a value or state changes.
 
 grey='#555555'
@@ -15,43 +16,46 @@ icons=$HOME/.config/xmobar/icons
 if [[ -r $icons/amd.xpm ]];    then amd_label="<icon=$icons/amd.xpm/>";    else amd_label='<fc=#ff7b72>AMD</fc>'; fi
 if [[ -r $icons/nvidia.xpm ]]; then nv_label="<icon=$icons/nvidia.xpm/>"; else nv_label='<fc=#76b900>NV</fc>'; fi
 
-# first PCI display device from this vendor
-find_gpu() { # vendor-id
-  local dev
-  for dev in /sys/bus/pci/devices/*; do
-    [[ $(<"$dev/vendor") == "$1" && $(<"$dev/class") == 0x03* ]] && { echo "$dev"; return; }
-  done
-}
+# Run by the bar every 2 s, so it starts no other program while the NVIDIA
+# card sleeps: values are read with bash's own `read` (each $(<file) or
+# readlink was a fork, ~110 ms a run in all).
+rd() { REPLY=; read -r REPLY <"$1" 2>/dev/null; return 0; }
 
-driver_of() { [[ -L $1/driver ]] && basename "$(readlink "$1/driver")"; }
-
-state() { printf "<fc=$grey>%4s</fc>" "$1"; }   # a state instead of a number
-load()  { printf '%3s%%' "$1"; }                 # "  7%", " 12%", "100%"
-
-amd() {
-  local dev; dev=$(find_gpu 0x1002)
-  [[ -n $dev ]] || { state off; return; }
-  [[ $(driver_of "$dev") == amdgpu && -r $dev/gpu_busy_percent ]] || { state off; return; }
-  load "$(<"$dev/gpu_busy_percent")"
-}
-
-nvidia() {
-  local dev drv nv; dev=$(find_gpu 0x10de)
-  [[ -n $dev ]] || { state off; return; }
-  drv=$(driver_of "$dev")
-  case $drv in
-    '')      state off ;;
-    nouveau) state nouv ;;
-    nvidia)
-      if [[ $(<"$dev/power/runtime_status") == suspended ]]; then
-        state zzz
-      else
-        nv=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader,nounits 2>/dev/null | head -1)
-        nv=${nv// /}
-        if [[ $nv =~ ^[0-9]+$ ]]; then load "$nv"; else state err; fi
-      fi ;;
-    *)       state "${drv:0:4}" ;;
+# the AMD and NVIDIA display devices (PCI class 0x03....)
+amd_dev="" nv_dev="" amd="" nv=""
+for dev in /sys/bus/pci/devices/*; do
+  rd "$dev/class"; [[ $REPLY == 0x03* ]] || continue
+  rd "$dev/vendor"
+  case $REPLY in
+    0x1002) amd_dev=${amd_dev:-$dev} ;;
+    0x10de) nv_dev=${nv_dev:-$dev} ;;
   esac
-}
+done
 
-echo "$amd_label $(amd)  $nv_label $(nvidia)"
+uses() { [[ -e /sys/bus/pci/drivers/$2/${1##*/} ]]; }   # device driver
+
+state() { printf -v "$1" "<fc=$grey>%4s</fc>" "$2"; }   # a state instead of a number
+load()  { printf -v "$1" '%3s%%' "$2"; }                 # "  7%", " 12%", "100%"
+
+if [[ -z $amd_dev ]] || ! uses "$amd_dev" amdgpu || [[ ! -r $amd_dev/gpu_busy_percent ]]; then
+  state amd off
+else
+  rd "$amd_dev/gpu_busy_percent"; load amd "$REPLY"
+fi
+
+if [[ -z $nv_dev ]]; then
+  state nv off
+elif uses "$nv_dev" nvidia; then
+  rd "$nv_dev/power/runtime_status"
+  if [[ $REPLY == suspended ]]; then state nv zzz
+  else printf -v nv '<fc=#76b900>%4s</fc>' on; fi
+elif uses "$nv_dev" nouveau; then
+  state nv nouv
+elif [[ -L $nv_dev/driver ]]; then
+  drv=$(basename "$(readlink "$nv_dev/driver")")
+  state nv "${drv:0:4}"
+else
+  state nv off
+fi
+
+echo "$amd_label $amd  $nv_label $nv"

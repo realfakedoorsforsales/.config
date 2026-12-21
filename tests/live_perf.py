@@ -1,0 +1,119 @@
+"""Opt-in CPU checks on your real system: tests/run --live (never in tests/run
+or the pre-push hook). Nothing here changes anything: the bar's scripts are
+run as the bar runs them (read-only queries), and the running bar, xm-events
+and the NVIDIA card are only watched.
+
+Shares are of one CPU core: 0.01 is 1%.
+"""
+import os
+import re
+import resource
+import subprocess
+import time
+import unittest
+from pathlib import Path
+
+from xmtest import BIN, REPO, cpu_share
+
+BAR_BUDGET = 0.06          # every bar script together, with the real programs
+RUNNING_BAR_BUDGET = 0.08  # xmobar and the scripts it runs, as they run now
+EVENTS_BUDGET = 0.01       # xm-events with its listeners and xm-xwatch
+
+
+def child_cpu():
+    r = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return r.ru_utime + r.ru_stime
+
+
+def session_of(pid):
+    stat = Path(f"/proc/{pid}/stat").read_text()
+    return int(stat[stat.rindex(")") + 2:].split()[3])
+
+
+def pid_of(pattern):
+    r = subprocess.run(["pgrep", "-of", pattern], capture_output=True, text=True)
+    return int(r.stdout.split()[0]) if r.stdout.strip() else None
+
+
+class BarScripts(unittest.TestCase):
+    def test_bar_scripts_with_the_real_programs(self):
+        """They used ~31% of a core: powerprofilesctl (Python), nvidia-smi,
+        Python for the USB icon, and a coreutils program per value read
+        (Ubuntu's are slow to start: /usr/bin/env alone ~6 ms)."""
+        rc = (REPO / "xmobar/xmobarrc").read_text()
+        # your own XDG_RUNTIME_DIR: wpctl finds PipeWire through it (xm-net's
+        # speeds stay right: it divides by the time between its runs)
+        env = dict(os.environ)
+        env["PATH"] = f"{BIN}:{env.get('PATH', '')}"
+        total, costs = 0, {}
+        for prog, args, alias, rate in re.findall(
+                r'^\s*,\s*Run Com "([^"]+)"\s*\[([^\]]*)\]\s*"(\w+)"\s+(\d+)', rc, re.M):
+            argv = [str(BIN / prog), *re.findall(r'"([^"]*)"', args)]
+            interval, runs = int(rate) / 10, 5
+            before, start = child_cpu(), time.monotonic()
+            for _ in range(runs):
+                subprocess.run(argv, env=env, capture_output=True, timeout=10)
+            cpu, wall = (child_cpu() - before) / runs, (time.monotonic() - start) / runs
+            costs[alias] = f"{cpu * 1000:.0f} ms / {interval:g} s"
+            with self.subTest(field=alias):
+                self.assertLess(wall, min(0.25, interval / 4), f"{alias} takes {wall * 1000:.0f} ms")
+            total += cpu / interval
+        print(f"\n  bar scripts: {total:.1%} of a core  {costs}")
+        self.assertLess(total, BAR_BUDGET, costs)
+
+
+class Running(unittest.TestCase):
+    """What runs in your session right now (after ./install.sh --no-apt and
+    a fresh bar: Alt+Q)."""
+
+    def share_of(self, pattern, seconds=10):
+        pid = pid_of(pattern)
+        if pid is None:
+            self.skipTest(f"{pattern} is not running")
+        # bash keeps its script open: "(deleted)" once install.sh replaced it
+        for fd in Path(f"/proc/{pid}/fd").iterdir():
+            try:
+                if os.readlink(fd).endswith(" (deleted)") and "/bin/xm-" in os.readlink(fd):
+                    self.skipTest(f"the running {pattern} is an older copy: log out and in again")
+            except OSError:
+                pass
+        return cpu_share(session_of(pid), seconds)
+
+    def test_running_bar(self):
+        share = self.share_of("^xmobar ")
+        print(f"\n  xmobar and its scripts: {share:.1%} of a core")
+        self.assertLess(share, RUNNING_BAR_BUDGET)
+
+    def test_running_xm_events(self):
+        share = self.share_of("bin/xm-events")
+        print(f"\n  xm-events and xm-xwatch: {share:.1%} of a core")
+        self.assertLess(share, EVENTS_BUDGET)
+
+
+class NvidiaSleeps(unittest.TestCase):
+    def test_idle_nvidia_card_goes_to_sleep(self):
+        """With no program but Xorg using it, the card powers down. The bar
+        ran nvidia-smi every 2 s while it was awake, which kept it awake all
+        session, on battery too."""
+        devs = [d for d in Path("/sys/bus/pci/devices").iterdir()
+                if (d / "vendor").read_text().strip() == "0x10de"
+                and (d / "class").read_text().startswith("0x03")]
+        if not devs or not (Path("/sys/bus/pci/drivers/nvidia") / devs[0].name).exists():
+            self.skipTest("no NVIDIA card on the nvidia driver")
+        status = devs[0] / "power/runtime_status"
+        users = subprocess.run(
+            "find /proc/[0-9]*/fd -maxdepth 1 -lname '/dev/nvidia[0-9]*' 2>/dev/null"
+            " | cut -d/ -f3 | sort -u | xargs -r -I{} cat /proc/{}/comm",
+            shell=True, capture_output=True, text=True).stdout.split()
+        users = [u for u in users if u != "Xorg"]
+        if users:
+            self.skipTest(f"in use by {', '.join(users)}")
+        end = time.monotonic() + 30
+        while status.read_text().strip() != "suspended":
+            if time.monotonic() > end:
+                self.fail(f"the NVIDIA card stayed {status.read_text().strip()} for 30 s with nothing using it")
+            time.sleep(1)
+
+
+if __name__ == "__main__":
+    unittest.main()

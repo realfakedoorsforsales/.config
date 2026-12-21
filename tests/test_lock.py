@@ -1,5 +1,5 @@
 """xm-lock: Alt+L locks at once, and the lock xss-lock runs. i3lock, loginctl,
-setxkbmap and dunst are stubs: nothing here locks your screen."""
+setxkbmap, xset and dunst are stubs: nothing here locks your screen."""
 import os
 import unittest
 
@@ -9,6 +9,7 @@ I3LOCK_WAITING = "i3lock -n -c 000000 -e -f"
 SETXKBMAP = LOG_STUB + """[ "$1" = -query ] && printf 'rules:      evdev\\nlayout:     gb,by,ru\\noptions:    grp:win_space_toggle,lv3:ralt_alt\\n'
 exit 0
 """
+QUERIES = ("pgrep", "pkill", "setxkbmap -query", "xset q", "dunstctl get-pause-level")
 LOGINCTL = LOG_STUB + 'exit "${XM_TEST_LOGINCTL_RC:-0}"\n'
 
 
@@ -24,16 +25,18 @@ class Lock(unittest.TestCase):
         self.sb.env.update(env)
         r = self.sb.run("xm-lock", *args, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
-        return [c for c in self.sb.calls()
-                if not c.startswith(("pgrep", "pkill", "setxkbmap -query"))]
+        return [c for c in self.sb.calls() if not c.startswith(QUERIES)]
 
-    def assertLockedDirectly(self, calls, i3lock=I3LOCK_WAITING):
-        """Pop-ups paused, layout back to the first (gb), i3lock, pop-ups back."""
+    def assertLockedDirectly(self, calls, i3lock=I3LOCK_WAITING, pause_level="0"):
+        """Pop-ups paused, layout back to the first (gb), screen off after
+        30 s, i3lock; then pop-ups and the screen timeouts as they were."""
         self.assertIn(i3lock, calls)
         i = calls.index(i3lock)
-        self.assertIn("dunstctl set-paused true", calls[:i])
+        self.assertIn("dunstctl set-pause-level 100", calls[:i])
         self.assertTrue(any(c.startswith("setxkbmap -layout gb,by,ru") for c in calls[:i]), calls)
-        self.assertEqual(calls[i + 1:], ["dunstctl set-paused false"])
+        self.assertIn("xset dpms 30 30 30", calls[:i])
+        self.assertEqual(calls[i + 1:], [f"dunstctl set-pause-level {pause_level}",
+                                         "xset dpms 600 600 600"])
         self.assertNotIn("loginctl lock-session", calls)
 
     def test_alt_l_goes_through_xss_lock_when_it_runs(self):
@@ -51,6 +54,11 @@ class Lock(unittest.TestCase):
     def test_alt_l_does_nothing_when_already_locked(self):
         self.assertEqual(self.lock("now", running="i3lock xss-lock"), [])
 
+    def test_unlocking_keeps_do_not_disturb(self):
+        """Alt+Shift+N's pause level (50) is put back, not turned off."""
+        self.sb.stub("dunstctl", LOG_STUB + '[ "$1" = get-pause-level ] && echo 50\nexit 0\n')
+        self.assertLockedDirectly(self.lock("now"), pause_level="50")
+
     def test_xss_lock_run_uses_the_wallpaper_image(self):
         self.sb.stub("xm-lock-image", LOG_STUB + "echo /cache/lock.png\n")
         calls = self.lock()
@@ -67,7 +75,7 @@ class Lock(unittest.TestCase):
         self.assertEqual(os.read(r, 1), b"", "the sleep lock fd was not closed")
         os.close(r)
         self.assertEqual(proc.wait(20), 0)
-        calls = [c for c in self.sb.calls() if not c.startswith(("pgrep", "pkill", "setxkbmap -query"))]
+        calls = [c for c in self.sb.calls() if not c.startswith(QUERIES)]
         self.assertLockedDirectly(calls, "i3lock -c 000000 -e -f")
 
 

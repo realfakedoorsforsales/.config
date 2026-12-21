@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Power profile (power-profiles-daemon): power-saver / balanced / performance.
 #   xm-power bar     print the xmobar segment
 #   xm-power cycle   switch to the next profile (bar click, Alt+Shift+P)
@@ -13,9 +13,19 @@ glyph() {
   esac
 }
 
+# The active profile. The bar asks every 5 s: busctl answers in ~9 ms,
+# powerprofilesctl (Python) took ~290 ms, 6% of a core on its own.
+current() {
+  local v
+  v=$(busctl get-property org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles \
+        org.freedesktop.UPower.PowerProfiles ActiveProfile 2>/dev/null)
+  if [[ $v == 's "'*'"' ]]; then v=${v#s \"}; echo "${v%\"}"
+  else powerprofilesctl get 2>/dev/null || echo unknown; fi
+}
+
 case ${1:-bar} in
   bar)
-    glyph "$(powerprofilesctl get 2>/dev/null || echo unknown)"
+    glyph "$(current)"
     echo ;;
   cycle)
     available=$(powerprofilesctl list | sed -n 's/^[* ] *\([a-z-]*\):$/\1/p')

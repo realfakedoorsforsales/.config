@@ -1,0 +1,38 @@
+#!/bin/bash
+# Do not disturb: pop-ups wait until it's off (for screen sharing, talks).
+# Critical pop-ups (battery, failures) and this script's own still show.
+# Uses dunst's pause level: 50 here; the lock screen sets 100 and puts the
+# level back afterwards, so locking doesn't end do-not-disturb.
+#   xm-dnd toggle   on/off (Alt+Shift+N, or a click on the bell in the bar)
+#   xm-dnd bar      print the xmobar segment (grey bell, or red crossed bell)
+set -uo pipefail
+
+level=50
+bell=$'\U000F009A' bell_off=$'\U000F009B'
+
+# dunst's pause level. The bar asks every 2 s: busctl straight to dunst is
+# ~7 ms, dunstctl (a shell script around it) ~20 ms.
+current() {
+  local v
+  v=$(busctl --user get-property org.freedesktop.Notifications /org/freedesktop/Notifications \
+        org.dunstproject.cmd0 pauseLevel 2>/dev/null)
+  if [[ $v == 'u '[0-9]* ]]; then echo "${v#u }"
+  else dunstctl get-pause-level 2>/dev/null || echo 0; fi
+}
+
+case ${1:-bar} in
+  bar)
+    if (($(current) > 0)); then echo "<fn=1><fc=#ff7b72>$bell_off</fc></fn>"
+    else echo "<fn=1><fc=#555555>$bell</fc></fn>"; fi ;;
+  toggle)
+    if (($(current) > 0)); then
+      waiting=$(dunstctl count waiting 2>/dev/null || echo 0)
+      dunstctl set-pause-level 0
+      xm-notify dnd "$bell  Do not disturb off" "$( ((waiting)) && echo "$waiting pop-ups waited")"
+    else
+      # dunst.rc lets the "dnd" pop-up through a pause level up to 60
+      dunstctl set-pause-level "$level"
+      xm-notify dnd "$bell_off  Do not disturb on" 'Pop-ups wait until Alt+Shift+N'
+    fi ;;
+  *) echo "usage: xm-dnd toggle|bar" >&2; exit 2 ;;
+esac

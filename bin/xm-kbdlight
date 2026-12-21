@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Keyboard backlight in 4 positions: 0% -> 33% -> 66% -> 100% -> 0%.
 # On this Zenbook the firmware already cycles it on Fn+F7 (no key reaches X);
 # xm-events calls `notify` when the level changes. cycle/back are for

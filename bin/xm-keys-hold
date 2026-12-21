@@ -1,9 +1,13 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """Shows the xmonad cheat sheet in a centred window while Ctrl+Shift+/ is held,
 and closes as soon as any of those keys is released (or Escape, or after 60 s).
 
 xmonad writes the sheet to a file and starts this with its path. Holding the
-keys makes X repeat the key press; a lock keeps that to a single window.
+keys makes X repeat the key press; xmonad starts this only while no sheet
+window is open, and a lock keeps any extra start to a single window. The
+cheap checks (lock, keys still held) come before GTK loads: a start that
+finds the keys already up quits without showing anything, so the window
+can't flash again after you let go.
 Reads the physical key state through libX11 every 40 ms.
 """
 import ctypes
@@ -11,10 +15,6 @@ import fcntl
 import math
 import os
 import sys
-
-import gi
-gi.require_version("Gtk", "3.0")
-from gi.repository import GLib, Gtk, Gdk  # noqa: E402
 
 LINES_PER_COLUMN = 52
 POLL_MS, TIMEOUT_S = 40, 60
@@ -26,8 +26,6 @@ try:
 except OSError:
     sys.exit(0)
 
-GLib.set_prgname("xm-keys")   # WM_CLASS: xmonad centres and floats it
-
 # --- physical key state ------------------------------------------------------
 x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
 x11.XOpenDisplay.restype = ctypes.c_void_p
@@ -35,6 +33,8 @@ x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XKeysymToKeycode.restype = ctypes.c_ubyte
 x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 dpy = x11.XOpenDisplay(None)
+if not dpy:
+    sys.exit("xm-keys-hold: cannot open the X display")
 keymap = ctypes.create_string_buffer(32)
 KEYSYMS = {"slash": 0x2F, "Control_L": 0xFFE3, "Control_R": 0xFFE4,
            "Shift_L": 0xFFE1, "Shift_R": 0xFFE2}
@@ -48,6 +48,18 @@ def down(*names):
 def still_held():
     x11.XQueryKeymap(dpy, keymap)
     return down("slash") and down("Control_L", "Control_R") and down("Shift_L", "Shift_R")
+
+
+# Started late (by a key repeat, or after a slow start) when the keys are
+# already up: nothing to show.
+if not still_held():
+    sys.exit(0)
+
+import gi  # noqa: E402  (after the checks above: GTK takes ~0.2 s to load)
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk, Gdk  # noqa: E402
+
+GLib.set_prgname("xm-keys")   # WM_CLASS: xmonad centres and floats it
 
 
 # --- sheet -> columns --------------------------------------------------------

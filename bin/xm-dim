@@ -1,9 +1,9 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Screen dimming.
 #   xm-dim toggle   dim the screen now / restore it (M-z)
 #   xm-dim idle     run by xss-lock after 5 min idle: fade down and stay dim
 #                   until xss-lock kills it (activity or lock), then restore.
-#                   Skipped while media is playing or a window is fullscreen.
+#                   Skipped while a video plays or a window covers a monitor.
 set -euo pipefail
 
 run=${XDG_RUNTIME_DIR:-/tmp}
@@ -11,14 +11,38 @@ saved=$run/xm-dim.saved      # brightness before a manual dim
 quiet=$run/xm-dim.quiet      # tells xm-events not to show brightness pop-ups
 dim_to=10%
 
+# Players that show video: browsers and video players. Music players
+# (Spotify, Rhythmbox...) playing don't keep the screen on: walk away with
+# music on and the laptop still dims and locks.
+video_players='^(firefox|librewolf|chromium|chrome|brave|vivaldi|opera|mpv|vlc|celluloid|totem|smplayer|haruna|kodi)'
+
+# The window really covers a whole monitor. The fullscreen flag alone isn't
+# enough: Claude and Terminator ask for fullscreen and keep the flag while
+# xmonad tiles them (with them focused the screen never dimmed or locked).
+covers_monitor() { # window id
+  local geo
+  geo=$(xwininfo -id "$1" 2>/dev/null | awk '
+    /Absolute upper-left X/ { x = $NF } /Absolute upper-left Y/ { y = $NF }
+    /^ *Width:/ { w = $NF } /^ *Height:/ { h = $NF }
+    END { if (w) printf "%dx%d+%d+%d\n", w, h, x, y }')
+  [[ -n $geo ]] || return 1
+  # " 0: +*eDP 1920/344x1080/193+0+0  eDP" -> 1920x1080+0+0
+  xrandr --listactivemonitors 2>/dev/null | awk -v g="$geo" '
+    NR > 1 { m = $3; gsub(/\/[0-9]+/, "", m); if (m == g) found = 1 }
+    END { exit !found }'
+}
+
 media_active() {
-  # Browsers and players report video/audio playback over MPRIS.
-  playerctl -a status 2>/dev/null | grep -qx Playing && return 0
+  # Browsers and video players report playback over MPRIS.
+  playerctl -a status -f '{{playerName}} {{status}}' 2>/dev/null |
+    awk -v re="$video_players" '$2 == "Playing" && tolower($1) ~ re { found = 1 } END { exit !found }' &&
+    return 0
   # Fullscreen focused window (games, presentations, players without MPRIS).
   local win
   win=$(xprop -root _NET_ACTIVE_WINDOW 2>/dev/null | awk '{print $NF}')
   [[ -n $win && $win != 0x0 ]] &&
-    xprop -id "$win" _NET_WM_STATE 2>/dev/null | grep -q _NET_WM_STATE_FULLSCREEN
+    xprop -id "$win" _NET_WM_STATE 2>/dev/null | grep -q _NET_WM_STATE_FULLSCREEN &&
+    covers_monitor "$win"
 }
 
 fade_to() { # target-percent

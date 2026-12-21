@@ -1,5 +1,6 @@
 """Small scripts, with their outside programs stubbed."""
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -116,6 +117,198 @@ class Bar(ScriptCase):
         self.sb.run("xm-bar", "toggle")
         self.assertIn("pkill -x trayer", self.sb.calls())
         self.assertIn("pkill -x xmobar", self.sb.calls())
+
+
+def visible(markup):
+    """What the bar shows: <raw=N:text/> as its text, other tags dropped."""
+    markup = re.sub(r"<raw=\d+:(.*?)/>", r"\1", markup)
+    return re.sub(r"<[^>]*>", "", markup.rstrip("\n"))
+
+
+# Stubs answering from environment variables, so one test can try every state
+NMCLI = LOG_STUB + """case "$*" in
+  "radio wifi") echo "${XM_RADIO:-enabled}" ;;
+  *"dev wifi list"*) [ -n "$XM_WIFI" ] && printf '%s\\n' "$XM_WIFI" ;;
+esac
+exit 0
+"""
+BLUETOOTHCTL = LOG_STUB + """case "$*" in
+  show) echo "Powered: ${XM_BT_POWER:-yes}" ;;
+  "devices Connected") [ -n "$XM_BT_DEV" ] && echo "Device AA:BB:CC:DD:EE:FF Headset" ;;
+  info*) [ -n "$XM_BT_BATT" ] && echo "Battery Percentage: 0x55 ($XM_BT_BATT)" ;;
+esac
+exit 0
+"""
+WPCTL = LOG_STUB + 'case "$*" in get-volume*) echo "Volume: ${XM_VOL:-0.45}${XM_MUTED:+ [MUTED]}" ;; esac\nexit 0\n'
+DUNSTCTL = LOG_STUB + 'case "$1" in get-pause-level) echo "${XM_PAUSE:-0}" ;; count) echo 3 ;; esac\nexit 0\n'
+
+
+class FixedWidth(ScriptCase):
+    """Bar fields keep their width whatever they show: nothing to their left
+    shifts (the IP, the Wi-Fi name and the headset battery used to)."""
+    real = ("xm-ip", "xm-wifi", "xm-bt", "xm-volume", "xm-dnd")
+
+    def widths(self, cmd, states):
+        out = {}
+        for name, env in states.items():
+            for f in self.sb.run_dir.glob("xm-volume.*"):   # no cached volume
+                f.unlink()
+            self.sb.env.update(env)
+            r = self.sb.run(*cmd)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out[name] = visible(r.stdout)
+            for k in env:
+                self.sb.env.pop(k)
+        self.assertEqual(len({len(v) for v in out.values()}), 1, out)
+        return out
+
+    def test_ip(self):
+        self.sb.stub("ip", IP_ONLINE)
+        short = self.sb.run("xm-ip", "bar").stdout
+        self.sb.stub("ip", IP_ONLINE.replace("192.168.1.23", "192.168.100.123"))
+        longest = self.sb.run("xm-ip", "bar").stdout
+        self.sb.stub("ip", IP_OFFLINE)
+        offline = self.sb.run("xm-ip", "bar").stdout
+        self.assertEqual(len({len(visible(v)) for v in (short, longest, offline)}), 1,
+                         [short, longest, offline])
+
+    def test_wifi(self):
+        self.sb.stub("nmcli", NMCLI)
+        out = self.widths(("xm-wifi", "bar"), {
+            "short": {"XM_WIFI": "yes:80:Home"},
+            "long": {"XM_WIFI": "yes:40:A very long network name"},
+            "not connected": {},
+            "off": {"XM_RADIO": "disabled"},
+        })
+        self.assertIn("Home", out["short"])
+        self.assertIn("A very long…", out["long"])
+
+    def test_bluetooth(self):
+        self.sb.stub("bluetoothctl", BLUETOOTHCTL)
+        out = self.widths(("xm-bt", "bar"), {
+            "headset with battery": {"XM_BT_DEV": "1", "XM_BT_BATT": "85"},
+            "headset at 100%": {"XM_BT_DEV": "1", "XM_BT_BATT": "100"},
+            "device without battery": {"XM_BT_DEV": "1"},
+            "nothing connected": {},
+            "off": {"XM_BT_POWER": "no"},
+        })
+        self.assertIn("85%", out["headset with battery"])
+
+    def test_volume_and_microphone(self):
+        self.sb.stub("wpctl", WPCTL)
+        self.widths(("xm-volume", "bar"), {"45%": {}, "5%": {"XM_VOL": "0.05"},
+                                           "100%": {"XM_VOL": "1.00"}, "muted": {"XM_MUTED": "1"}})
+        on = self.sb.run("xm-volume", "micbar").stdout
+        self.sb.env["XM_MUTED"] = "1"
+        self.sb.run("xm-volume", "refresh")
+        muted = self.sb.run("xm-volume", "micbar").stdout
+        self.assertEqual(len(visible(on)), len(visible(muted)))
+        self.assertIn("#555555", on)    # grey while on
+        self.assertIn("#ff7b72", muted)  # red while muted
+
+    def test_do_not_disturb_bell(self):
+        self.sb.stub("dunstctl", DUNSTCTL)
+        out = self.widths(("xm-dnd", "bar"), {"off": {}, "on": {"XM_PAUSE": "50"}})
+        self.assertNotEqual(out["off"], out["on"])
+
+
+class VolumeCache(ScriptCase):
+    """The bar reads volume and mic from a cache (wpctl is ~21 ms of CPU and
+    the bar asks every second); xm-events refreshes it on every change."""
+    real = ("xm-volume",)
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("wpctl", WPCTL)
+
+    def wpctl_calls(self):
+        return [c for c in self.sb.calls() if c.startswith("wpctl get-volume")]
+
+    def test_bar_uses_the_cache_until_a_refresh(self):
+        self.assertIn(" 45%", self.sb.run("xm-volume", "bar").stdout)
+        self.sb.env["XM_VOL"] = "0.80"
+        self.sb.clear_calls()
+        self.assertIn(" 45%", self.sb.run("xm-volume", "bar").stdout)
+        self.assertEqual(self.wpctl_calls(), [])
+        self.sb.run("xm-volume", "refresh")          # what xm-events runs on a change
+        self.assertIn(" 80%", self.sb.run("xm-volume", "bar").stdout)
+
+    def test_keys_update_it(self):
+        self.sb.run("xm-volume", "bar")
+        self.sb.env["XM_MUTED"] = "1"
+        self.sb.run("xm-volume", "mute")
+        self.assertIn("<fc=#555555>  45%</fc>", self.sb.run("xm-volume", "bar").stdout)   # grey: muted
+
+    def test_an_old_cache_is_read_again(self):
+        """Without xm-events nothing refreshes it: after 30 s wpctl is asked."""
+        (self.sb.run_dir / "xm-volume.DEFAULT_AUDIO_SINK").write_text("10 0 1000\n")
+        self.assertIn(" 45%", self.sb.run("xm-volume", "bar").stdout)
+
+
+class DoNotDisturb(ScriptCase):
+    real = ("xm-dnd",)
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("dunstctl", DUNSTCTL)
+
+    def test_on_pauses_below_the_lock_level_and_says_so(self):
+        self.sb.run("xm-dnd", "toggle")
+        calls = self.sb.calls()
+        self.assertIn("dunstctl set-pause-level 50", calls)
+        self.assertTrue(any(c.startswith("xm-notify dnd") and "on" in c for c in calls), calls)
+
+    def test_off_resumes_and_counts_what_waited(self):
+        self.sb.env["XM_PAUSE"] = "50"
+        self.sb.run("xm-dnd", "toggle")
+        calls = self.sb.calls()
+        self.assertIn("dunstctl set-pause-level 0", calls)
+        self.assertTrue(any(c.startswith("xm-notify dnd") and "3 pop-ups waited" in c for c in calls), calls)
+
+    def test_dunst_lets_its_own_and_critical_popups_through(self):
+        rc = (REPO / "dunst/dunstrc").read_text()
+        for section in ("dnd", "critical_through_dnd"):
+            body = re.search(rf"^\[{section}\]\n(.*?)(?=^\[|\Z)", rc, re.S | re.M).group(1)
+            level = int(re.search(r"override_pause_level = (\d+)", body).group(1))
+            self.assertTrue(50 <= level < 100, f"[{section}]: shown during do-not-disturb, not when locked")
+
+
+PLAYERCTL = LOG_STUB + """case "$*" in
+  play-pause|next|previous) [ -z "$XM_NO_PLAYER" ] ;;
+  status) echo "${XM_STATUS:-Playing}" ;;
+  "metadata artist") echo "Simon & Garfunkel" ;;
+  "metadata title") echo "<Mrs Robinson>" ;;
+  *playerName*) echo firefox ;;
+esac
+"""
+
+
+class Media(ScriptCase):
+    """Media keys show what they did (the rule: every change pops up)."""
+    real = ("xm-media",)
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("playerctl", PLAYERCTL)
+
+    def popup(self, *args):
+        self.assertEqual(self.sb.run("xm-media", *args).returncode, 0)
+        return [c for c in self.sb.calls() if c.startswith("xm-notify media")]
+
+    def test_playing_shows_the_track_escaped_for_dunst(self):
+        (line,) = self.popup("play-pause")
+        self.assertIn("Simon &amp; Garfunkel – &lt;Mrs Robinson&gt;", line)
+        self.assertIn("Firefox", line)
+
+    def test_paused(self):
+        self.sb.env["XM_STATUS"] = "Paused"
+        (line,) = self.popup("next")
+        self.assertIn("Paused", line)
+
+    def test_no_player(self):
+        self.sb.env["XM_NO_PLAYER"] = "1"
+        (line,) = self.popup("previous")
+        self.assertIn("No media player", line)
 
 
 if __name__ == "__main__":

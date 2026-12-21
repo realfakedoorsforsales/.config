@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Screen brightness (brightnessctl, no sudo needed through logind).
 #   xm-brightness up|down|notify
 set -euo pipefail

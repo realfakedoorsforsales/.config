@@ -1,0 +1,90 @@
+#!/usr/bin/python3
+"""USB drives on the bar: an icon only while a drive is plugged in, and a menu
+on click to open, mount or eject each one. udiskie still mounts drives on
+plug-in and shows the pop-ups. Run through xm-usb, which answers the bar
+itself while no drive is in.
+  xm-usb-menu bar    print the xmobar segment (nothing when no drive is in)
+  xm-usb-menu menu   the click menu
+"""
+import json
+import subprocess
+import sys
+
+USB, OPEN, EJECT, MOUNT = "\U000F129E", "\U000F0770", "\U000F01EA", "\U000F0553"
+COLOUR = "#ffa657"
+
+
+def run(*cmd, **kw):
+    return subprocess.run(cmd, capture_output=True, text=True, **kw)
+
+
+def drives():
+    """[(disk, [partition dicts with a filesystem])] for USB disks."""
+    out = run("lsblk", "-J", "-p", "-o", "NAME,TRAN,FSTYPE,LABEL,MOUNTPOINT,SIZE,MODEL")
+    result = []
+    for disk in json.loads(out.stdout or '{"blockdevices": []}')["blockdevices"]:
+        if disk.get("tran") != "usb":
+            continue
+        parts = [p for p in [disk] + disk.get("children", []) if p.get("fstype")]
+        result.append((disk, parts))
+    return result
+
+
+def notify(title, body=""):
+    run("xm-notify", "-u", "normal", "usb", title, body)
+
+
+def name(part, disk):
+    return part.get("label") or (disk.get("model") or "USB drive").strip() or part["name"]
+
+
+def bar():
+    n = len(drives())
+    if n:
+        count = f" {n}" if n > 1 else ""
+        # trailing spaces separate it from the next item; nothing at all when empty
+        print(f"<fn=1><fc={COLOUR}>{USB}</fc></fn>{count}  ")
+    else:
+        print("")
+
+
+def menu():
+    entries = {}
+    for disk, parts in drives():
+        for p in parts:
+            label = f"{name(p, disk)} ({p.get('size', '?')})"
+            if p.get("mountpoint"):
+                entries[f"{OPEN}  Open {label}"] = ("open", p, disk)
+            else:
+                entries[f"{MOUNT}  Mount {label}"] = ("mount", p, disk)
+        if parts:
+            disk_label = (disk.get("model") or disk["name"]).strip()
+            entries[f"{EJECT}  Eject {disk_label}"] = ("eject", None, disk)
+    if not entries:
+        notify(f"{USB}  No USB drive")
+        return
+    choice = run("xm-dmenu", "-l", "10", "-p", "USB", input="\n".join(entries)).stdout.strip()
+    if choice not in entries:
+        return
+    action, part, disk = entries[choice]
+    if action == "open":
+        subprocess.Popen(["nautilus", part["mountpoint"]], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    elif action == "mount":
+        r = run("udisksctl", "mount", "--no-user-interaction", "-b", part["name"])
+        if r.returncode:
+            notify(f"{USB}  Could not mount", r.stderr.strip()[:200])
+    elif action == "eject":
+        _, parts = next(d for d in drives() if d[0]["name"] == disk["name"])
+        for p in parts:
+            if p.get("mountpoint"):
+                r = run("udisksctl", "unmount", "--no-user-interaction", "-b", p["name"])
+                if r.returncode:
+                    notify(f"{EJECT}  Could not eject: still in use", r.stderr.strip()[:200])
+                    return
+        run("udisksctl", "power-off", "--no-user-interaction", "-b", disk["name"])
+        notify(f"{EJECT}  Safe to unplug", (disk.get("model") or disk["name"]).strip())
+
+
+if __name__ == "__main__":
+    {"bar": bar, "menu": menu}.get(sys.argv[1] if len(sys.argv) > 1 else "bar", bar)()

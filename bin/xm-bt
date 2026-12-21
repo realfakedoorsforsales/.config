@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Bluetooth through bluetoothctl.
 #   xm-bt bar      print the xmobar segment
 #   xm-bt menu     connect/disconnect a paired device (left click)
@@ -8,11 +8,19 @@ set -euo pipefail
 colour='#79c0ff'
 g_on=$'\U000F00AF' g_conn=$'\U000F00B1' g_off=$'\U000F00B2'
 
-powered() { bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; }
-raw() { printf '<raw=%d:%s/>' "${#1}" "$1"; }
+# The bar runs these every 5 s: bash parses bluetoothctl's answers itself
+# (grep, sed, head and cut each started a program).
+powered() { [[ $(bluetoothctl show 2>/dev/null) == *"Powered: yes"* ]]; }
+# headset battery after the icon, in a fixed slot (" 100%"; blank without one)
+battery_slot() { if [[ -n ${1:-} ]]; then printf ' %3s%%' "$1"; else printf '%5s' ''; fi; }
 
 # "Device AA:BB:.. Name with spaces" -> "AA:BB:..<TAB>Name with spaces"
-devices() { bluetoothctl devices "$1" 2>/dev/null | sed -n 's/^Device \([0-9A-F:]\{17\}\) \(.*\)$/\1\t\2/p'; }
+devices() {
+  local line re='^Device ([0-9A-F:]{17}) (.*)$'
+  while IFS= read -r line; do
+    [[ $line =~ $re ]] && printf '%s\t%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  done < <(bluetoothctl devices "$1" 2>/dev/null)
+}
 
 power() { # on|off
   [[ $1 == on ]] && rfkill unblock bluetooth 2>/dev/null || true
@@ -26,16 +34,18 @@ power() { # on|off
 
 case ${1:-bar} in
   bar)
-    if ! powered; then echo "<fn=1><fc=#555555>$g_off</fc></fn>"; exit 0; fi
+    if ! powered; then echo "<fn=1><fc=#555555>$g_off</fc></fn>$(battery_slot)"; exit 0; fi
     # icon only (the bar is full): the connected icon says a device is on;
     # its name shows in the pop-up when it connects and in the click menu
-    mac=$(devices Connected | head -1 | cut -f1)
+    mac='' batt=''
+    [[ $(bluetoothctl devices Connected 2>/dev/null) =~ Device\ ([0-9A-F:]{17}) ]] && mac=${BASH_REMATCH[1]}
     if [[ -n $mac ]]; then
       # headset battery, when the device reports it ("Battery Percentage: 0x55 (85)")
-      batt=$(bluetoothctl info "$mac" 2>/dev/null | sed -n 's/.*Battery Percentage:.*(\([0-9]*\)).*/\1/p' | head -1)
-      echo "<fn=1><fc=$colour>$g_conn</fc></fn>${batt:+ $batt%}"
+      [[ $(bluetoothctl info "$mac" 2>/dev/null) =~ Battery\ Percentage:[^\(]*\(([0-9]+)\) ]] &&
+        batt=${BASH_REMATCH[1]}
+      echo "<fn=1><fc=$colour>$g_conn</fc></fn>$(battery_slot "$batt")"
     else
-      echo "<fn=1><fc=$colour>$g_on</fc></fn>"
+      echo "<fn=1><fc=$colour>$g_on</fc></fn>$(battery_slot)"
     fi ;;
 
   toggle) if powered; then power off; else power on; fi ;;

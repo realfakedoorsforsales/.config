@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Session menu, opened by the laptop's power key (xmonad holds logind's
 # power-key inhibitor, so the key no longer powers off on its own).
 # Every entry acts at once; Escape closes the menu without doing anything.

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """Month calendar as a pop-up, from the bar's clock.
   xm-calendar         this month (left click)
   xm-calendar next    one month forward (scroll down)

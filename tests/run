@@ -2,7 +2,7 @@
 # Runs the tests. None of them touch your session: X tests get a hidden X
 # server of their own (Xvfb), and every program that could reach your
 # desktop (lock, pop-ups, the bar, apps, pkill) is a stub that only logs.
-#   tests/run                 everything (~50 s; the first run builds xmonad.hs)
+#   tests/run                 everything (~1.5 min; the first run builds xmonad.hs)
 #   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts
 #   tests/run -k Fullscreen   only tests whose name contains this
 #   tests/run -v              list every test as it runs
@@ -30,6 +30,7 @@ if [[ ${1:-} == --live ]]; then
   echo "  - switch to two empty workspaces and open test windows there (magenta, dark green)" >&2
   echo "  - change the wallpaper to the next one and fade back to yours" >&2
   echo "  - show two test pop-ups" >&2
+  echo "  - measure the CPU the bar and background scripts use (~40 s, nothing on screen)" >&2
   echo "then return you to this workspace. Don't touch the keyboard or mouse meanwhile." >&2
   if [[ -t 0 ]]; then
     read -r -p "Press Enter to start, Ctrl+C to cancel. " _

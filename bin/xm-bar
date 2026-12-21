@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Alt+B: close the bar and the tray (windows take the freed space), or bring
 # them back. Bringing back restarts xmonad, which starts the bar again; open
 # windows stay where they are.

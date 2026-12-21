@@ -1,11 +1,16 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Background listener: shows a pop-up for changes that did not come from our
 # keys (another app, a headset, the firmware, plugging the charger...).
-#   volume / mute       pactl subscribe     (event stream)
+#   volume / mute       pactl subscribe     (event stream; also keeps the bar's
+#                                            volume and mic cache current)
 #   Wi-Fi               nmcli monitor       (event stream)
 #   brightness, kbd     sysfs, every 1 s    (backlight changes send no events)
 #   battery, charger    sysfs, every 5 s
 #   Bluetooth devices   bluetoothctl, every 5 s
+#   CPU temperature     sysfs, every 5 s: warns at 90 °C (the bar's colour
+#                       can't be seen while fullscreen video hides it)
+#   NVIDIA card         sysfs, every 5 s: warns when it stays awake on battery
+#                       for a minute, naming the programs that keep it awake
 #   keyboard layout     xm-xwatch (also keeps the clipboard alive)
 # Started once by xmonad; a lock file keeps it to a single copy.
 set -u
@@ -20,8 +25,10 @@ watch_volume() {
   local last cur
   while true; do
     last=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null)
+    xm-volume refresh   # the bar reads volume and mic from this cache
     while read -r line; do
-      [[ $line == *"on sink "* || $line == *"on server"* ]] || continue
+      [[ $line == *"on sink "* || $line == *"on source "* || $line == *"on server"* ]] || continue
+      xm-volume refresh
       cur=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || continue
       [[ $cur == "$last" ]] && continue
       last=$cur
@@ -49,31 +56,53 @@ watch_network() {
   done
 }
 
+# Your programs that have the NVIDIA card open ("steam, glxgears"). Xorg
+# always holds it (offload mode) without waking it, so it isn't named.
+# One find over /proc: a readlink per file descriptor took 24 s.
+nvidia_users() {
+  find /proc/[0-9]*/fd -maxdepth 1 -lname '/dev/nvidia[0-9]*' 2>/dev/null |
+    cut -d/ -f3 | sort -u | while read -r pid; do cat "/proc/$pid/comm" 2>/dev/null; done |
+    grep -vx Xorg | sort -u | paste -sd, | sed 's/,/, /g'
+}
+
 poll() {
-  local bl kbd bat ac
+  local bl kbd bat ac temp nv dev
   bl=$(ls -d /sys/class/backlight/* 2>/dev/null | head -1)
   kbd=$(ls -d /sys/class/leds/*kbd_backlight* 2>/dev/null | head -1)
   bat=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -1)
   ac=$(ls -d /sys/class/power_supply/{AC,ADP}* 2>/dev/null | head -1)
+  temp=$(grep -lx k10temp /sys/class/hwmon/hwmon*/name 2>/dev/null | head -1)
+  temp=${temp:+${temp%/name}/temp1_input}
+  for dev in /sys/bus/pci/devices/*; do
+    [[ $(cat "$dev/vendor" 2>/dev/null) == 0x10de && $(cat "$dev/class" 2>/dev/null) == 0x03* ]] &&
+      { nv=$dev/power/runtime_status; break; }
+  done
 
   local bl_last='' kbd_last='' ac_last='' warned=100 bt_last='' tick=0 v cap online bt line
+  local hot=0 nv_awake=0 nv_warned=0 users
 
-  read_file() { [[ -n $1 && -r $1 ]] && cat "$1" 2>/dev/null; }
+  # A sysfs value, read by bash itself: a `cat` per read, twice a second,
+  # was most of this loop's CPU use.
+  read_file() { REPLY=; [[ -n $1 && -r $1 ]] && read -r REPLY <"$1" 2>/dev/null; return 0; }
 
-  bl_last=$(read_file "$bl/brightness")
-  kbd_last=$(read_file "$kbd/brightness")
-  ac_last=$(read_file "$ac/online")
+  # a pipe that nothing writes to: `read -t 1` on it waits a second
+  local sleep_fd
+  exec {sleep_fd}<> <(:)
+
+  read_file "$bl/brightness"; bl_last=$REPLY
+  read_file "$kbd/brightness"; kbd_last=$REPLY
+  read_file "$ac/online"; ac_last=$REPLY
   bt_last=$(bluetoothctl devices Connected 2>/dev/null)
 
   while true; do
     # brightness: skip pop-ups while xm-dim is fading
-    v=$(read_file "$bl/brightness")
+    read_file "$bl/brightness"; v=$REPLY
     if [[ $v != "$bl_last" ]]; then
       [[ -e $run/xm-dim.quiet ]] || xm-brightness notify
       bl_last=$v
     fi
 
-    v=$(read_file "$kbd/brightness")
+    read_file "$kbd/brightness"; v=$REPLY
     if [[ $v != "$kbd_last" ]]; then
       xm-kbdlight notify
       kbd_last=$v
@@ -81,7 +110,7 @@ poll() {
 
     if ((tick % 5 == 0)); then
       # charger
-      online=$(read_file "$ac/online")
+      read_file "$ac/online"; online=$REPLY
       if [[ -n $online && $online != "$ac_last" ]]; then
         if ((online)); then xm-notify power $'\U000F0084  Charging'
         else xm-notify power $'\U000F0079  On battery'; fi
@@ -89,7 +118,7 @@ poll() {
         warned=100
       fi
       # low battery: warn once at 15%, again at 5%
-      cap=$(read_file "$bat/capacity")
+      read_file "$bat/capacity"; cap=$REPLY
       if [[ -n $cap && ${online:-0} != 1 ]]; then
         if ((cap <= 5 && warned > 5)); then
           xm-notify -u critical -v "$cap" power $'\U000F0083  Battery critical' "$cap% left: plug in now"
@@ -114,10 +143,31 @@ poll() {
         done <<<"$bt_last"
         bt_last=$bt
       fi
+      # CPU temperature: warn at 90 °C, again only after it was below 80 °C
+      read_file "$temp"; v=$((${REPLY:-0} / 1000))
+      if ((v >= 90 && !hot)); then
+        xm-notify -u critical temperature $'\U000F0E01  CPU at '"$v °C" 'Something is working hard: see btop'
+        hot=1
+      elif ((v < 80)); then
+        hot=0
+      fi
+      # NVIDIA awake on battery for a minute (12 checks): warn once per wake
+      read_file "$nv"; v=$REPLY
+      if [[ -n $v && $v != suspended && ${online:-1} == 0 ]]; then
+        nv_awake=$((nv_awake + 1))
+        if ((nv_awake >= 12 && !nv_warned)); then
+          users=$(nvidia_users)
+          xm-notify -u normal gpu $'\U000F08AE  NVIDIA card awake on battery' \
+            "${users:+Used by $users. }It drains the battery while awake."
+          nv_warned=1
+        fi
+      else
+        nv_awake=0 nv_warned=0
+      fi
     fi
 
     tick=$((tick + 1))
-    sleep 1
+    read -rt 1 -u "$sleep_fd" || true   # sleep 1 s without starting a process
   done
 }
 

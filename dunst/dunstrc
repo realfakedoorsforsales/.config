@@ -68,3 +68,14 @@
 [claude]
     appname = Claude
     timeout = 30
+
+# Do not disturb (xm-dnd, Alt+Shift+N) sets pause level 50; the lock screen
+# sets 100. Critical pop-ups and the do-not-disturb pop-up itself still show
+# during do-not-disturb, but not on the lock screen.
+[dnd]
+    stack_tag = dnd
+    override_pause_level = 60
+
+[critical_through_dnd]
+    msg_urgency = critical
+    override_pause_level = 60

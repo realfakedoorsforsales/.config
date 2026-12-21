@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Active IP address: the one your traffic to the internet leaves from
 # (Wi-Fi, cable or VPN, whichever holds the default route).
 #   xm-ip bar    print the xmobar segment
@@ -6,14 +6,15 @@
 set -euo pipefail
 
 address() { # empty when offline (never fails: the bar would show an error)
-  ip -4 -o route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' || true
+  [[ $(ip -4 -o route get 1.1.1.1 2>/dev/null) =~ \ src\ ([0-9.]+) ]] && echo "${BASH_REMATCH[1]}"
+  return 0
 }
 
 case ${1:-bar} in
-  bar)
+  bar)   # fixed width: 15 characters, the longest IPv4 address
     a=$(address)
-    if [[ -n $a ]]; then echo "<fn=1><fc=#a5d6ff>"$'\U000F0A60'"</fc></fn> $a"
-    else echo "<fn=1><fc=#555555>"$'\U000F0A60'"</fc></fn><fc=#555555> offline</fc>"; fi ;;
+    if [[ -n $a ]]; then printf '<fn=1><fc=#a5d6ff>\U000F0A60</fc></fn> %-15s\n' "$a"
+    else printf '<fn=1><fc=#555555>\U000F0A60</fc></fn><fc=#555555> %-15s</fc>\n' offline; fi ;;
   copy)
     a=$(address)
     [[ -n $a ]] || { xm-notify network $'\U000F0A60  No IP address'; exit 0; }

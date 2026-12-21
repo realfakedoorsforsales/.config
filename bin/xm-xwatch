@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """Watches two things in X that nothing else reports. Started by xm-events.
 
 1. Keyboard layout (gb/by/ru, Super+Space): shows a pop-up on every change.

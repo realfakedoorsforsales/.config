@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Wi-Fi through NetworkManager (nmcli).
 #   xm-wifi bar      print the xmobar segment (icon + network name)
 #   xm-wifi menu     pick a network in dmenu        (left click)
@@ -18,22 +18,36 @@ glyph() { # signal 0..100
 # xmobar would run markup hidden in an SSID; <raw/> shows it as plain text.
 raw() { printf '<raw=%d:%s/>' "${#1}" "$1"; }
 
+# Network name in a fixed 12-character slot: the bar doesn't shift when the
+# name changes, or Wi-Fi goes off. Padded by hand (${#} counts characters).
+width=12
+slot() { # name
+  local s=$1
+  ((${#s} > width)) && s="${s:0:width-1}…"
+  printf ' %s%*s' "$(raw "$s")" $((width - ${#s})) ''
+}
+
 # nmcli -t escapes ':' and '\' in values; the SSID is always the last field.
 unescape() { local s=${1//\\:/:}; printf '%s' "${s//\\\\/\\}"; }
 
 case ${1:-bar} in
   bar)
-    [[ $(nmcli radio wifi 2>/dev/null) == enabled ]] || { echo "$off"; exit 0; }
-    line=$(nmcli -t -f ACTIVE,SIGNAL,SSID dev wifi list --rescan no 2>/dev/null | grep -m1 '^yes:' || true)
+    # one nmcli call when connected (the usual case); the radio is asked
+    # only when there is no network (each nmcli call is ~30 ms of CPU)
+    line=''
+    while IFS= read -r l; do [[ $l == yes:* ]] && { line=$l; break; }; done \
+      < <(nmcli -t -f ACTIVE,SIGNAL,SSID dev wifi list --rescan no 2>/dev/null)
+    if [[ -z $line && $(nmcli radio wifi 2>/dev/null) != enabled ]]; then
+      echo "$off$(slot '')"; exit 0
+    fi
     if [[ -z $line ]]; then
-      echo "<fn=1><fc=#555555>$(glyph 0)</fc></fn>"
+      echo "<fn=1><fc=#555555>$(glyph 0)</fc></fn>$(slot '')"
       exit 0
     fi
     rest=${line#yes:}
     signal=${rest%%:*}
     ssid=$(unescape "${rest#*:}")
-    ((${#ssid} > 12)) && ssid="${ssid:0:11}…"
-    echo "<fn=1><fc=$colour>$(glyph "$signal")</fc></fn> $(raw "$ssid")" ;;
+    echo "<fn=1><fc=$colour>$(glyph "$signal")</fc></fn>$(slot "$ssid")" ;;
 
   toggle)
     if [[ $(nmcli radio wifi) == enabled ]]; then

@@ -8,7 +8,7 @@ import unittest
 from PIL import ImageGrab
 
 from live_screen import MAGENTA, VIDEO, near, pixels
-from xmtest import SCREEN, Sandbox, Window, Xmonad, Xvfb, bindings, wait_for, xdotool_key
+from xmtest import LOG_STUB, SCREEN, TESTS, Sandbox, Window, Xmonad, Xvfb, bindings, wait_for, xdotool_key
 
 FOCUSED, UNFOCUSED = (0xC6, 0x78, 0xDD), (0x3B, 0x3B, 0x3B)
 # xmonad.hs starts these 2 s after login ("sleep 2; ..."): they can land in any test
@@ -264,6 +264,91 @@ class Keys(XmonadCase):
         time.sleep(0.3)
         self.assertEqual(b.info()["width"], width)
         self.assertEqual(self.calls(), [])
+
+
+class Workspaces(XmonadCase):
+    def test_alt_tab_goes_back_to_the_last_workspace(self):
+        self.x.key("alt+3")
+        wait_for(lambda: self.x.current_ws() == 2, what="workspace 3")
+        self.x.key("alt+Tab")
+        wait_for(lambda: self.x.current_ws() == 0, what="back on workspace 1")
+        self.x.key("alt+Tab")
+        wait_for(lambda: self.x.current_ws() == 2, what="workspace 3 again")
+
+
+# The help window stand-in: a window with xm-keys-hold's class, open 3 s
+KEYS_HOLD_STUB = LOG_STUB + f'sleep 3 | exec python3 {TESTS}/xclient.py --class xm-keys >/dev/null\n'
+
+
+class HeldCheatSheet(XmonadCase):
+    def test_key_repeat_starts_one_window(self):
+        """Holding Ctrl+Shift+/ repeats the key ~25 times a second; each
+        repeat started the viewer again (85% CPU while held)."""
+        self.sb.stub("xm-keys-hold", KEYS_HOLD_STUB)
+        self.x.key("ctrl+shift+slash")
+        wait_for(lambda: self.x._run("xdotool", "search", "--classname", "^xm-keys$").stdout.strip(),
+                 what="the help window")
+        for _ in range(25):                     # what X's key repeat sends
+            self.x._run("xdotool", "key", "ctrl+shift+slash")
+        time.sleep(0.3)
+        starts = [c for c in self.sb.calls() if c.startswith("xm-keys-hold")]
+        self.assertEqual(len(starts), 1, starts)
+
+
+BRIGHTNESSCTL = LOG_STUB + """case "$*" in
+  *-m*) echo "amdgpu_bl1,backlight,100,50%,200" ;;
+  *get*) echo 100 ;;
+esac
+exit 0
+"""
+PLAYERCTL_STATUS = LOG_STUB + '[ -n "$XM_PLAYERS" ] && printf "%s\\n" "$XM_PLAYERS"\nexit 0\n'
+
+
+class IdleDim(XmonadCase):
+    """xm-dim idle (xss-lock, after 5 min idle): dims, unless a video plays
+    or a window covers the screen. Never dims or locks during video; does
+    with music, and with Claude or Terminator (fullscreen flag, but tiled)."""
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("brightnessctl", BRIGHTNESSCTL)
+        self.sb.stub("playerctl", PLAYERCTL_STATUS)
+        self.sb.unstub("xm-dim")   # the real one
+        (self.sb.realbin / "xm-dim").symlink_to(TESTS.parent / "bin/xm-dim")
+
+    def idle(self, players=""):
+        """'dimmed' or 'skipped'"""
+        self.sb.env["XM_PLAYERS"] = players
+        self.sb.clear_calls()
+        proc = self.sb.popen("xm-dim", "idle")
+        try:
+            v = wait_for(lambda: ("dimmed" if "brightnessctl -q -c backlight set 10%" in self.sb.calls()
+                                  else "skipped" if proc.poll() is not None else None),
+                         what="xm-dim to dim or skip")
+        finally:
+            proc.terminate()
+            proc.wait(5)
+        if v == "skipped":
+            self.assertIn("xset s reset", self.sb.calls())
+        return v
+
+    def test_tiled_claude_with_its_fullscreen_flag_still_dims(self):
+        w = self.window(cls="com.anthropic.Claude", fullscreen_at_map=True)
+        self.assertIn("_NET_WM_STATE_FULLSCREEN", self.x.prop(w.id, "_NET_WM_STATE") or "")
+        self.assertEqual(self.idle(), "dimmed")
+
+    def test_fullscreen_video_window_does_not(self):
+        w = self.window(cls="mpv", fullscreen_at_map=True)
+        wait_for(lambda: self.is_fullscreen(w), what="fullscreen")
+        self.assertEqual(self.idle(), "skipped")
+
+    def test_browser_video_does_not(self):
+        self.window()
+        self.assertEqual(self.idle("librewolf Playing"), "skipped")
+
+    def test_music_alone_does(self):
+        self.window()
+        self.assertEqual(self.idle("spotify Playing\nfirefox Paused"), "dimmed")
 
 
 if __name__ == "__main__":

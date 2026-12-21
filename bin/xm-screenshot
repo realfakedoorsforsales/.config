@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Screenshots with Flameshot. Files go to ~/Pictures/Screenshots, and every
 # shot is also on the clipboard: Ctrl+V pastes it (it stays there after
 # Flameshot exits: CopyQ keeps it, see xm-xwatch).

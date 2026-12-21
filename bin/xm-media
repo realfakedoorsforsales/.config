@@ -1,0 +1,35 @@
+#!/bin/bash
+# Media keys through playerctl (MPRIS: browsers, mpv, Spotify...), with a
+# pop-up saying what happened: "▶ Artist – Title", "Paused", "No player".
+#   xm-media play-pause|next|previous
+set -uo pipefail
+
+play=$'\U000F040A' pause=$'\U000F03E4' none=$'\U000F075F'
+
+case ${1:-} in
+  play-pause|next|previous) ;;
+  *) echo "usage: xm-media play-pause|next|previous" >&2; exit 2 ;;
+esac
+
+if ! playerctl "$1" 2>/dev/null; then
+  xm-notify media "$none  No media player"
+  exit 0
+fi
+
+# The player takes a moment to switch tracks and report its new state.
+sleep 0.3
+# dunst reads pop-up text as markup: a title with & or < must be escaped
+# (\& is a literal &: bash 5.2 reads a bare & in the replacement as the match)
+esc() { local s=${1//&/\&amp;}; s=${s//</\&lt;}; printf '%s' "${s//>/\&gt;}"; }
+status=$(playerctl status 2>/dev/null)
+artist=$(playerctl metadata artist 2>/dev/null)
+title=$(playerctl metadata title 2>/dev/null)
+player=$(playerctl metadata --format '{{playerName}}' 2>/dev/null)
+track=$(esc "${artist:+$artist – }$title")
+player=$(esc "${player^}")   # "firefox" -> "Firefox"
+
+case $status in
+  Playing) xm-notify media "$play  ${track:-Playing}" "$player" ;;
+  Paused)  xm-notify media "$pause  Paused" "${track:-$player}" ;;
+  *)       xm-notify media "$pause  Stopped" "$player" ;;
+esac

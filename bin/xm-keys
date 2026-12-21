@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Shows the cheat sheet that xmonad writes (Alt+Shift+/ or Alt+F1)
 # in a centred floating Terminator window. Press q to close.
 file=${1:?usage: xm-keys FILE}

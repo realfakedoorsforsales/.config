@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # System tray (trayer) at the right end of the bar.
 #   xm-tray           start it (login)
 #   xm-tray restart   after a monitor change, so it lands on the right screen

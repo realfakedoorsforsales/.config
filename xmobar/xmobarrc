@@ -10,7 +10,9 @@
 --          clock         calendar; scroll for other months
 --          USB drive     open, mount or eject (shown only while one is in)
 --          volume        left: mute   scroll: volume up/down
+--          microphone    mute on/off (red while muted)
 --          power         next profile (power-saver / balanced / performance)
+--          bell          do not disturb on/off (red while pop-ups wait)
 --
 -- Wi-Fi interface is wlp3s0 (see `ip -br link`); change it below if it differs.
 
@@ -31,17 +33,19 @@ Config
   , lowerOnStart = True
   , persistent   = True
   , allDesktops  = True
+  -- Every field keeps a fixed width (padded by its script, or -p 3 for
+  -- "  7%" .. "100%"), so nothing shifts when a value changes.
   , commands =
       [ Run UnsafeXMonadLog
       , Run Cpu
           [ "-t", "<fn=1><fc=#7ee787>\xf0ee0</fc></fn> <total>%"
-          , "-p", "2", "-H", "80", "--high", "#ff7b72" ] 20
+          , "-p", "3", "-H", "80", "--high", "#ff7b72" ] 20
       , Run Com "xm-gpu" [] "gpu" 20
       , Run Com "xm-temp" [] "temp" 50
       , Run Com "xm-charge" ["bar"] "charge" 100
       , Run Memory
           [ "-t", "<fn=1><fc=#f2cc60>\xf035b</fc></fn> <usedratio>%"
-          , "-p", "2", "-H", "85", "--high", "#ff7b72" ] 20
+          , "-p", "3", "-H", "85", "--high", "#ff7b72" ] 20
       -- Experiment: xm-net centres the speeds (xmobar's Network monitor can't).
       -- To go back: delete the xm-net line, uncomment the Network block, and
       -- change %net% back to %wlp3s0% in the template.
@@ -53,8 +57,10 @@ Config
       , Run Com "xm-ip"     ["bar"] "ip"   50
       , Run Com "xm-wifi"   ["bar"] "wifi" 50
       , Run Com "xm-bt"     ["bar"] "bt"   50
-      , Run Com "xm-usb"    ["bar"] "usb"  20   -- empty unless a USB drive is in
+      , Run Com "xm-usb"    ["bar"] "usb"  50   -- empty unless a USB drive is in
       , Run Com "xm-volume" ["bar"] "vol"  10
+      , Run Com "xm-volume" ["micbar"] "mic" 20
+      , Run Com "xm-dnd"    ["bar"] "dnd"  20
       , Run Com "xm-power"  ["bar"] "power" 50
       , Run Kbd [("gb", "GB"), ("by", "BY"), ("ru", "RU")]
       , Run BatteryP ["BAT0"]
@@ -80,9 +86,9 @@ Config
       \<action=`xm-wifi menu` button=1><action=`xm-wifi toggle` button=3>%wifi%</action></action>  \
       \<action=`xm-bt menu` button=1><action=`xm-bt toggle` button=3>%bt%</action></action>  \
       \<action=`xm-usb menu`>%usb%</action>\
-      \<action=`xm-volume mute` button=1><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%vol%</action></action></action>  \
+      \<action=`xm-volume mute` button=1><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%vol%</action></action></action> <action=`xm-volume mic`>%mic%</action>  \
       \<fn=1><fc=#8f4e8b>󰌌</fc></fn> %kbd%  \
       \<action=`xm-battery` button=1><action=`xm-charge toggle` button=3>%battery%%charge%</action></action>  \
-      \<action=`xm-power cycle`><fn=1>%power%</fn></action>\
+      \<action=`xm-power cycle`><fn=1>%power%</fn></action>  <action=`xm-dnd toggle`>%dnd%</action>\
       \  <fc=#453a62>|</fc>  <action=`xm-calendar` button=1><action=`xm-calendar prev` button=4><action=`xm-calendar next` button=5>%date%</action></action></action> %_XMONAD_TRAYPAD%"
   }

@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/python3
 """Crossfades the wallpaper to the one xm-wallpaper asked for.
 
 xm-wallpaper writes the image to $XDG_RUNTIME_DIR/xm-wallpaper/target and

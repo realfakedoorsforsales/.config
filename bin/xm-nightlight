@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Night light with gammastep: warm from sunset to sunrise (settings in
 # ~/.config/gammastep/config.ini). Runs in the background while on.
 #   xm-nightlight on|off|toggle   (Alt+Shift+Z toggles)

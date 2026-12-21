@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Starts the Claude desktop app (Super+C) with a white tray icon.
 # Claude picks a white icon when XDG_CURRENT_DESKTOP contains "GNOME", and
 # otherwise follows the light system theme: a black icon, invisible on the

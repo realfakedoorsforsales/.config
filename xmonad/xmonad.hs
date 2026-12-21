@@ -4,7 +4,7 @@
 -- Cheat sheet with every shortcut: Alt+Shift+/ or Alt+F1.
 
 import XMonad
-import XMonad.Actions.CycleWS (nextWS, prevWS, shiftToNext, shiftToPrev)
+import XMonad.Actions.CycleWS (nextWS, prevWS, shiftToNext, shiftToPrev, toggleWS')
 import XMonad.Hooks.EwmhDesktops (ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
 import XMonad.Hooks.ManageDocks (avoidStruts, docks)
 import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog)
@@ -98,13 +98,12 @@ myKeys c = keymap
         , ("M-S-d", run "Display layout menu"         "xm-display")
         , ("M-S-z", run "Night light on/off"          "xm-nightlight toggle")
         , ("M-S-p", run "Next power profile"          "xm-power cycle")
+        , ("M-S-n", run "Do not disturb on/off (pop-ups wait)" "xm-dnd toggle")
         ]
 
       ^++^ section "Windows"
         [ ("M-j",        addName "Focus next window"        (windows W.focusDown))
         , ("M-k",        addName "Focus previous window"    (windows W.focusUp))
-        , ("M-<Tab>",    addName "Focus next window"        (windows W.focusDown))
-        , ("M-S-<Tab>",  addName "Focus previous window"    (windows W.focusUp))
         , ("M-m",        addName "Focus master window"      (windows W.focusMaster))
         , ("M-<Return>", addName "Swap with master"         (windows W.swapMaster))
         , ("M-S-j",      addName "Swap with next window"    (windows W.swapDown))
@@ -130,6 +129,7 @@ myKeys c = keymap
            , ("M-C-<Right>",   addName "Next workspace"                  nextWS)
            , ("M-C-S-<Left>",  addName "Move window to previous workspace" (shiftToPrev >> prevWS))
            , ("M-C-S-<Right>", addName "Move window to next workspace"     (shiftToNext >> nextWS))
+           , ("M-<Tab>",       addName "Back to the last workspace"        (toggleWS' [scratchpadWorkspaceTag]))
            ]
         ++ [ ("M-" ++ ws,   addName ("Go to workspace " ++ ws)          (windows (W.greedyView ws))) | ws <- myWorkspaces ]
         ++ [ ("M-S-" ++ ws, addName ("Move window to workspace " ++ ws) (windows (W.shift ws)))      | ws <- myWorkspaces ]
@@ -147,9 +147,9 @@ myKeys c = keymap
         , ("<XF86AudioMicMute>",      run "Microphone mute on/off"     "xm-volume mic")
         , ("<XF86MonBrightnessDown>", run "Brightness down (Fn+F4)"    "xm-brightness down")
         , ("<XF86MonBrightnessUp>",   run "Brightness up (Fn+F5)"      "xm-brightness up")
-        , ("<XF86AudioPlay>",         run "Play/pause media"           "playerctl play-pause")
-        , ("<XF86AudioNext>",         run "Next track"                 "playerctl next")
-        , ("<XF86AudioPrev>",         run "Previous track"             "playerctl previous")
+        , ("<XF86AudioPlay>",         run "Play/pause media"           "xm-media play-pause")
+        , ("<XF86AudioNext>",         run "Next track"                 "xm-media next")
+        , ("<XF86AudioPrev>",         run "Previous track"             "xm-media previous")
         ]
 
       ^++^ section "Screenshots (Flameshot, saved to ~/Pictures/Screenshots)"
@@ -164,12 +164,18 @@ myKeys c = keymap
 -- Cheat sheet: a floating terminal you can scroll and search (stays open),
 -- or a centred window shown only while Ctrl+Shift+/ is held.
 cheatSheet, cheatSheetHold :: [((KeyMask, KeySym), NamedAction)] -> NamedAction
-cheatSheet     = showSheet "Show this cheat sheet"          "xm-keys"
-cheatSheetHold = showSheet "Show shortcuts while held down" "xm-keys-hold"
+cheatSheet ks = addName "Show this cheat sheet" (showSheet "xm-keys" ks)
+-- Holding the keys repeats the key press ~25 times a second. Only a press
+-- with no sheet window open starts one: every repeat used to start the
+-- viewer (85% CPU while held), and one still starting when the keys came up
+-- flashed the window once more.
+cheatSheetHold ks = addName "Show shortcuts while held down" $ do
+  open <- withWindowSet (fmap or . mapM (runQuery (resource =? "xm-keys")) . W.allWindows)
+  unless open (showSheet "xm-keys-hold" ks)
 
 -- Writes the cheat sheet to a file and opens it with the given viewer.
-showSheet :: String -> String -> [((KeyMask, KeySym), NamedAction)] -> NamedAction
-showSheet name viewer ks = addName name $ do
+showSheet :: String -> [((KeyMask, KeySym), NamedAction)] -> X ()
+showSheet viewer ks = do
   dir <- io $ fromMaybe "/tmp" <$> lookupEnv "XDG_RUNTIME_DIR"
   let file = dir ++ "/xmonad-keys.txt"
   io $ writeFile file (unlines (map pretty (showKm ks)))
@@ -340,7 +346,6 @@ myPP = def
   , ppExtras          = [programName]
   }
 
--- the scratchpad's hidden workspace stays out of the bar
 -- The focused window's program, from its app class instead of its title:
 -- "com.anthropic.Claude" -> "Claude", "org.gnome.Nautilus" -> "Nautilus".
 programName :: X (Maybe String)
@@ -357,6 +362,7 @@ programName = withWindowSet $ \ws -> case W.peek ws of
     capitalise (c : cs) = toUpper c : cs
     capitalise []       = []
 
+-- the scratchpad's hidden workspace stays out of the bar
 mySB = statusBarProp "xmobar ~/.config/xmobar/xmobarrc"
          (clickablePP (filterOutWsPP [scratchpadWorkspaceTag] myPP))
 

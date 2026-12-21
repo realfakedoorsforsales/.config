@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Wallpaper with feh (sets it) and nsxiv (thumbnail picker). Changes crossfade
 # (xm-wallpaper-fade). Images live in ~/Pictures/Wallpapers (subfolders too).
 #   xm-wallpaper pick      thumbnail grid: m to mark an image, q to apply (Super+S)

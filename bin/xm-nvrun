@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Run a program on the NVIDIA card (on-demand mode: everything else stays on
 # AMD, and NVIDIA sleeps until something like this wakes it).
 #   xm-nvrun PROGRAM [ARGS...]      e.g. xm-nvrun steam, xm-nvrun glxgears

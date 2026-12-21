@@ -1,32 +1,61 @@
-#!/usr/bin/env bash
+#!/bin/bash
 # Volume through PipeWire (wpctl).
 #   xm-volume up|down|mute|mic   change it and show a pop-up
 #   xm-volume notify             show a pop-up only
 #   xm-volume bar                print the xmobar segment
+#   xm-volume micbar             the microphone's segment: grey mic, red when muted
+#   xm-volume refresh            re-read both into the cache (xm-events, on a change)
 set -euo pipefail
 
 sink=@DEFAULT_AUDIO_SINK@
 source=@DEFAULT_AUDIO_SOURCE@
 step=5%
 
-# "Volume: 0.45" or "Volume: 0.45 [MUTED]" -> "45 0" / "45 1"
-read_volume() {
-  wpctl get-volume "$1" | awk '{ printf "%d %d\n", $2 * 100 + 0.5, /MUTED/ }'
+# The bar runs this every second or two. wpctl takes ~21 ms of CPU, so the
+# bar reads the last values from a cache instead: every read below writes
+# it, xm-events refreshes it on every volume event, and the bar asks wpctl
+# itself once the cache is 30 s old (if xm-events isn't running).
+cache=${XDG_RUNTIME_DIR:-/tmp}/xm-volume
+max_age=30
+
+# "Volume: 0.45" or "Volume: 1.00 [MUTED]" -> pct=45 muted=0 / pct=100 muted=1
+pct=0 muted=0
+read_volume() { # device
+  local out v i f
+  out=$(wpctl get-volume "$1" 2>/dev/null) || return 1
+  [[ $out == Volume:* ]] || return 1
+  v=${out#Volume: }; v=${v%% *}
+  i=${v%%.*}; f=${v#*.}; [[ $v == *.* ]] || f=0
+  f=${f}00; f=${f:0:3}
+  pct=$((10#$i * 100 + (10#$f + 5) / 10))
+  [[ $out == *MUTED* ]] && muted=1 || muted=0
+  echo "$pct $muted $EPOCHSECONDS" >"$cache.${1//@/}.new" && mv -f "$cache.${1//@/}.new" "$cache.${1//@/}"
+  return 0
 }
 
-glyph() { # percent muted
-  if (($2)) || (($1 == 0)); then printf '\U000F075F'   # volume off
-  elif (($1 < 34)); then printf '\U000F057F'           # low
-  elif (($1 < 67)); then printf '\U000F0580'           # medium
-  else printf '\U000F057E'; fi                         # high
+cached_volume() { # device: from the cache while it's fresh, else wpctl
+  local when=0
+  if [[ -r $cache.${1//@/} ]] && read -r pct muted when <"$cache.${1//@/}" &&
+     ((EPOCHSECONDS - when < max_age)); then
+    return 0
+  fi
+  read_volume "$1"
+}
+
+glyph() { # percent muted -> $icon
+  if (($2)) || (($1 == 0)); then icon=$'\U000F075F'   # volume off
+  elif (($1 < 34)); then icon=$'\U000F057F'           # low
+  elif (($1 < 67)); then icon=$'\U000F0580'           # medium
+  else icon=$'\U000F057E'; fi                         # high
 }
 
 notify() {
-  read -r pct muted < <(read_volume "$sink")
+  read_volume "$sink"
+  glyph "$pct" "$muted"
   if ((muted)); then
-    xm-notify -v "$pct" volume "$(glyph "$pct" 1)  Muted"
+    xm-notify -v "$pct" volume "$icon  Muted"
   else
-    xm-notify -v "$pct" volume "$(glyph "$pct" 0)  Volume $pct%"
+    xm-notify -v "$pct" volume "$icon  Volume $pct%"
   fi
 }
 
@@ -36,14 +65,20 @@ case ${1:-notify} in
   mute) wpctl set-mute "$sink" toggle; notify ;;
   mic)
     wpctl set-mute "$source" toggle
-    read -r _ muted < <(read_volume "$source")
+    read_volume "$source"
     if ((muted)); then xm-notify mic $'\U000F036D  Microphone muted'
     else xm-notify mic $'\U000F036C  Microphone on'; fi ;;
   notify) notify ;;
+  refresh) read_volume "$sink" || true; read_volume "$source" || true ;;
   bar)
-    read -r pct muted < <(read_volume "$sink") || { echo "<fn=1><fc=#555555>$(glyph 0 1)</fc></fn>"; exit 0; }
+    if ! cached_volume "$sink"; then glyph 0 1; echo "<fn=1><fc=#555555>$icon</fc></fn><fc=#555555>     </fc>"; exit 0; fi   # " 100%" blank
+    glyph "$pct" "$muted"
     printf -v num '%3s' "$pct"   # fixed width: the bar doesn't shift at 9% or 100%
-    if ((muted)); then echo "<fn=1><fc=#555555>$(glyph "$pct" 1)</fc></fn><fc=#555555> $num%</fc>"
-    else echo "<fn=1><fc=#d2a8ff>$(glyph "$pct" 0)</fc></fn> $num%"; fi ;;
-  *) echo "usage: xm-volume up|down|mute|mic|notify|bar" >&2; exit 2 ;;
+    if ((muted)); then echo "<fn=1><fc=#555555>$icon</fc></fn><fc=#555555> $num%</fc>"
+    else echo "<fn=1><fc=#d2a8ff>$icon</fc></fn> $num%"; fi ;;
+  micbar)   # always there (fixed width): grey while on, red crossed out when muted
+    cached_volume "$source" || { echo "<fn=1><fc=#555555>"$'\U000F036D'"</fc></fn>"; exit 0; }
+    if ((muted)); then echo "<fn=1><fc=#ff7b72>"$'\U000F036D'"</fc></fn>"
+    else echo "<fn=1><fc=#555555>"$'\U000F036C'"</fc></fn>"; fi ;;
+  *) echo "usage: xm-volume up|down|mute|mic|notify|bar|micbar|refresh" >&2; exit 2 ;;
 esac

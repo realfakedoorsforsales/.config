@@ -23,7 +23,7 @@ trap cleanup EXIT
 for sha in "${shas[@]}"; do
   tree=$(mktemp -d "${TMPDIR:-/tmp}/xm-pre-push.XXXXXX")
   git -C "$top" worktree add --quiet --force --detach "$tree" "$sha"
-  echo "pre-push: testing $(git -C "$top" log -1 --format='%h %s' "$sha") (~50 s; skip once with --no-verify)" >&2
+  echo "pre-push: testing $(git -C "$top" log -1 --format='%h %s' "$sha") (~1.5 min; skip once with --no-verify)" >&2
   status=0
   "$tree/tests/run" -v >&2 || status=$?   # -v: each test's name and result as it runs
   cleanup
