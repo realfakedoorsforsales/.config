@@ -7,7 +7,7 @@
 import XMonad
 import XMonad.Actions.CycleWS (nextWS, prevWS, shiftToNext, shiftToPrev)
 import XMonad.Hooks.EwmhDesktops (ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
-import XMonad.Hooks.ManageDocks (avoidStruts, docks)
+import XMonad.Hooks.ManageDocks (avoidStruts, checkDock, docks)
 import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog)
 import XMonad.Hooks.StatusBar (statusBarProp, withSB)
 import XMonad.Hooks.StatusBar.PP
@@ -31,6 +31,7 @@ import Control.Monad (unless, when)
 import Data.Char (toUpper)
 import Data.List (find)
 import Data.Maybe (fromMaybe)
+import Data.Monoid (All (..))
 import System.Directory (renameFile)
 import System.Environment (lookupEnv)
 import System.Exit (exitSuccess)
@@ -258,6 +259,27 @@ hideBehindFullscreen = ModifiedLayout HideBehindFullscreen
 role :: Query String
 role = stringProperty "WM_WINDOW_ROLE"
 
+-- Frosted placeholder: a new window is marked _XM_LOADING and starts as
+-- frosted glass (picom's frost.glsl), its program showing blurred under the
+-- frost until xm-loading sees it drawn and fades the frost away. Only while
+-- xm-loading runs (it owns _XM_LOADING_WATCHER): nothing can stay frosted.
+-- Not the bar, the tray or the help window: they must show at once.
+markLoading :: ManageHook
+markLoading = do
+  w <- ask
+  skip <- checkDock <||> resource =? "xm-keys"
+  unless skip $ liftX $ withDisplay $ \d -> do
+    watcher <- getAtom "_XM_LOADING_WATCHER"
+    owner <- io $ xGetSelectionOwner d watcher
+    when (owner /= none) $ do
+      mark <- getAtom "_XM_LOADING"
+      opacity <- getAtom "_NET_WM_WINDOW_OPACITY"
+      io $ changeProperty32 d w mark cARDINAL propModeReplace [1]
+      -- picom follows this one live (not _XM_LOADING): 0.90 of 0xffffffff
+      -- is full frost in frost.glsl (0.90 to 0.99: frosted, still opaque)
+      io $ changeProperty32 d w opacity cARDINAL propModeReplace [3865470565]
+  idHook
+
 myManageHook :: ManageHook
 myManageHook = composeAll
   [ isDialog                 --> doCenterFloat
@@ -314,6 +336,9 @@ myStartupHook = do
   spawnOnce "picom -b --config ~/.config/picom/picom.conf"
   spawnOnce "dunst"
   spawnOnce "xm-events"
+  -- frosted new windows: on every start and restart (Alt+Q), not once, so a
+  -- watcher that died comes back; a second copy sees the first and exits
+  spawn "xm-loading"
   -- dim after 5 min idle, lock 60 s later; screen off after 10 min
   spawnOnce "xset s 300 60; xset dpms 600 600 600; xss-lock -n 'xm-dim idle' --transfer-sleep-lock -- xm-lock"
   spawnOnce "xm-tray"
@@ -375,8 +400,20 @@ mySB = statusBarProp "xmobar ~/.config/xmobar/xmobarrc"
 main :: IO ()
 main = xmonad myConfig
 
+-- Programs don't choose a workspace: a window opens where you are. Firefox's
+-- session restore asked to go back to the workspace it was on (the 9th),
+-- and ewmh obeys such requests (_NET_WM_DESKTOP). They are dropped before
+-- ewmh sees them; the rest of ewmh (bar clicks, activation, fullscreen)
+-- is untouched. Wraps the finished config, so it runs first.
+noDesktopRequests :: XConfig l -> XConfig l
+noDesktopRequests c = c { handleEventHook = \e -> do
+    request <- getAtom "_NET_WM_DESKTOP"
+    case e of
+      ClientMessageEvent { ev_message_type = t } | t == request -> return (All True)
+      _ -> handleEventHook c e }
+
 -- The whole config; also loaded by tests/haskell/KeyDump.hs.
-myConfig = ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
+myConfig = noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
      . docks          -- keeps windows off the bar and tray
      . withSB mySB
        -- addDescrKeys' is the one way to turn myKeys into key bindings; the
@@ -394,7 +431,7 @@ myConfig = ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
          , normalBorderColor  = cBorder
          , focusedBorderColor = cFocus
          , layoutHook         = myLayout
-         , manageHook         = myManageHook <> manageHook def
+         , manageHook         = markLoading <> myManageHook <> manageHook def
          , handleEventHook    = trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
          , startupHook        = myStartupHook
          , logHook            = fullscreenBar

@@ -1,0 +1,402 @@
+#!/usr/bin/python3
+"""Frosted placeholder for new windows: xmonad marks every new window
+(_XM_LOADING, and _NET_WM_WINDOW_OPACITY at 0.90, the property picom
+follows live), picom's frost.glsl draws such a window as frosted glass with
+the program showing blurred under it, and once the program has drawn its
+window this fades the frost away (opacity 0.90 -> 0.99 over FADE seconds,
+easing out) and clears the mark. xmonad starts it on every start and
+restart (Alt+Q); a second copy sees the first and exits.
+
+"Drawn" is: at least MIN frosted, and X's Damage extension has reported
+the program drawing inside the window and then QUIET without drawing.
+Showing a window reports a paint too, but always with the border (it
+starts at -3,-3): those are skipped. Measured in the session (ms after
+shown): every program paints within 3-20 ms, long before it's ready, so
+the first paint alone made a blink of frost; ready comes as a burst then
+a pause: Terminator drawn by 227 (then only its cursor, every 600),
+LibreWolf's UI by 365, Telegram draws non-stop to 1331. So: Terminator
+and LibreWolf unfrost at ~0.4-0.5 s, Telegram at ~1.5 s. A program still
+drawing (or never drawing) is unfrosted after CAP anyway.
+
+Closing: picom can't animate a closed window (every program here hides its
+window before destroying it, and to picom that is the same as xmonad hiding
+it for a workspace switch). This can tell them apart: xmonad marks a window
+it hides iconic first (WM_STATE), a closing program doesn't. So where a
+window xmonad managed closes, a frost puff appears: a short-lived pane in
+the frost tint that picom blurs what lies under (picom.conf, by its class
+xm-puff), fading out over PUFF seconds while the neighbours move in.
+Measured with a close log: Terminator, Telegram, LibreWolf all hide first.
+
+xmonad marks windows only while this runs (it owns the _XM_LOADING_WATCHER
+selection, which X frees when it exits), so a crash can't leave windows
+frosted for good; on start it also clears marks a crashed copy left.
+Waits on X's events: no polling, nothing to do while no window opens.
+
+    XM_LOADING_DEBUG=1 xm-loading    log every event with its time to stderr
+"""
+import ctypes
+import os
+import select
+import sys
+import time
+
+FULL, NONE = 0.90, 0.99   # the opacity band frost.glsl draws as frost
+FADE = 0.25   # seconds the frost takes to fade away
+FRAME = 1 / 60
+MIN = 0.3     # seconds every window stays frosted: no blink of frost
+QUIET = 0.15  # seconds without drawing that mean "drawn"
+CAP = 2.0     # seconds a window may stay frosted
+PUFF = 0.25   # seconds the frost puff of a closed window takes to fade out
+PUFF_START = 0.88   # its opacity at first: below frost.glsl's 0.90-0.99 band
+PUFF_TINT = (0.96, 0.95, 0.98, 0.45)   # frost.glsl's lavender white, 45% over the blur
+NOT_PUFFED = {b"xm-keys"}   # the help window goes as you let go: no puff
+DEBUG = bool(os.environ.get("XM_LOADING_DEBUG"))
+
+P, L, I, U = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
+CREATE_NOTIFY, DESTROY_NOTIFY, UNMAP_NOTIFY, MAP_NOTIFY, CONFIGURE_NOTIFY = 16, 17, 18, 19, 22
+WM_STATE_ICONIC = 3   # what xmonad sets on a window it hides (workspace, fullscreen)
+TRUE_COLOR, CW_BACK_PIXEL, CW_BORDER_PIXEL, CW_OVERRIDE_REDIRECT, CW_COLORMAP = 4, 1 << 1, 1 << 3, 1 << 9, 1 << 13
+SUBSTRUCTURE_NOTIFY = 1 << 19
+XA_CARDINAL = 6
+DAMAGE_REPORT_RAW_RECTANGLES = 0   # every drawing: only kept until the first paint
+
+
+class XAnyEvent(ctypes.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("event", L), ("window", L)]
+
+
+class XCreateWindowEvent(ctypes.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("parent", L), ("window", L),
+                ("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I),
+                ("override_redirect", I)]
+
+
+class XConfigureEvent(ctypes.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("event", L), ("window", L),
+                ("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I),
+                ("above", L), ("override_redirect", I)]
+
+
+class XWindowAttributes(ctypes.Structure):
+    _fields_ = [("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I), ("depth", I),
+                ("visual", P), ("root", L), ("c_class", I), ("bit_gravity", I), ("win_gravity", I),
+                ("backing_store", I), ("backing_planes", L), ("backing_pixel", L), ("save_under", I),
+                ("colormap", L), ("map_installed", I), ("map_state", I), ("all_event_masks", ctypes.c_long),
+                ("your_event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+                ("override_redirect", I), ("screen", P)]
+
+
+class XSetWindowAttributes(ctypes.Structure):
+    _fields_ = [("background_pixmap", L), ("background_pixel", L), ("border_pixmap", L),
+                ("border_pixel", L), ("bit_gravity", I), ("win_gravity", I), ("backing_store", I),
+                ("backing_planes", L), ("backing_pixel", L), ("save_under", I),
+                ("event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+                ("override_redirect", I), ("colormap", L), ("cursor", L)]
+
+
+class XVisualInfo(ctypes.Structure):
+    _fields_ = [("visual", P), ("visualid", L), ("screen", I), ("depth", I), ("c_class", I),
+                ("red_mask", L), ("green_mask", L), ("blue_mask", L), ("colormap_size", I), ("bits_per_rgb", I)]
+
+
+class XClassHint(ctypes.Structure):
+    _fields_ = [("res_name", ctypes.c_char_p), ("res_class", ctypes.c_char_p)]
+
+
+class XRectangle(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_short), ("y", ctypes.c_short),
+                ("width", ctypes.c_ushort), ("height", ctypes.c_ushort)]
+
+
+class XDamageNotifyEvent(ctypes.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("drawable", L),
+                ("damage", L), ("level", I), ("more", I), ("timestamp", L),
+                ("area", XRectangle), ("geometry", XRectangle)]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [("type", I), ("xany", XAnyEvent), ("xcreatewindow", XCreateWindowEvent),
+                ("xconfigure", XConfigureEvent), ("xdamage", XDamageNotifyEvent), ("pad", ctypes.c_long * 24)]
+
+
+x11 = ctypes.CDLL("libX11.so.6")
+xdamage = ctypes.CDLL("libXdamage.so.1")
+for lib, name, res, args in [
+    (x11, "XOpenDisplay", P, [ctypes.c_char_p]),
+    (x11, "XDefaultRootWindow", L, [P]),
+    (x11, "XInternAtom", L, [P, ctypes.c_char_p, I]),
+    (x11, "XSelectInput", I, [P, L, ctypes.c_long]),
+    (x11, "XCreateSimpleWindow", L, [P, L, I, I, U, U, U, L, L]),
+    (x11, "XSetSelectionOwner", I, [P, L, L, L]),
+    (x11, "XGetSelectionOwner", L, [P, L]),
+    (x11, "XGetWindowProperty", I, [P, L, L, ctypes.c_long, ctypes.c_long, I, L,
+                                    ctypes.POINTER(L), ctypes.POINTER(I), ctypes.POINTER(L),
+                                    ctypes.POINTER(L), ctypes.POINTER(P)]),
+    (x11, "XDeleteProperty", I, [P, L, L]),
+    (x11, "XChangeProperty", I, [P, L, L, L, I, I, P, I]),
+    (x11, "XFree", I, [P]),
+    (x11, "XQueryTree", I, [P, L, ctypes.POINTER(L), ctypes.POINTER(L), ctypes.POINTER(P),
+                            ctypes.POINTER(U)]),
+    (x11, "XConnectionNumber", I, [P]),
+    (x11, "XPending", I, [P]),
+    (x11, "XNextEvent", I, [P, ctypes.POINTER(XEvent)]),
+    (x11, "XFlush", I, [P]),
+    (x11, "XSync", I, [P, I]),
+    (x11, "XSetErrorHandler", P, [P]),
+    (x11, "XDefaultScreen", I, [P]),
+    (x11, "XMatchVisualInfo", I, [P, I, I, I, P]),
+    (x11, "XCreateColormap", L, [P, L, P, I]),
+    (x11, "XCreateWindow", L, [P, L, I, I, U, U, U, I, U, P, ctypes.c_ulong, P]),
+    (x11, "XDestroyWindow", I, [P, L]),
+    (x11, "XMapRaised", I, [P, L]),
+    (x11, "XSetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
+    (x11, "XGetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
+    (x11, "XGetWindowAttributes", I, [P, L, ctypes.POINTER(XWindowAttributes)]),
+    (xdamage, "XDamageQueryExtension", I, [P, ctypes.POINTER(I), ctypes.POINTER(I)]),
+    (xdamage, "XDamageCreate", L, [P, L, I]),
+    (xdamage, "XDamageDestroy", None, [P, L]),
+]:
+    getattr(lib, name).restype = res
+    getattr(lib, name).argtypes = args
+
+# windows vanish between an event and our request: X errors are expected, not fatal
+ERROR_HANDLER = ctypes.CFUNCTYPE(I, P, P)(lambda _d, _e: 0)
+x11.XSetErrorHandler(ctypes.cast(ERROR_HANDLER, P))
+
+T0 = time.monotonic()
+
+
+def log(*a):
+    if DEBUG:
+        print(f"{(time.monotonic() - T0) * 1000:8.1f} ms", *a, file=sys.stderr, flush=True)
+
+
+class Watcher:
+    def __init__(self, dpy):
+        self.dpy = dpy
+        self.root = x11.XDefaultRootWindow(dpy)
+        self.mark = x11.XInternAtom(dpy, b"_XM_LOADING", 0)
+        self.opacity = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_OPACITY", 0)
+        self.damage_of = {}   # window -> damage object, from its creation
+        self.frosted = {}     # window -> [shown, last paint or None]
+        self.fading = {}      # window -> when its fade started
+        self.managed = {}     # shown window xmonad manages -> (x, y, width, height) with border
+        self.puffs = {}       # frost puff window -> when it appeared
+        self.wm_state = x11.XInternAtom(dpy, b"WM_STATE", 0)
+        self.argb = XVisualInfo()
+        if not x11.XMatchVisualInfo(dpy, x11.XDefaultScreen(dpy), 32, TRUE_COLOR, ctypes.byref(self.argb)):
+            self.argb = None   # no see-through windows: no puffs
+        else:
+            self.colormap = x11.XCreateColormap(dpy, self.root, self.argb.visual, 0)
+        base, err = I(), I()
+        if not xdamage.XDamageQueryExtension(dpy, ctypes.byref(base), ctypes.byref(err)):
+            sys.exit("xm-loading: the X server has no Damage extension")
+        self.damage_event = base.value   # + XDamageNotify (0)
+
+    def own_selection(self):
+        """xmonad marks windows only while someone owns this."""
+        sel = x11.XInternAtom(self.dpy, b"_XM_LOADING_WATCHER", 0)
+        if x11.XGetSelectionOwner(self.dpy, sel):
+            return False   # another copy runs
+        win = x11.XCreateSimpleWindow(self.dpy, self.root, -10, -10, 1, 1, 0, 0, 0)
+        x11.XSetSelectionOwner(self.dpy, sel, win, 0)
+        return x11.XGetSelectionOwner(self.dpy, sel) == win
+
+    def marked(self, w):
+        typ, fmt, n, after, data = L(), I(), L(), L(), P()
+        ok = x11.XGetWindowProperty(self.dpy, w, self.mark, 0, 1, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
+                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
+        if data:
+            x11.XFree(data)
+        return ok == 0 and typ.value != 0
+
+    def state(self, w):
+        """WM_STATE: 1 normal (xmonad shows it), 3 iconic (xmonad hid it), None."""
+        typ, fmt, n, after, data = L(), I(), L(), L(), P()
+        ok = x11.XGetWindowProperty(self.dpy, w, self.wm_state, 0, 1, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
+                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
+        value = ctypes.cast(data, ctypes.POINTER(ctypes.c_long))[0] if ok == 0 and data and n.value else None
+        if data:
+            x11.XFree(data)
+        return value
+
+    def track(self, w):
+        """Remembers where a window xmonad shows is, for its puff on closing."""
+        a, hint = XWindowAttributes(), XClassHint()
+        if self.state(w) != 1 or not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)) or a.override_redirect:
+            return
+        if x11.XGetClassHint(self.dpy, w, ctypes.byref(hint)) and hint.res_name in NOT_PUFFED:
+            return
+        b = a.border_width
+        self.managed[w] = (a.x, a.y, a.width + 2 * b, a.height + 2 * b)
+
+    def puff(self, geometry):
+        """A frost pane where a window closed, faded out by puff_step."""
+        if not self.argb:
+            return
+        x, y, w, h = geometry
+        r, g, b, alpha = PUFF_TINT
+        at = XSetWindowAttributes()
+        at.colormap, at.border_pixel, at.override_redirect = self.colormap, 0, 1
+        at.background_pixel = (int(alpha * 255) << 24 | int(r * alpha * 255) << 16
+                               | int(g * alpha * 255) << 8 | int(b * alpha * 255))   # premultiplied
+        win = x11.XCreateWindow(self.dpy, self.root, x, y, max(1, w), max(1, h), 0, 32, 1, self.argb.visual,
+                                CW_BACK_PIXEL | CW_BORDER_PIXEL | CW_OVERRIDE_REDIRECT | CW_COLORMAP,
+                                ctypes.byref(at))
+        hint = XClassHint(b"xm-puff", b"xm-puff")
+        x11.XSetClassHint(self.dpy, win, ctypes.byref(hint))
+        self.set_opacity(win, PUFF_START)
+        x11.XMapRaised(self.dpy, win)
+        x11.XFlush(self.dpy)
+        self.puffs[win] = time.monotonic()
+        log(f"puff {win:#x} at {x},{y} {w}x{h}")
+
+    def set_opacity(self, w, opacity):
+        value = (ctypes.c_long * 1)(int(opacity * 0xffffffff))
+        x11.XChangeProperty(self.dpy, w, self.opacity, XA_CARDINAL, 32, 0, value, 1)
+
+    def puff_step(self, win, now):
+        t = (now - self.puffs[win]) / PUFF
+        if t >= 1:
+            del self.puffs[win]
+            x11.XDestroyWindow(self.dpy, win)
+        else:
+            self.set_opacity(win, PUFF_START * (1 - t) ** 2)   # easing out, as the frost does
+        x11.XFlush(self.dpy)
+
+    def forget(self, w):
+        damage = self.damage_of.pop(w, None)
+        if damage:
+            xdamage.XDamageDestroy(self.dpy, damage)
+
+    def unfrost(self, w, why, fade=True):
+        """Fades the frost away (or ends it at once: fade=False)."""
+        self.frosted.pop(w, None)
+        self.forget(w)
+        log(f"unfrost {w:#x}: {why}")
+        if fade:
+            self.fading[w] = time.monotonic()
+        else:
+            self.clear(w)
+
+    def clear(self, w):
+        self.fading.pop(w, None)
+        x11.XDeleteProperty(self.dpy, w, self.mark)
+        x11.XDeleteProperty(self.dpy, w, self.opacity)   # a normal window again
+        x11.XFlush(self.dpy)
+
+    def fade_step(self, w, now):
+        t = (now - self.fading[w]) / FADE
+        if t >= 1:
+            self.clear(w)
+            log(f"  faded {w:#x}")
+            return
+        f = (1 - t) ** 2   # easing out: quick at first, gently at the end
+        self.set_opacity(w, NONE - (NONE - FULL) * f)
+        x11.XFlush(self.dpy)
+
+    def clear_stale(self):
+        """Marks left by a copy that died: off every top-level window."""
+        root, parent, kids, n = L(), L(), P(), U()
+        if x11.XQueryTree(self.dpy, self.root, ctypes.byref(root), ctypes.byref(parent),
+                          ctypes.byref(kids), ctypes.byref(n)) and kids:
+            for w in ctypes.cast(kids, ctypes.POINTER(L))[:n.value]:
+                if self.marked(w):
+                    self.unfrost(w, "left by an earlier copy", fade=False)
+                self.track(w)   # already open: puffs when it closes too
+            x11.XFree(kids)
+
+    def handle(self, ev):
+        t = ev.type
+        if t == CREATE_NOTIFY:
+            c = ev.xcreatewindow
+            if c.parent == self.root and not c.override_redirect:
+                # from its creation: a paint right after it is shown is queued
+                # behind the MapNotify, so it isn't missed
+                self.damage_of[c.window] = xdamage.XDamageCreate(self.dpy, c.window, DAMAGE_REPORT_RAW_RECTANGLES)
+        elif t == CONFIGURE_NOTIFY:
+            c = ev.xconfigure
+            if c.window in self.managed:
+                b = c.border_width
+                self.managed[c.window] = (c.x, c.y, c.width + 2 * b, c.height + 2 * b)
+        elif t == MAP_NOTIFY:
+            w = ev.xany.window
+            if w not in self.puffs:
+                self.track(w)
+            if w in self.damage_of:
+                if self.marked(w):
+                    self.frosted[w] = [time.monotonic(), None]
+                    log(f"frosted {w:#x}")
+                else:
+                    self.forget(w)   # not ours to watch: no reports of its drawing
+        elif t == self.damage_event:
+            d = ev.xdamage
+            w, a = d.drawable, d.area
+            if w in self.frosted and a.x >= 0 and a.y >= 0:   # inside: the program drew
+                self.frosted[w][1] = time.monotonic()
+                log(f"  paint {w:#x}: {a.width}x{a.height} at {a.x},{a.y}")
+            elif w in self.frosted:
+                log(f"  skip {w:#x}: {a.width}x{a.height} at {a.x},{a.y} (shown, with the border)")
+        elif t in (DESTROY_NOTIFY, UNMAP_NOTIFY):
+            w = ev.xany.window
+            if t == UNMAP_NOTIFY and w in self.managed and not ev.xany.send_event:
+                geometry = self.managed.pop(w)
+                if self.state(w) != WM_STATE_ICONIC:   # the program closed it, xmonad didn't hide it
+                    self.puff(geometry)
+            elif t == DESTROY_NOTIFY and w in self.managed:   # gone while shown: closed too
+                self.puff(self.managed.pop(w))
+            if t == UNMAP_NOTIFY and w in self.frosted:
+                # hidden before it painted (another workspace): no mark left
+                # to come back frosted with nobody watching it
+                self.unfrost(w, "hidden while frosted", fade=False)
+            elif t == UNMAP_NOTIFY and w in self.fading:
+                self.clear(w)
+            elif t == DESTROY_NOTIFY:
+                self.frosted.pop(w, None)
+                self.fading.pop(w, None)
+                self.forget(w)
+
+    def run(self):
+        x11.XSelectInput(self.dpy, self.root, SUBSTRUCTURE_NOTIFY)
+        if not self.own_selection():
+            log("another copy runs")
+            return
+        self.clear_stale()
+        x11.XSync(self.dpy, 0)
+        fd = x11.XConnectionNumber(self.dpy)
+        ev = XEvent()
+        while True:
+            while x11.XPending(self.dpy):
+                x11.XNextEvent(self.dpy, ctypes.byref(ev))
+                self.handle(ev)
+            now = time.monotonic()
+            for w in list(self.fading):
+                self.fade_step(w, now)
+            for w in list(self.puffs):
+                self.puff_step(w, now)
+            for w, due in list(self.due().items()):
+                if now >= due:
+                    shown, last = self.frosted[w]
+                    self.unfrost(w, f"drawn, quiet since {(last - shown) * 1000:.0f} ms" if last
+                                 and now < shown + CAP else f"cap: {CAP:g} s")
+            wait = min(self.due().values(), default=now + 3600) - now
+            if self.fading or self.puffs:
+                wait = min(wait, FRAME)
+            select.select([fd], [], [], max(0.0, wait))
+
+    def due(self):
+        """When each frosted window unfrosts unless it draws again: MIN after
+        shown and QUIET after its last paint; CAP after shown at the latest."""
+        return {w: min(shown + CAP, max(shown + MIN, last + QUIET) if last else shown + CAP)
+                for w, (shown, last) in self.frosted.items()}
+
+
+def main():
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        sys.exit("xm-loading: cannot open the X display")
+    Watcher(dpy).run()
+
+
+if __name__ == "__main__":
+    main()

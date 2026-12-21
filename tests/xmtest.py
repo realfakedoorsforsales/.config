@@ -223,7 +223,7 @@ class Window:
     """A stand-in program window (see xclient.py)."""
 
     def __init__(self, x, cls="TestWindow", dialog=False, fullscreen_at_map=False,
-                 size="400x300", colour="808080", paint_delay=None, argb=False):
+                 size="400x300", colour="808080", paint_delay=None, argb=False, keep_painting=0):
         args = ["python3", str(TESTS / "xclient.py"), "--class", cls, "--size", size,
                 "--colour", colour]
         if dialog:
@@ -234,6 +234,8 @@ class Window:
             args += ["--paint-delay", str(paint_delay)]
         if argb:
             args.append("--argb")
+        if keep_painting:
+            args += ["--keep-painting", str(keep_painting)]
         self.x = x
         self.proc = subprocess.Popen(args, env={**x.env, "DISPLAY": x.display},
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -244,10 +246,12 @@ class Window:
         self.proc.stdin.flush()
         self.proc.stdout.readline()
 
-    def close(self):
+    def close(self, hide_first=False):
+        """hide_first: like a program quitting (Terminator, Telegram and
+        LibreWolf all hide their window, then destroy it)."""
         if self.proc.poll() is None:
             try:
-                self.proc.stdin.write("quit\n")
+                self.proc.stdin.write("close\n" if hide_first else "quit\n")
                 self.proc.stdin.flush()
                 self.proc.wait(3)
             except (BrokenPipeError, subprocess.TimeoutExpired):

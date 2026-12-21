@@ -8,7 +8,7 @@ import unittest
 from PIL import ImageGrab
 
 from live_screen import MAGENTA, VIDEO, near, pixels
-from xmtest import LOG_STUB, SCREEN, TESTS, Sandbox, Window, Xmonad, Xvfb, bindings, wait_for, xdotool_key
+from xmtest import BIN, LOG_STUB, SCREEN, TESTS, Sandbox, Window, Xmonad, Xvfb, bindings, wait_for, xdotool_key
 
 FOCUSED, UNFOCUSED = (0xC6, 0x78, 0xDD), (0x3B, 0x3B, 0x3B)
 # xmonad.hs starts these 2 s after login ("sleep 2; ..."): they can land in any test
@@ -16,8 +16,10 @@ LATE_STARTUP = {"xm-tray raise", "copyq"}
 
 
 class XmonadCase(unittest.TestCase):
+    real = ()   # repo scripts that run for real in this class's sandbox
+
     def setUp(self):
-        self.sb = Sandbox()
+        self.sb = Sandbox(real=self.real)
         self.addCleanup(self.sb.cleanup)
         self.x = Xvfb(self.sb)
         self.addCleanup(self.x.stop)
@@ -105,6 +107,17 @@ class Tiling(XmonadCase):
         wait_for(lambda: self.x.desktop_of(w.id) == 1, what="window taken to workspace 2")
         self.assertEqual(self.x.current_ws(), 1)
         self.assertTrue(w.mapped())
+
+    def test_programs_cannot_choose_their_workspace(self):
+        """Firefox's session restore asked to go to the 9th workspace and
+        went there: a window stays where it opened."""
+        w = self.window(cls="firefox_firefox")
+        self.x._run("xdotool", "set_desktop_for_window", str(w.id), "8")   # what Firefox sends
+        time.sleep(0.4)
+        self.assertEqual(self.x.desktop_of(w.id), 0)
+        self.assertTrue(w.mapped())
+        self.x._run("xdotool", "set_desktop", "2")   # the bar's workspace clicks still work
+        wait_for(lambda: self.x.current_ws() == 2, what="workspace 3 from a bar click")
 
     def test_dialogs_float_in_the_middle(self):
         self.window(cls="Main")
@@ -326,6 +339,173 @@ class HeldCheatSheet(XmonadCase):
         time.sleep(0.3)
         starts = [c for c in self.sb.calls() if c.startswith("xm-keys-hold")]
         self.assertEqual(len(starts), 1, starts)
+
+
+FROST = "3865470565"   # _NET_WM_WINDOW_OPACITY at full frost: 0.90, frost.glsl's band starts there
+
+
+class FrostedPlaceholder(XmonadCase):
+    """New windows stay frosted (marked for picom) until the program first
+    draws into them: no empty bordered tile while it starts."""
+    def start_watcher(self):
+        """The real one, by path: what xmonad's own start-up runs is a
+        logging stub here, so each test decides whether a watcher runs."""
+        proc = self.sb.popen(str(BIN / "xm-loading"))
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        time.sleep(0.5)
+        return proc
+
+    def marks(self, w):
+        return self.x.prop(w.id, "_XM_LOADING"), self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY")
+
+    def frost_time(self, **kw):
+        """Seconds from starting the program until its frost goes (the
+        start includes the stand-in's own ~0.2 s to show its window)."""
+        start = time.monotonic()
+        w = self.window(cls="Slow", **kw)
+        self.assertEqual(self.marks(w), ("1", FROST), "not frosted while it loads")
+        wait_for(lambda: self.marks(w) == (None, None), 4, what="the frost to go")
+        return time.monotonic() - start
+
+    def test_a_fast_program_stays_frosted_the_minimum(self):
+        """Terminator draws within 3 ms: ending the frost at the first paint
+        made a blink of it."""
+        self.start_watcher()
+        took = self.frost_time(paint_delay=0)
+        self.assertGreaterEqual(took, 0.55, "less than the minimum and the fade: a blink of frost")
+        self.assertLess(took, 1.2)
+
+    def test_frosted_until_drawn_then_quiet(self):
+        self.start_watcher()
+        took = self.frost_time(paint_delay=800)
+        self.assertGreaterEqual(took, 1.2, "unfrosted before the program drew (and went quiet)")
+        self.assertLess(took, 2.0, "not after the drawing: only at the 2 s cap")
+
+    def test_frosted_while_it_keeps_drawing(self):
+        """Telegram draws non-stop for 1.3 s as it starts: frosted till then."""
+        self.start_watcher()
+        took = self.frost_time(paint_delay=0, keep_painting=1000)
+        self.assertGreaterEqual(took, 1.4, "unfrosted while it was still drawing")
+        self.assertLess(took, 2.2, "not when it stopped drawing: only at the 2 s cap")
+
+    def test_the_frost_fades_away(self):
+        """From full frost (0.90) towards none (0.99) in steps, then a normal
+        window: no jump from frosted to sharp."""
+        self.start_watcher()
+        w = self.window(cls="Slow", paint_delay=0)
+        seen, end = [], time.monotonic() + 2
+        while time.monotonic() < end:
+            v = self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY")
+            if v is None:
+                break
+            if not seen or seen[-1] != int(v):
+                seen.append(int(v))
+        self.assertIsNone(self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY"), "never back to a normal window")
+        full, none = 0.90 * 0xffffffff, 0.99 * 0xffffffff
+        between = [v for v in seen if full + 1 < v <= none + 1]
+        self.assertGreaterEqual(len(between), 3, f"no fade, only {seen}")
+        self.assertEqual(between, sorted(between), "the frost came back during the fade")
+
+    def test_a_window_that_never_paints_unfrosts_after_2s(self):
+        self.start_watcher()
+        start = time.monotonic()
+        w = self.window(cls="Stuck", paint_delay=20000)
+        wait_for(lambda: self.marks(w) == (None, None), 4, what="the cap")
+        self.assertGreater(time.monotonic() - start, 1.8)
+
+    def test_hidden_before_its_paint_comes_back_unfrosted(self):
+        self.start_watcher()
+        w = self.window(cls="Slow", paint_delay=5000)
+        self.assertEqual(self.marks(w)[0], "1")
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.marks(w) == (None, None), 2, what="the mark cleared when hidden")
+        self.x.key("ctrl+alt+Left")
+        wait_for(lambda: w.mapped(), what="back")
+        self.assertEqual(self.marks(w), (None, None))
+
+    def test_xmonad_starts_the_watcher_on_every_start(self):
+        """Not spawnOnce: a restart (Alt+Q) brings back a watcher that died
+        (it went with the app it was started from once)."""
+        self.assertIn("xm-loading", self.sb.calls())
+        self.sb.clear_calls()
+        self.xm.restart()
+        wait_for(lambda: "xm-loading" in self.sb.calls(), 5, what="xm-loading after a restart")
+
+    def test_no_watcher_no_frost(self):
+        """xmonad marks only while xm-loading runs: nothing can stay frosted."""
+        w = self.window(cls="Slow", paint_delay=3000)
+        self.assertEqual(self.marks(w), (None, None))
+
+    def test_help_window_shows_at_once(self):
+        self.start_watcher()
+        w = self.window(cls="xm-keys", paint_delay=3000)
+        self.assertEqual(self.marks(w), (None, None))
+
+    def test_marks_left_by_a_crashed_watcher_are_cleared(self):
+        proc = self.start_watcher()
+        w = self.window(cls="Slow", paint_delay=20000)
+        proc.kill()
+        proc.wait(5)
+        self.assertEqual(self.marks(w)[0], "1")
+        self.start_watcher()
+        wait_for(lambda: self.marks(w) == (None, None), 2, what="the stale mark cleared on start")
+
+
+class ClosePuff(XmonadCase):
+    """Where a program closes its window, a frost puff (xm-loading) shows and
+    fades out; a window xmonad hides (workspace, behind fullscreen) has none."""
+
+    def setUp(self):
+        super().setUp()
+        proc = self.sb.popen(str(BIN / "xm-loading"))
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        time.sleep(0.5)
+
+    def puffs(self):
+        return self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout.split()
+
+    def saw_puff(self, action, within=0.4):
+        action()
+        end = time.monotonic() + within
+        while time.monotonic() < end:
+            if self.puffs():
+                return True
+        return False
+
+    def test_a_program_closing_its_window_puffs(self):
+        w = self.window(cls="Closing")
+        i = w.info()
+        self.assertTrue(self.saw_puff(lambda: w.close(hide_first=True)), "no puff where it closed")
+        p = self.x.info(int(self.puffs()[0]))
+        b = i["border"]
+        # x, y: the outer corner (where the border starts); the puff covers the border too
+        self.assertEqual((p["x"], p["y"], p["width"], p["height"]),
+                         (i["x"], i["y"], i["width"] + 2 * b, i["height"] + 2 * b), "not where it was")
+        wait_for(lambda: not self.puffs(), 1, what="the puff to fade and go")
+
+    def test_destroyed_while_shown_puffs_too(self):
+        w = self.window(cls="Closing")
+        self.assertTrue(self.saw_puff(w.close))
+
+    def test_switching_workspace_does_not_puff(self):
+        w = self.window(cls="Staying")
+        self.addCleanup(w.close)
+        self.assertFalse(self.saw_puff(lambda: self.x.key("ctrl+alt+Right")))
+        self.assertFalse(w.mapped())
+
+    def test_windows_hidden_behind_fullscreen_do_not_puff(self):
+        behind = self.window(cls="Behind")
+        self.addCleanup(behind.close)
+        video = self.window(cls="Video")
+        self.addCleanup(video.close)
+        self.assertFalse(self.saw_puff(lambda: video.fullscreen(True), within=0.6))
+        wait_for(lambda: not behind.mapped(), what="the window behind hidden")
+
+    def test_the_help_window_does_not_puff(self):
+        w = self.window(cls="xm-keys")
+        self.assertFalse(self.saw_puff(lambda: w.close(hide_first=True)))
 
 
 BRIGHTNESSCTL = LOG_STUB + """case "$*" in

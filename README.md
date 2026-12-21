@@ -35,9 +35,9 @@ xmonad/                    the XMonad environment
   xmobar/                  the bar: xmobarrc, icons/ (AMD and NVIDIA logos)
   bin/xm-*                 helper scripts (-> ~/.local/bin)
 config/                    other programs' settings (-> ~/.config, ~)
-  dunst/  picom/           pop-ups; vsync only, against screen tearing
+  dunst/  picom/           pop-ups; vsync against screen tearing, frost.glsl (frosted new windows)
   gammastep/               night light
-  terminator/              terminal colours: the desktop's black, purple, bright bar colours
+  terminator/              terminal colours: light, in the desktop's purples and colours
   autorandr/postswitch     after a monitor change: wallpaper, night light, bar, tray
   autostart/               keeps picom out of GNOME
   gtk-3.0/  gtk-4.0/       theme, icons, cursor, font for GTK apps (Yaru-magenta)
@@ -113,7 +113,15 @@ python3 tests/shoot_help.py
 
 ## Windows
 
-- New windows tile, tall layout first.
+- New windows open on the workspace you are on, always: no program has a workspace of
+  its own, and a program asking to move itself (Firefox's session restore) is ignored.
+- New windows tile, tall layout first. While the program starts, its window is frosted
+  glass from the first moment: what was under the window, blurred, under a light tint,
+  then the program's first drawing showing blurred through it, then the frost fades away (0.25 s) once the program has drawn
+  and paused 0.15 s; frosted at least 0.3 s (no blink), 2 s at most. Measured here:
+  Terminator and LibreWolf come out after about 0.4-0.5 s, Telegram after 1.5 s.
+- Closing a window: a frost puff where it was, blurring what is there and fading out
+  (0.25 s) while the other windows move in. Switching workspaces stays instant.
 - Every window has a 3 px border, bright purple when focused and dark grey otherwise;
   a 6 px gap separates windows and the screen edge, even when a window is alone.
 - Terminator and Claude ask for fullscreen when they open; here they tile.
@@ -137,6 +145,7 @@ python3 tests/shoot_help.py
 | `xm-volume`, `xm-brightness`, `xm-kbdlight` | change the level, show a pop-up with a progress bar |
 | `xm-events` | background listener: pop-ups for changes made elsewhere (other apps, firmware, charger, low battery, Wi-Fi, Bluetooth), CPU at 90 °C, the NVIDIA card awake on battery for a minute (with the programs using it); starts `xm-xwatch` |
 | `xm-xwatch` | keyboard layout pop-up; restores the clipboard when its app closes |
+| `xm-loading` | frosted new windows: once the program has drawn and paused (X's Damage reports; the one for showing the window, border included, doesn't count), 0.3 s minimum, 2 s maximum, fades the frost away by stepping the window's opacity from 0.90 to 0.99 (picom's `frost.glsl` draws that band as frost); where a program closes a window (not iconic: xmonad marks the windows it hides), a frost puff fading out; waits on X events, no polling; xmonad starts it on every (re)start |
 | `xm-dim` | dims after 5 min idle, unless a browser or video player plays, or a window covers a whole monitor (music alone doesn't stop it; Claude and Terminator, which keep a fullscreen flag while tiled, don't either) |
 | `xm-lock`, `xm-lock-image` | i3lock via xss-lock (also before suspend) on a blurred, darkened copy of the wallpaper; the screen goes off 30 s after locking; `xm-lock now` locks at once, even without xss-lock (Alt+L) |
 | `xm-media` | media keys: play/pause, next, previous, with a pop-up |
@@ -170,7 +179,7 @@ python3 tests/shoot_help.py
 tests/run
 ```
 
-About 117 tests, ~20 s (the first run also builds `xmonad.hs`, ~1 min). They never
+About 136 tests, ~25 s (the first run also builds `xmonad.hs`, ~1 min). They never
 touch your desktop: X tests start a hidden X server of their own (Xvfb), and every
 program that could reach your session (lock, pop-ups, bar, tray, apps, `pkill`) is
 replaced by a stub that only records what would have run.
@@ -192,12 +201,12 @@ replaced by a stub that only records what would have run.
 
 | File | Checks |
 |---|---|
-| `test_static.py` | shellcheck, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, the removed keys staying removed, the README's help-window picture showing the keys `xmonad.hs` has now, the help window drawing every key as keycaps (pairs on one line, balanced columns), settings you chose (picom, bar/tray match, the layout next to the clock, Terminator's colours, Claude pop-ups 30 s) |
-| `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, Alt+Tab through the windows, held Alt+/ starting one help window, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float |
+| `test_static.py` | shellcheck, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, the removed keys staying removed, the README's help-window picture showing the keys `xmonad.hs` has now, the help window drawing every key as keycaps (pairs on one line, balanced columns), settings you chose (picom, bar/tray match, the layout next to the clock, Terminator light and every colour readable on it, Claude pop-ups 30 s) |
+| `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, Alt+Tab through the windows, held Alt+/ starting one help window, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float, the frosted placeholder (0.3 s at least, until drawn and quiet, also while a program keeps drawing, 2 s at most, then a stepped fade; a puff where a program closes a window, none on a workspace switch, behind fullscreen or for the help window; programs can't move themselves to a workspace, when hidden, after a crashed watcher; nothing frosted without the watcher or for the help window) |
 | `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image |
 | `test_lock.py` | Alt+L with and without xss-lock, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, layout reset to gb, the sleep lock released before suspend |
 | `test_scripts.py` | `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the volume, Wi-Fi and Bluetooth caches, power profile on charger changes, do not disturb, media pop-ups, the keyboard layout stack (taps, Super held, a layout set elsewhere), `install.sh` into an empty home (every file in place, scripts gone from the repo removed) |
-| `test_perf.py` | CPU budgets: the help window while Alt+/ is held (one window, no flash after letting go), `xm-events` and `xm-xwatch` under 1% of a core, the bar scripts' own cost, nothing on the bar polling the NVIDIA card |
+| `test_perf.py` | CPU budgets: the help window while Alt+/ is held (one window, no flash after letting go), `xm-events` and `xm-xwatch` under 1% of a core, `xm-loading` idle, the bar scripts' own cost, nothing on the bar polling the NVIDIA card |
 
 </details>
 
@@ -207,10 +216,10 @@ replaced by a stub that only records what would have run.
 tests/run --live
 ```
 
-Opt-in, ~30 s, never run by `tests/run` or the push hook. They check what only your
+Opt-in, ~1 min, never run by `tests/run` or the push hook. They check what only your
 GPU and picom can show, and ask before starting (press Enter). Don't touch the
 keyboard or mouse meanwhile. Afterwards you are back on your workspace with the
-same window focused. Each check skips itself if it can't run (no picom or bar,
+same window focused and your layout, and no key is left held down. Each check skips itself if it can't run (no picom or bar,
 fewer than two empty workspaces, one wallpaper).
 
 <details>
@@ -222,6 +231,10 @@ fewer than two empty workspaces, one wallpaper).
 | smooth wallpaper fade | the next wallpaper fades in (at least 15 frames, no stall over 70 ms, the bar still running after), then yours fades back |
 | bar and tray: one see-through strip | reads the bar's top row: 85% black over the wallpaper, the tray the same |
 | Claude pop-ups stay | two test pop-ups: another app's closes after 2 s, Claude's stays (then both close) |
+| keyboard layout (Super+Space) | with your real gb/by/ru (Xvfb has one layout): a tap flips between the two latest, Super held walks further back; XKB's own toggle is off; your layout is put back |
+| help window | Alt+/ held: the keycap window shows on screen, drawn in the theme's purples, and closes on release |
+| Terminator colours | a Terminator for a few seconds: the light #f7f5fb background, the palette's red and green |
+| frosted placeholder | a window that draws after 1.5 s: the wallpaper under it frosted meanwhile, then the window itself after the fade, then on closing a frost puff (Xvfb's GL shows none of it) |
 | CPU use (`live_perf.py`) | the bar's scripts with the real programs (under 6% of a core; was ~31%), the running bar and `xm-events`, the idle NVIDIA card going to sleep within 30 s |
 | drawing the bar (`live_perf.py`) | Xorg + picom + xmobar for 10 s with the bar shown, 10 s with it hidden, then the bar back: drawing it once a second costs ~0.2% of a core, so it keeps its 1 s refresh |
 

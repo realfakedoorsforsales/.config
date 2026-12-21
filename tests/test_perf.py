@@ -120,6 +120,16 @@ class Pollers(unittest.TestCase):
         share = self.share("xm-events")
         self.assertLess(share, 0.01, f"xm-events uses {share:.1%} of a core")
 
+    def test_xm_loading_waits_without_polling(self):
+        """It waits on X's events: nothing to do while no window opens."""
+        sb = Sandbox(real=["xm-loading"])
+        self.addCleanup(sb.cleanup)
+        x = Xvfb(sb)
+        self.addCleanup(x.stop)
+        self.sb = sb
+        share = self.share("xm-loading")
+        self.assertLess(share, 0.002, f"xm-loading uses {share:.1%} of a core while idle")
+
     def test_xm_xwatch(self):
         x = Xvfb(self.sb)
         self.addCleanup(x.stop)

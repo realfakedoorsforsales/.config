@@ -37,6 +37,8 @@ if [[ ${1:-} == --live ]]; then
   echo "  - switch to two empty workspaces and open test windows there (magenta, dark green)" >&2
   echo "  - change the wallpaper to the next one and fade back to yours" >&2
   echo "  - show two test pop-ups" >&2
+  echo "  - switch the keyboard layout and back (pop-ups), hold Alt+/ for a moment" >&2
+  echo "  - open a Terminator and a slow window (frosted while it loads) for a few seconds" >&2
   echo "  - measure the CPU the bar and background scripts use (~1 min; the bar is hidden for 10 s)" >&2
   echo "then return you to this workspace. Don't touch the keyboard or mouse meanwhile." >&2
   if [[ -t 0 ]]; then

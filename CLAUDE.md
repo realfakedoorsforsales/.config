@@ -21,6 +21,8 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 - Every user-visible state change shows a dunst pop-up (top-right).
 - Never dim or lock while a video plays.
 - No confirmation dialogs (the power key acts at once).
+- Windows open on the current workspace: no per-program workspace rules, and
+  programs' own requests to move (_NET_WM_DESKTOP) are ignored.
 - Bar fields keep a fixed width (nothing jumps when the net speed changes).
 
 ## Layout

@@ -3,7 +3,8 @@
 Terminator, a dialog...). Prints its window id, then reads commands from
 stdin until it is closed:
     fullscreen on|off   ask the window manager, like a video player does
-    quit
+    close               hide the window, then destroy it: how programs quit
+    quit                destroy it while shown
 Options:
     --class NAME            WM_CLASS (instance and class)
     --dialog                _NET_WM_WINDOW_TYPE_DIALOG
@@ -17,6 +18,9 @@ Options:
                             video after a workspace switch
     --argb                  a 32-bit window with alpha, like LibreWolf and
                             Electron apps: see-through until it is painted
+    --keep-painting MS      after its first paint, paint again every 50 ms
+                            until MS after it was shown: like Telegram, which
+                            draws non-stop for over a second while it starts
 """
 import argparse
 import ctypes
@@ -55,6 +59,7 @@ for name, res, args in [
     ("XSendEvent", I, [P, L, I, ctypes.c_long, ctypes.POINTER(XEvent)]),
     ("XSync", I, [P, I]),
     ("XDestroyWindow", I, [P, L]),
+    ("XUnmapWindow", I, [P, L]),
     ("XCloseDisplay", I, [P]),
     ("XSetWindowBackgroundPixmap", I, [P, L, L]),
     ("XSelectInput", I, [P, L, ctypes.c_long]),
@@ -123,6 +128,7 @@ def main():
     ap.add_argument("--colour", default="808080")
     ap.add_argument("--paint-delay", type=float, default=None)
     ap.add_argument("--argb", action="store_true")
+    ap.add_argument("--keep-painting", type=float, default=0)
     a = ap.parse_args()
 
     dpy = x.XOpenDisplay(None)
@@ -172,6 +178,7 @@ def main():
     print(win, flush=True)
 
     paint_at = None   # when the next self-paint is due
+    keep_until = None   # --keep-painting: repaint until then
     xfd, pending, ev = x.XConnectionNumber(dpy), b"", XEvent()
     while True:
         wait = None if paint_at is None else max(0.0, paint_at - time.monotonic())
@@ -180,11 +187,12 @@ def main():
             x.XNextEvent(dpy, ctypes.byref(ev))
             if ev.xclient.type == EXPOSE and paint_at is None:
                 paint_at = time.monotonic() + a.paint_delay / 1000
+                keep_until = time.monotonic() + a.keep_painting / 1000
         if paint_at is not None and time.monotonic() >= paint_at:
             x.XSetForeground(dpy, gc, colour)
             x.XFillRectangle(dpy, win, gc, 0, 0, 10000, 10000)
             x.XFlush(dpy)
-            paint_at = None
+            paint_at = time.monotonic() + 0.05 if time.monotonic() < keep_until else None
         if 0 not in ready:
             continue
         chunk = os.read(0, 4096)
@@ -197,6 +205,12 @@ def main():
             if cmd[:1] == ["fullscreen"]:
                 ask_fullscreen(cmd[1] == "on")
                 print("ok", flush=True)
+            elif cmd[:1] == ["close"]:   # like a program quitting: hide, then destroy
+                x.XUnmapWindow(dpy, win)
+                x.XSync(dpy, 0)
+                x.XDestroyWindow(dpy, win)
+                x.XCloseDisplay(dpy)
+                return
             elif cmd[:1] == ["quit"]:
                 x.XDestroyWindow(dpy, win)
                 x.XCloseDisplay(dpy)

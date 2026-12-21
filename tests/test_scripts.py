@@ -501,6 +501,7 @@ class InstallScript(ScriptCase):
         "xmonad/bin/xm-kbd": ".local/bin/xm-kbd",
         "config/dunst/dunstrc": ".config/dunst/dunstrc",
         "config/picom/picom.conf": ".config/picom/picom.conf",
+        "config/picom/frost.glsl": ".config/picom/frost.glsl",
         "config/gammastep/config.ini": ".config/gammastep/config.ini",
         "config/terminator/config": ".config/terminator/config",
         "config/gtk-3.0/settings.ini": ".config/gtk-3.0/settings.ini",

@@ -3,25 +3,28 @@
 [keybindings]
 [profiles]
   [[default]]
-    # The desktop's colours: black like the bar, white text, the purple of the
-    # focused window border for the cursor, and the bar icons' bright set for
-    # the palette (normal 8 = the bar's colours, bright 8 a step lighter).
-    background_color = "#000000"
-    foreground_color = "#ffffff"
+    # Light, in the desktop's palette: a near-white with the purple border's
+    # tint, text in the theme's darkest purple, the mid purple for the cursor.
+    # The palette is the light-background version of the bar's colour family
+    # (the bar's own #7ee787, #f2cc60 are too pale to read on white); the
+    # bright 8 a step stronger. tests/test_static.py checks every colour
+    # stays readable on the background.
+    background_color = "#f7f5fb"
+    foreground_color = "#2b2340"
     cursor_color_default = False
-    cursor_bg_color = "#c678dd"
-    cursor_fg_color = "#000000"
+    cursor_bg_color = "#8f4e8b"
+    cursor_fg_color = "#f7f5fb"
     font = Ubuntu Sans Mono 14
     scrollback_lines = 5000
     disable_mousewheel_zoom = True
-    palette = "#3b3b3b:#ff7b72:#7ee787:#f2cc60:#79c0ff:#d2a8ff:#56d4dd:#cccccc:#666666:#ffa198:#aff5b4:#f8e3a1:#a5d6ff:#e2c5ff:#b3f0ff:#ffffff"
+    palette = "#2b2340:#cf222e:#1a7f37:#946300:#0969da:#8250df:#1b7c83:#8c8a99:#6e6a80:#a40e26:#116329:#7d4e00:#0550ae:#6639ba:#0f5f66:#4a4560"
     use_system_font = False
     bold_is_bright = True
     copy_on_selection = True
     title_hide_sizetext = True
     title_transmit_bg_color = "#5e5086"
     title_receive_bg_color = "#453a62"
-    title_inactive_bg_color = "#000000"
+    title_inactive_bg_color = "#e4e0ee"
     title_use_system_font = False
     title_font = Sans 14
 [layouts]

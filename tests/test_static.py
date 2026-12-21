@@ -186,6 +186,20 @@ class KeyBindings(unittest.TestCase):
                          "keys changed: run python3 tests/shoot_help.py")
 
 
+def luminance(hex_colour):
+    """WCAG relative luminance of "#rrggbb"."""
+    def channel(c):
+        c /= 255
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+    r, g, b = (int(hex_colour[i:i + 2], 16) for i in (1, 3, 5))
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b)
+
+
+def contrast(a, b):
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
 class ChosenSettings(unittest.TestCase):
     """Settings asked for in earlier chats, so a later edit can't undo them."""
 
@@ -220,16 +234,59 @@ class ChosenSettings(unittest.TestCase):
         self.assertNotRegex(between, r"%\w+%", "a field between the layout and the clock")
         self.assertLess(template.rindex("|"), template.index("%kbd%"), "after the last separator")
 
-    def test_terminator_uses_the_desktop_colours(self):
+    def test_frosted_placeholder_settings_agree(self):
+        """xmonad.hs starts a new window at full frost (opacity 0.90), the
+        watcher fades it through 0.99 to none, frost.glsl draws that band as
+        frost, and picom draws every window through frost.glsl."""
+        conf, hs, watcher = text("config/picom/picom.conf"), text("xmonad/xmonad.hs"), text("xmonad/bin/xm-loading")
+        shader = text("config/picom/frost.glsl")
+        full, none = (float(v) for v in re.search(r"FULL = ([\d.]+), NONE = ([\d.]+);", shader).groups())
+        self.assertEqual(tuple(map(float, re.search(r"FULL, NONE = ([\d.]+), ([\d.]+)", watcher).groups())), (full, none))
+        self.assertIn(f"[{int(full * 0xffffffff)}]", hs)
+        self.assertRegex(conf, r'(?m)^window-shader-fg = "frost.glsl";')
+        self.assertNotRegex(conf, r"(?m)^opacity-rule", "picom reads rules once: it would stick")
+        # blur only behind the closing puff, matched by its class (fixed at its creation)
+        self.assertRegex(conf, r'(?m)^blur-background-exclude = \[ "class_g != \'xm-puff\'" \];')
+        self.assertNotRegex(conf, r"(?m)^blur-background-fixed", "the puff's blur must fade with it")
+        self.assertIn("\"class_g = 'xm-puff'\"", conf)   # no shadow
+        puff_start = float(re.search(r"PUFF_START = ([\d.]+)", watcher).group(1))
+        self.assertLess(puff_start, full - 0.005, "the puff would be drawn as solid frost")
+        self.assertIn('XClassHint(b"xm-puff", b"xm-puff")', watcher)
+        self.assertIn("markLoading <> myManageHook", hs)
+        for prop in ("_XM_LOADING", "_NET_WM_WINDOW_OPACITY", "_XM_LOADING_WATCHER"):
+            self.assertIn(prop, watcher)
+        # on every xmonad (re)start, so Alt+Q brings back a watcher that died
+        self.assertRegex(hs, r'(?m)^  spawn "xm-loading"$')
+        self.assertNotIn("xm-loading", text("xmonad/bin/xm-events"))
+
+    def test_frost_shader_draws_other_windows_as_picom_does(self):
+        """Every window goes through frost.glsl: outside the frost band it
+        must hand over to picom's own drawing."""
+        shader = text("config/picom/frost.glsl")
+        self.assertIn("return default_post_processing(texture2D(tex, texcoord / size, 0));", shader)
+        bands = re.findall(r"if \(opacity >= (\w+) - [\d.]+ && opacity <= (\w+) \+ [\d.]+\)", shader)
+        self.assertEqual(bands, [("FULL", "NONE")], "only the frost band is drawn differently")
+
+    def test_terminator_is_light_and_readable(self):
+        """A light theme in the desktop's palette (asked for: "bright"), and
+        every colour readable on its background: the bar's own pale
+        #7ee787 / #f2cc60 wouldn't be."""
         conf = text("config/terminator/config")
         get = lambda k: re.search(rf'^\s*{k} = "(.*?)"', conf, re.M).group(1)
-        self.assertEqual(get("background_color"), "#000000")      # like the bar and pop-ups
-        self.assertEqual(get("cursor_bg_color"), "#c678dd")       # the focused border
+        bg, fg = get("background_color"), get("foreground_color")
+        self.assertGreater(luminance(bg), 0.85, "not a light background")
+        self.assertGreaterEqual(contrast(fg, bg), 7, "text")
+        self.assertEqual(get("cursor_bg_color"), "#8f4e8b")       # the theme's mid purple
+        self.assertEqual(get("title_transmit_bg_color"), "#5e5086")
         palette = get("palette").split(":")
         self.assertEqual(len(palette), 16)
-        bar = text("xmonad/xmobar/xmobarrc")
-        for colour in palette[1:4]:                               # red, green, yellow
-            self.assertIn(colour, bar, "the bar's own colours")
+        for i, colour in enumerate(palette):
+            if i in (7, 15):   # "white": greys, only needs to show at all
+                need = 3
+            else:
+                need = 4.5
+            with self.subTest(colour=i, value=colour):
+                self.assertGreaterEqual(contrast(colour, bg), need, "too pale on the background")
 
     def test_claude_popups_stay_30_seconds(self):
         conf = text("config/dunst/dunstrc")

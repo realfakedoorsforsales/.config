@@ -3,10 +3,16 @@ the pre-push hook). They look at what the hidden Xvfb can't show: picom
 drawing frames on your GPU, and the bar and tray as you see them.
 
 They work on two empty workspaces with their own stand-in windows, change
-the wallpaper to the next one and back, and show two test pop-ups; then they
-put back your workspace and focus. Don't touch the keyboard or mouse while
-they run.
+the wallpaper to the next one and back, show two test pop-ups, switch the
+keyboard layout and back, hold Alt+/ for a moment, open a Terminator and
+a slow window (frosted while it loads);
+then they put back your workspace, layout and focus. Don't touch the
+keyboard or mouse while they run.
 """
+import ctypes
+import importlib.machinery
+import importlib.util
+import sys
 import os
 import re
 import subprocess
@@ -17,7 +23,7 @@ from pathlib import Path
 
 from PIL import ImageGrab
 
-from xmtest import Screen, Window, wait_for
+from xmtest import BIN, Screen, Window, wait_for
 
 MAGENTA = (255, 0, 255)   # the window behind: must never be seen
 VIDEO = (16, 48, 32)      # the fullscreen "video"
@@ -33,6 +39,37 @@ def pixels(im):
     return [tuple(data[i:i + 3]) for i in range(0, len(data), 3)]
 
 
+def xtest(down, *keysyms):
+    """Presses (or releases, in reverse) keys by keycode through XTest.
+    xdotool looks a key up across all three layouts (it may type "/" on a
+    spare key xmonad never grabbed), and its --clearmodifiers once left
+    Shift held down."""
+    x11, xtst = ctypes.cdll.LoadLibrary("libX11.so.6"), ctypes.cdll.LoadLibrary("libXtst.so.6")
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XStringToKeysym.restype = ctypes.c_ulong
+    x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+    xtst.XTestFakeKeyEvent.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+    x11.XFlush.argtypes = x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    dpy = x11.XOpenDisplay(None)
+    for name in (keysyms if down else reversed(keysyms)):
+        code = name if isinstance(name, int) else x11.XKeysymToKeycode(dpy, x11.XStringToKeysym(name.encode()))
+        xtst.XTestFakeKeyEvent(dpy, code, int(down), 0)
+    x11.XFlush(dpy)
+    x11.XCloseDisplay(dpy)
+
+
+def release_test_keys():
+    """Lets go of every key X's test keyboard still holds (a held Shift made
+    every key press, yours too, a shifted one)."""
+    out = subprocess.run(["xinput", "query-state", "Virtual core XTEST keyboard"],
+                         capture_output=True, text=True).stdout
+    held = [int(k) for k in re.findall(r"key\[(\d+)\]=down", out)]
+    if held:
+        xtest(False, *held)
+    return held
+
+
 class Live(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -45,6 +82,8 @@ class Live(unittest.TestCase):
         for prog in ("picom", "xmobar"):
             if subprocess.run(["pgrep", "-x", prog], capture_output=True).returncode:
                 raise unittest.SkipTest(f"{prog} is not running")
+        release_test_keys()
+        cls.match_test_keyboard()
         cls.size = cls.screen_size()
         cls.home_ws = cls.s.current_ws()
         cls.home_focus = cls.s.window_id_prop("_NET_ACTIVE_WINDOW")
@@ -55,6 +94,7 @@ class Live(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        release_test_keys()
         cls.s._run("xdotool", "set_desktop", str(cls.home_ws))
         if cls.home_focus:
             cls.s._run("xdotool", "windowactivate", str(cls.home_focus))
@@ -62,6 +102,20 @@ class Live(unittest.TestCase):
         time.sleep(0.5)
         if not cls.bar_shown():
             subprocess.run(["xm-bar", "sync"])
+
+    @classmethod
+    def match_test_keyboard(cls):
+        """xdotool types through X's test keyboard, which has plain "us": X
+        hands the keyboard's layouts over to whichever device typed last, so
+        one xdotool key left you with one layout ("us" on the bar) until you
+        typed again. It gets your layouts and options too."""
+        q = dict(re.findall(r"^(\w+):\s+(.*)$", subprocess.run(["setxkbmap", "-query"], capture_output=True,
+                                                             text=True).stdout, re.M))
+        dev = subprocess.run(["xinput", "list", "--id-only", "Virtual core XTEST keyboard"],
+                             capture_output=True, text=True).stdout.strip()
+        if dev and "layout" in q:
+            subprocess.run(["setxkbmap", "-device", dev, "-layout", q["layout"],
+                            "-variant", q.get("variant", ""), "-option", "", "-option", q.get("options", "")])
 
     @classmethod
     def bar_shown(cls):
@@ -80,7 +134,10 @@ class Live(unittest.TestCase):
         return [ws for ws in range(9) if ws not in used]
 
     def go(self, ws):
-        self.s.key(f"alt+{ws + 1}")
+        """Straight to a workspace, through xmonad's EWMH support (the same
+        switch as the keys; Alt+1..9 are gone, and Ctrl+Alt+arrows would
+        pass through the workspaces in between)."""
+        self.s._run("xdotool", "set_desktop", str(ws))
         wait_for(lambda: self.s.current_ws() == ws, what=f"workspace {ws + 1}")
 
     def grab(self, box):
@@ -154,6 +211,7 @@ class WallpaperFade(Live):
         self.addCleanup(subprocess.run, ["xm-wallpaper", original])   # fades back
         subprocess.run(["xm-wallpaper-fade", "--warm"])   # as at login: copies ready
         self.go(self.ws_test)   # empty: only the wallpaper in the middle
+        time.sleep(0.5)         # the switch repaints first: not a fade frame
         w, h = self.size
         box = (w // 2 - 100, h // 2 - 1, w // 2 + 100, h // 2 + 1)
         frames = self.record(box, lambda: subprocess.run(["xm-wallpaper", "next"]), after=0.3)
@@ -189,18 +247,24 @@ class BarAndTray(Live):
         y_bar, y_above = bar["y"], bar["y"] - 3
         shade = 1 - 217 / 255                            # xmobarrc alpha: 85% black
 
+        def mean(x, y, n=12):
+            px = [img.getpixel((x + i, y))[:3] for i in range(n)]
+            return tuple(sum(c) / n for c in zip(*px))
+
         def check(xs, what):
+            # 12 px averages: a textured wallpaper (pebbles) differs pixel by
+            # pixel between the bar's row and the row 3 px above it
             off = []
             for x in xs:
-                above, got = img.getpixel((x, y_above))[:3], img.getpixel((x, y_bar))[:3]
-                want = tuple(round(c * shade) for c in above)
+                above, got = mean(x, y_above), mean(x, y_bar)
+                want = tuple(c * shade for c in above)
                 if not near(got, want, 8):
-                    off.append(f"x={x}: {got}, expected ~{want} over {above}")
-            # a stray pixel may still be text or an icon edge: most must match
+                    off.append(f"x={x}: {tuple(map(round, got))}, expected ~{tuple(map(round, want))}")
+            # a stray span may still be text or an icon edge: most must match
             self.assertLessEqual(len(off), len(xs) // 5, f"{what} is not 85% black over the wallpaper:\n"
                                  + "\n".join(off[:8]))
-        check(range(bar["x"] + 20, tray["x"] - 10, 17), "bar")
-        check(range(tray["x"] + 2, tray["x"] + tray["width"] - 2, 3), "tray")
+        check(range(bar["x"] + 20, tray["x"] - 22, 17), "bar")
+        check(range(tray["x"] + 2, tray["x"] + tray["width"] - 14, 6), "tray")
 
 
 class ClaudePopups(Live):
@@ -223,6 +287,160 @@ class ClaudePopups(Live):
         time.sleep(3.5)
         self.assertEqual(self.displayed(), before + 1, "expected only Claude's pop-up still showing")
 
+
+def load_xm_kbd():
+    """xm-kbd as a module: its libX11 calls read and set the layout."""
+    loader = importlib.machinery.SourceFileLoader("xm_kbd", str(BIN / "xm-kbd"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_kbd", loader))
+    sys.dont_write_bytecode = True
+    loader.exec_module(mod)
+    return mod
+
+
+class KeyboardLayout(Live):
+    """Super+Space (xm-kbd) with your real gb/by/ru: Xvfb holds only one
+    layout, so this is the only place the switch itself is seen."""
+
+    def setUp(self):
+        self.kbd = load_xm_kbd()
+        x = self.kbd.x11
+        self.dpy = x.XOpenDisplay(None)
+        ints = [ctypes.c_int() for _ in range(3)] + [ctypes.c_int(1), ctypes.c_int(0)]
+        x.XkbQueryExtension(self.dpy, *map(ctypes.byref, ints))
+        if self.kbd.layout_count() < 3:
+            self.skipTest("fewer than three keyboard layouts")
+        xtest(True, "Shift_L"); xtest(False, "Shift_L")   # the layouts in use: the test keyboard's (yours)
+        wait_for(lambda: self.groups() >= 3, what="three layouts in the keymap")
+        stack = Path(self.kbd.STACK)
+        saved = stack.read_text() if stack.exists() else None
+        group = self.group()
+        # your layout and stack back, whatever happens
+        self.addCleanup(lambda: stack.write_text(saved) if saved is not None else stack.unlink(missing_ok=True))
+        self.addCleanup(self.set_group, group)
+        self.addCleanup(xtest, False, "Super_L")
+
+    def groups(self):
+        out = subprocess.run(["xkbcomp", "-w", "0", self.s.display, "-"], capture_output=True, text=True).stdout
+        return len(re.findall(r"name\[group\d\]", out))
+
+    def group(self):
+        state = self.kbd.XkbStateRec()
+        self.kbd.x11.XkbGetState(self.dpy, self.kbd.XKB_USE_CORE_KBD, ctypes.byref(state))
+        return state.group
+
+    def set_group(self, g):
+        self.kbd.x11.XkbLockGroup(self.dpy, self.kbd.XKB_USE_CORE_KBD, g)
+        self.kbd.x11.XSync(self.dpy, 0)
+        wait_for(lambda: self.group() == g, what=f"layout {g + 1}")
+
+    def kbd_next(self):
+        subprocess.run(["xm-kbd", "next"], timeout=15)
+
+    def test_xkb_no_longer_toggles_on_its_own(self):
+        out = subprocess.run(["setxkbmap", "-query"], capture_output=True, text=True).stdout
+        self.assertNotIn("grp:", out, "XKB's own Super+Space toggle is back: Super+Space would switch twice")
+
+    def test_a_tap_flips_between_the_two_latest(self):
+        self.set_group(0)
+        Path(self.kbd.STACK).write_text("0 2 1\n")       # gb, then ru used last
+        self.kbd_next()
+        self.assertEqual(self.group(), 2, "a tap goes back to the last used (ru), not the next (by)")
+        self.kbd_next()
+        self.assertEqual(self.group(), 0)
+
+    def test_held_super_walks_further_back(self):
+        self.set_group(0)
+        Path(self.kbd.STACK).write_text("0 2 1\n")
+        xtest(True, "Super_L")
+        first = subprocess.Popen(["xm-kbd", "next"])     # stays while Super is down
+        wait_for(lambda: self.group() == 2, what="the first step (ru)")
+        self.kbd_next()                                   # Space again, Super still down
+        wait_for(lambda: self.group() == 1, what="one further back (by)")
+        xtest(False, "Super_L")
+        first.wait(5)
+        self.assertEqual(self.group(), 1)
+        self.assertEqual(Path(self.kbd.STACK).read_text().split()[0], "1", "the one kept is on top")
+
+
+class HelpWindow(Live):
+    """Alt+/ held: the keycap window, centred and in front; gone on release."""
+
+    def find(self):
+        return self.s._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-keys$").stdout.split()
+
+    def test_shows_while_alt_slash_is_held(self):
+        self.go(self.ws_test)
+        self.assertEqual(release_test_keys(), [], "a key was still held before the check")
+        self.addCleanup(xtest, False, "Alt_L", "slash")
+        xtest(True, "Alt_L", "slash")
+        wait_for(self.find, 3, what="the help window")
+        time.sleep(0.3)
+        info = self.s.info(int(self.find()[0]))
+        w, h = self.size
+        self.assertGreater(info["width"], 800)
+        self.assertTrue(0 <= info["x"] and info["x"] + info["width"] <= w
+                        and 0 <= info["y"] and info["y"] + info["height"] <= h, f"off the screen: {info}")
+        img = self.grab((info["x"], info["y"], info["x"] + info["width"], info["y"] + info["height"]))
+        purple = sum(near(p, (0x8f, 0x4e, 0x8b), 40) or near(p, (0x5e, 0x50, 0x86), 30) for p in pixels(img))
+        self.assertGreater(purple, 500, "no purple titles or keycaps drawn")
+        xtest(False, "Alt_L", "slash")
+        wait_for(lambda: not self.find(), 1, what="the window to close on release")
+
+
+class TerminatorColours(Live):
+    """Your Terminator config as Terminator really draws it: light, in the
+    desktop's palette."""
+
+    def test_light_background_and_theme_colours(self):
+        self.go(self.ws_test)
+        script = "printf '\\e[41m%40s\\e[0m\\n\\e[42m%40s\\e[0m\\n' '' ''; sleep 20"
+        proc = subprocess.Popen(["terminator", "-u", "-T", "xm-live-terminal", "-x", "bash", "-c", script],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        find = lambda: self.s._run("xdotool", "search", "--onlyvisible", "--name", "xm-live-terminal").stdout.split()
+        wait_for(find, 10, what="the test Terminator")
+        time.sleep(1.5)
+        i = self.s.info(int(find()[0]))
+        px = pixels(self.grab((i["x"], i["y"], i["x"] + i["width"], i["y"] + i["height"])))
+        background = sum(near(p, (0xf7, 0xf5, 0xfb), 3) for p in px)
+        self.assertGreater(background, len(px) // 2, "the background is not the light #f7f5fb")
+        for name, colour in (("red", (0xcf, 0x22, 0x2e)), ("green", (0x1a, 0x7f, 0x37))):
+            self.assertTrue(any(near(p, colour, 6) for p in px), f"no {name} from the palette")
+
+class FrostedPlaceholder(Live):
+    """A new window is frosted glass while its program starts, on your GPU:
+    Xvfb's GL never shows a window drawn late, so only here is it seen."""
+
+    def test_frosted_then_the_window(self):
+        if subprocess.run(["pgrep", "-f", "bin/xm-loading"], capture_output=True).returncode:
+            self.skipTest("xm-loading is not running (it starts with the session)")
+        self.go(self.ws_test)
+        time.sleep(0.5)
+        w, h = self.size
+        centre = lambda: self.grab((w // 2, h // 2, w // 2 + 1, h // 2 + 1)).getpixel((0, 0))[:3]
+        # what is there: a window not drawn yet starts as a copy of it (the X
+        # server copies the screen under it), so the frost blurs the wallpaper
+        area = pixels(self.grab((w // 2 - 14, h // 2 - 14, w // 2 + 15, h // 2 + 15)))
+        under = tuple(sum(c) / len(area) for c in zip(*area))
+        tint = (245, 242, 250)   # frost.glsl's TINT, 35% at full frost
+        frosted = tuple(0.65 * u + 0.35 * t for u, t in zip(under, tint))
+        win = Window(self.s, cls="xm-live-slow", colour="c678dd", paint_delay=1500, argb=True)
+        self.addCleanup(win.close)
+        time.sleep(0.6)
+        self.assertEqual(self.s.prop(win.id, "_XM_LOADING"), "1",
+                         "not marked: is this session's xmonad the new build? (Alt+Q)")
+        frost = centre()   # nothing drawn yet: the blurred wallpaper under the tint
+        self.assertTrue(near(frost, frosted, 20),
+                        f"not frosted: {frost}, expected ~{tuple(map(round, frosted))} over {tuple(map(round, under))}")
+        wait_for(lambda: self.s.prop(win.id, "_NET_WM_WINDOW_OPACITY") is None, 3, what="the frost to fade")
+        time.sleep(0.2)
+        self.assertTrue(near(centre(), (0xc6, 0x78, 0xdd), 10), f"the window itself didn't show: {centre()}")
+        # closing, as programs do (hide, then destroy): a frost puff, then nothing
+        frames = self.record((w // 2, h // 2, w // 2 + 1, h // 2 + 1), lambda: win.close(hide_first=True), after=0.4)
+        shades = [im.getpixel((0, 0))[:3] for _, im in frames]
+        self.assertTrue(any(min(c) > 150 and not near(c, (0xc6, 0x78, 0xdd), 30) for c in shades),
+                        f"no frost puff on closing: {sorted(set(shades))[:6]}")
 
 if __name__ == "__main__":
     unittest.main()

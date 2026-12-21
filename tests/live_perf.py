@@ -89,7 +89,7 @@ class Running(unittest.TestCase):
         self.assertLess(share, RUNNING_BAR_BUDGET)
 
     def test_running_xm_events(self):
-        share = self.share_of("xmonad/bin/xm-events")
+        share = self.share_of("/.local/bin/xm-events")   # the running copy, not the repo path
         print(f"\n  xm-events and xm-xwatch: {share:.1%} of a core")
         self.assertLess(share, EVENTS_BUDGET)
 
