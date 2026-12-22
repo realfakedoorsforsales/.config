@@ -284,12 +284,38 @@ def program(pid, fallback=""):
     except OSError:
         argv = []
     if not pid or not argv:
-        return fallback or "?"
+        return pretty(fallback) or "?"
     name = os.path.basename(argv[0].split()[0]) if argv[0].split() else fallback
     if (name in INTERPRETERS or name.startswith("python")) and len(argv) > 1 \
             and not argv[1].startswith("-"):
         name = os.path.basename(argv[1])
-    return name or fallback or "?"
+    return pretty(name or fallback) or "?"
+
+
+# Programs by their usual name, as the bar calls their windows (programNames
+# in xmonad.hs); keyed by command name in lower case. Anything else keeps its
+# command name, a "-desktop" ending dropped: system services go by theirs.
+PROGRAM_NAMES = {
+    "telegram-desktop": "Telegram", "telegram": "Telegram",
+    "signal-desktop": "Signal",
+    "claude-desktop": "Claude", "claude": "Claude Code",
+    "librewolf": "LibreWolf", "firefox": "Firefox", "thunderbird": "Thunderbird",
+    "nautilus": "Files", "copyq": "CopyQ", "steam": "Steam",
+    "transmission-gtk": "Transmission",
+    "xm-netwatch": "Net panel", "xm-netwatch-feed": "Net panel",
+    "xm-keys-hold": "Help",
+}
+
+
+def pretty(name):
+    """A command name -> the program's usual name: "telegram-desktop" -> "Telegram"."""
+    name = os.path.basename(name or "")
+    known = PROGRAM_NAMES.get(name.lower())
+    if known:
+        return known
+    if name.lower().endswith("-desktop") and len(name) > len("-desktop"):
+        return name[:-len("-desktop")]
+    return name
 
 
 def rate(kbs):

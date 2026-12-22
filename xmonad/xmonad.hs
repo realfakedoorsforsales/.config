@@ -28,8 +28,8 @@ import qualified XMonad.Util.ExtensibleState as XS
 import qualified Data.Map as M
 import qualified Data.Set as S
 import Control.Monad (filterM, unless, when)
-import Data.Char (toUpper)
-import Data.List (find)
+import Data.Char (toLower, toUpper)
+import Data.List (find, isSuffixOf)
 import Data.Maybe (fromMaybe)
 import Data.Monoid (All (..))
 import System.Directory (renameFile)
@@ -412,23 +412,58 @@ myPP = def
   , ppExtras          = [programName]
   }
 
--- The focused window's program, from its app class instead of its title:
--- "com.anthropic.Claude" -> "Claude", "org.gnome.Nautilus" -> "Nautilus".
+-- The focused window's program by its usual name, from its app class
+-- instead of its title: "TelegramDesktop" -> "Telegram", our "xm-keys" ->
+-- "Help". A class not in programNames is tidied: its last dotted part, a
+-- "-desktop" / "-gtk" ending dropped, dashes as spaces, a capital first
+-- ("org.gnome.Papers" -> "Papers", "gnome-tweaks" -> "Gnome tweaks").
 programName :: X (Maybe String)
 programName = withWindowSet $ \ws -> case W.peek ws of
   Nothing -> pure Nothing
   Just w  -> do
     cls <- runQuery className w
-    let name = tidy cls
+    res <- runQuery resource w
+    let known k = M.lookup (map toLower k) programNames
+        name    = fromMaybe (tidy cls) (maybe (known res) Just (known cls))
     winTitle <- runQuery title w
     -- 12 characters at most (was 30): the bar has room for that next to the
     -- right side's fixed-width fields, a longer name ran into them
     pure . Just . xmobarColor "#cccccc" "" . xmobarRaw . shorten 12 $
       if null name then winTitle else name
   where
-    tidy = capitalise . reverse . takeWhile (/= '.') . reverse
+    tidy = capitalise . map space . dropEnding . reverse . takeWhile (/= '.') . reverse
+    dropEnding s = case find (`isSuffixOf` map toLower s) ["-desktop", "desktop", "-gtk"] of
+      Just e | length s > length e -> take (length s - length e) s
+      _                            -> s
+    space c = if c `elem` "-_" then ' ' else c
     capitalise (c : cs) = toUpper c : cs
     capitalise []       = []
+
+-- Programs whose app class isn't their name, keyed by class or instance in
+-- lower case. 12 characters at most (the bar cuts the rest).
+programNames :: M.Map String String
+programNames = M.fromList
+  [ ("telegramdesktop",      "Telegram"), ("telegram-desktop", "Telegram")
+  , ("org.telegram.desktop", "Telegram")
+  , ("signal",               "Signal"),   ("signal-desktop",   "Signal")
+  , ("com.anthropic.claude", "Claude")
+  , ("librewolf",            "LibreWolf")
+  , ("org.gnome.nautilus",   "Files"),    ("nautilus",         "Files")
+  , ("org.gnome.texteditor", "Text Editor")
+  , ("org.gnome.loupe",      "Image Viewer")
+  , ("org.gnome.settings",   "Settings"), ("gnome-control-center", "Settings")
+  , ("org.gnome.diskutility", "Disks"),   ("gnome-disks",      "Disks")
+  , ("org.gnome.fileroller", "Archives"), ("file-roller",      "Archives")
+  , ("org.gnome.baobab",     "Disk Usage"), ("baobab",         "Disk Usage")
+  , ("org.gnome.snapshot",   "Camera")
+  , ("org.gnome.rhythmbox3", "Rhythmbox")
+  , ("nm-connection-editor", "Network")
+  , ("nvidia-settings",      "NVIDIA")
+  , ("copyq",                "CopyQ")
+  , ("nsxiv",                "nsxiv")
+  , ("xm-keys",              "Help")        -- Alt+/
+  , ("xm-netwatch",          "Net panel")   -- Alt+Ctrl+/
+  ]
 
 -- the scratchpad's hidden workspace stays out of the bar
 mySB = statusBarProp "xmobar ~/.config/xmobar/xmobarrc"
