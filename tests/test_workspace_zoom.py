@@ -81,7 +81,10 @@ class ZoomThroughPicom(ThroughPicom):
         wait_for(lambda: self.x.current_ws() == 1)
         time.sleep(0.3)
         seen = self.frames(lambda: self.x.key("ctrl+alt+Left"), edge)
-        self.assertGreater(len(seen), 20, "screen grabs too slow to see the zoom")
+        # one grab every 40 ms or sooner: 3+ inside the 0.15 s zoom, so the
+        # new window below can't zoom unseen (20+ failed beside the other
+        # timing checks, GrowIntoFullscreen grabbing whole lines meanwhile)
+        self.assertGreaterEqual(len(seen), 10, "screen grabs too slow to see the zoom")
         self.assertGreater(self.grown(seen, MAGENTA), 0, "no grab caught it smaller than full size")
         self.assertEqual(seen[-1].getpixel((5, 0)), MAGENTA, "never reached full size")
 
