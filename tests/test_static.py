@@ -13,7 +13,7 @@ from xmtest import BIN, MODS, REPO, bindings, cheat_sheet, key_dump, xmonad_sour
 SHELL_SCRIPTS = sorted(
     p for p in [*BIN.glob("xm-*"), REPO / "xmonad/build", REPO / "config/autorandr/postswitch",
                 REPO / "install.sh", REPO / "config/x11/xsessionrc", REPO / "tests/run",
-                REPO / "hooks/pre-push"]
+                REPO / "hooks/pre-push", REPO / "config/system/sbin/xm-netwatch-feed"]
     if re.match(r"#!.*\b(ba)?sh\b", p.read_text().split("\n", 1)[0]) or p.name == "xsessionrc")
 PY_SCRIPTS = sorted(p for p in BIN.glob("xm-*") if "python3" in p.read_text().split("\n", 1)[0])
 
@@ -243,11 +243,15 @@ class ChosenSettings(unittest.TestCase):
         shader = text("config/picom/frost.glsl")
         full, none = (float(v) for v in re.search(r"FULL = ([\d.]+), NONE = ([\d.]+);", shader).groups())
         self.assertEqual(tuple(map(float, re.search(r"FULL, NONE = ([\d.]+), ([\d.]+)", watcher).groups())), (full, none))
-        self.assertIn(f"[{int(full * 0xffffffff)}]", hs)
+        self.assertIn(f"[if glass then 0 else {int(full * 0xffffffff)}]", hs)
+        # the glass windows' fade in stays below the frost band, or they'd frost
+        top = float(re.search(r"^GLASS_TOP = ([\d.]+)", watcher, re.M).group(1))
+        self.assertLess(top, full - 0.005)
         self.assertRegex(conf, r'(?m)^window-shader-fg = "frost.glsl";')
         self.assertNotRegex(conf, r"(?m)^opacity-rule", "picom reads rules once: it would stick")
-        # blur only behind the closing puff, matched by its class (fixed at its creation)
-        self.assertRegex(conf, r'(?m)^blur-background-exclude = \[ "class_g != \'xm-puff\'" \];')
+        # blur only behind the closing puff (by its class, fixed at its creation)
+        # and the two glass windows (NetPanel checks those)
+        self.assertRegex(conf, r'(?m)^blur-background-exclude = \[ "class_g != \'xm-puff\' && ')
         self.assertNotRegex(conf, r"(?m)^blur-background-fixed", "the puff's blur must fade with it")
         self.assertIn("\"class_g = 'xm-puff'\"", conf)   # no shadow
         puff_start = float(re.search(r"PUFF_START = ([\d.]+)", watcher).group(1))
@@ -308,3 +312,150 @@ class ChosenSettings(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def netwatch_feed_part():
+    """xm-netwatch's part that turns the root half's lines into rows (no GTK)."""
+    src = (BIN / "xm-netwatch").read_text()
+    part = src[src.index("# --- feed -> rows"):src.index("# --- end of feed")]
+    ns = {}
+    exec(compile("import collections, ipaddress, json, os, re, time\n" + part, "xm-netwatch", "exec"), ns)
+    return ns
+
+
+def toggle_part(script):
+    src = (BIN / script).read_text()
+    return src[src.index("# --- toggle:"):src.index("# --- end of toggle")]
+
+
+# What the root half streams, as the real tools print it (pid 1 is always
+# there: its name comes from /proc, so the name ss gives is not used)
+FEED = [
+    "N\tAdding local address: 192.168.1.5",
+    "S-",
+    'S\ttcp ESTAB 0 0 192.168.1.5:52614 140.82.121.4:443 users:(("Socket Process",pid=1,fd=88))',
+    'S\ttcp ESTAB 0 0 192.168.1.5:52616 140.82.121.4:443 users:(("Socket Process",pid=1,fd=89))',
+    'S\tudp ESTAB 0 0 [2a02::5]:40000 [2a00:1450::5]:443 users:(("Socket Process",pid=1,fd=9))',
+    'S\ttcp SYN-SENT 0 1 192.168.1.5:40100 203.0.113.9:8443 users:(("Socket Process",pid=1,fd=10))',
+    'S\ttcp ESTAB 0 0 [::ffff:127.0.0.1]:631 [::ffff:127.0.0.1]:5000 users:(("cupsd",pid=1,fd=7))',
+    "S\ttcp TIME-WAIT 0 0 192.168.1.5:1 1.1.1.1:443",
+    'S\ttcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=999999999,fd=3))',
+    'S\ttcp LISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:* users:(("systemd-resolve",pid=2,fd=3))',
+    'S\ttcp LISTEN 0 4096 [::1]:631 [::]:* users:(("cupsd",pid=2,fd=3))',
+    'S\tudp UNCONN 0 0 0.0.0.0:5353 0.0.0.0:* users:(("avahi-daemon",pid=999999998,fd=12))',
+    "S.",
+    "N\tRefreshing:",
+    "N\t/usr/lib/librewolf/librewolf -contentproc/1/1000\t2.5\t1200.0",
+    "N\tunknown TCP/0/0\t0.1\t0.2",
+    "N\tRefreshing:",
+    'D\t{"ready":true}',
+    'D\t{"state":"success","question":[{"class":1,"type":1,"name":"github.com"}],'
+    '"answer":[{"rr":{"key":{"class":1,"type":1,"name":"github.com"},"address":[140,82,121,4]},"raw":"x"}]}',
+    'D\t{"state":"success","question":[{"class":1,"type":28,"name":"github.com"}],"answer":[]}',
+    'D\t{"state":"success","question":[{"class":1,"type":28,"name":"fonts.gstatic.com"}],'
+    '"answer":[{"rr":{"key":{"class":1,"type":5,"name":"fonts.gstatic.com"},"name":"gstatic.l.google.com"}},'
+    '{"rr":{"key":{"class":1,"type":28,"name":"gstatic.l.google.com"},'
+    '"address":[42,0,20,80,0,0,0,0,0,0,0,0,0,0,0,5]}}]}',
+    "D\t\u2192 Q: example.org IN AAAA",
+    "D\t\u2190 A: example.org IN A 93.184.215.14",
+]
+
+
+class NetPanel(unittest.TestCase):
+    """xm-netwatch (Alt+Ctrl+/) and its root half. The real tools need root
+    and real traffic: tests/live_screen.py looks at them on your laptop."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ns = netwatch_feed_part()
+        cls.net = cls.ns["Net"](clock=lambda: 1000.0)
+        for line in FEED:
+            cls.net.feed(line)
+        cls.init = cls.ns["program"](1)
+
+    def test_connections_are_named_by_the_lookup_and_grouped(self):
+        conns = self.net.connections()
+        self.assertIn((self.init, "github.com", "443", 2, ""), conns)          # two sockets, one row
+        self.assertIn((self.init, "fonts.gstatic.com", "quic", 1, ""), conns)  # the name asked, not the CNAME
+        self.assertIn((self.init, "203.0.113.9", "8443", 1, "SYN-SENT"), conns)  # no lookup: the address
+        hosts = [h for _, h, *_ in conns]
+        self.assertEqual(hosts[-1], "203.0.113.9", "a bare address before a looked-up name")
+        self.assertFalse([h for h in hosts if h.startswith("127.") or h == "1.1.1.1"],
+                         "loopback or a closed (TIME-WAIT) socket listed")
+
+    def test_programs_busiest_first(self):
+        progs = self.net.programs()
+        self.assertEqual(progs[0][:3], (self.init, 2.5, 1200.0))
+        self.assertIn("unknown", [p[0] for p in progs])
+        self.assertEqual(self.ns["rate"](1200.0), "1.2M")
+        self.assertEqual(self.ns["rate"](0.5), "512B")
+        self.assertEqual(self.ns["rate"](0), "0")
+
+    def test_open_to_the_outside_leaves_out_loopback(self):
+        self.assertEqual(self.net.listening(), [("tcp", "22", "sshd"), ("udp", "5353", "avahi-daemon")])
+
+    def test_lookups_newest_first_a_and_aaaa_count_once(self):
+        self.assertEqual([n for _, n, _ in self.net.lookups()],
+                         ["example.org", "fonts.gstatic.com", "github.com"])
+        self.assertEqual(dict((n, c) for _, n, c in self.net.lookups())["github.com"], 1)
+        self.assertEqual(self.net.names["93.184.215.14"], "example.org")   # the text form too
+
+    def test_a_block_with_no_traffic_clears_the_speeds(self):
+        net = self.ns["Net"]()
+        for line in ["N\tRefreshing:", "N\tfoo/1/0\t1\t1", "N\tRefreshing:", "N\tRefreshing:"]:
+            net.feed(line)
+        self.assertEqual(net.rates, {})
+
+    def test_no_change_keeps_the_last_snapshot(self):
+        # the root half sends "S=" instead of a snapshot when no socket changed
+        net = self.ns["Net"]()
+        for line in FEED:
+            net.feed(line)
+        before = net.connections()
+        for _ in range(3):
+            net.feed("S=")
+        self.assertEqual(net.connections(), before)
+        self.assertTrue(before)
+        feed = text("config/system/sbin/xm-netwatch-feed")
+        self.assertIn("echo 'S='", feed)
+        self.assertIn("round % 15 == 0", feed, "no full snapshot every 30 s")
+
+    def test_toggle_code_is_the_same_in_both_windows(self):
+        self.assertEqual(toggle_part("xm-keys-hold"), toggle_part("xm-netwatch"))
+
+    def test_both_windows_are_glass(self):
+        conf = text("config/picom/picom.conf")
+        exclude = re.search(r"^blur-background-exclude = \[(.*)\];", conf, re.M).group(1)
+        for script in ("xm-keys-hold", "xm-netwatch"):
+            with self.subTest(script=script):
+                src = text(f"xmonad/bin/{script}")
+                name = re.search(r'^NAME = "([^"]+)"', src, re.M).group(1)
+                self.assertIn("GLib.set_prgname(NAME)", src)
+                self.assertIn(f"class_i != '{name}'", exclude, "picom doesn't blur behind it")
+                self.assertRegex(src, r"window\s+\{ background: rgba\(0, 0, 0, 0\.65\)")
+                self.assertIn("    glass(win)\n", src)
+                self.assertIn(f'resource =? "{name}"', text("xmonad/xmonad.hs"))   # floats, hidden till drawn
+                self.assertIn(f'b"{name}"', text("xmonad/bin/xm-loading"))        # fades in, no puff
+
+    def test_root_half_is_installed_and_allowed_alone(self):
+        """sudoers allows exactly the path the panel runs; install.sh puts the
+        helper there owned by root and checks sudoers with visudo first."""
+        panel, install = text("xmonad/bin/xm-netwatch"), text("install.sh")
+        feed = re.search(r'^FEED = "([^"]+)"', panel, re.M).group(1)
+        rules = [l for l in text("config/system/sudoers.d/xm-netwatch").splitlines()
+                 if l.strip() and not l.startswith("#")]
+        self.assertEqual(rules, [f"%sudo ALL=(root) NOPASSWD: {feed}"])
+        self.assertIn(f"dest={feed}", install)
+        self.assertIn("-o root -g root -m 755", install)
+        self.assertLess(install.index("visudo -c -f"), install.index("-m 440"))
+        self.assertIn("nethogs", install_packages())
+        self.assertIn('"sudo", "-n", FEED', panel)
+
+    def test_root_half_refuses_arguments(self):
+        r = subprocess.run([str(REPO / "config/system/sbin/xm-netwatch-feed"), "--anything"],
+                           capture_output=True, text=True, timeout=5)
+        self.assertEqual(r.returncode, 2)
+        self.assertEqual(r.stdout, "")
+
+    def test_a_click_on_the_net_speeds_opens_it(self):
+        self.assertIn("<action=`xm-netwatch`>%net%</action>", text("xmonad/xmobar/xmobarrc"))

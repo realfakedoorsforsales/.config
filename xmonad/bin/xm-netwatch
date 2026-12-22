@@ -1,0 +1,616 @@
+#!/usr/bin/python3
+"""The net panel: who on this laptop talks to whom, live, in a centred
+see-through window like the help window. Alt+Ctrl+/ or a click on the bar's
+net speeds opens it; the same again, or Escape, closes it.
+
+    Programs      speed down / up per program (nethogs), busiest first
+    Connections   program -> host and port: the name it looked up when there
+                  is one (from the DNS lookups below), else the address;
+                  "quic" is UDP to port 443; ×N for several sockets
+    DNS lookups   every name looked up, newest first (resolvectl monitor)
+    Open to the outside   ports something listens on, not only on loopback
+
+Seeing other programs' sockets and the lookups needs root: the root half,
+xm-netwatch-feed (config/system/sbin), runs through sudo -n and streams it
+all; this window runs as you. Loopback traffic is left out. Names looked up
+over DNS-over-HTTPS (a browser's own) never reach resolved: those hosts show
+as addresses. Speed is per program only (Linux keeps no byte count per UDP
+socket).
+"""
+import collections
+import ctypes
+import fcntl
+import ipaddress
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+NAME = "xm-netwatch"                                       # lock and WM_CLASS
+HELD = [("slash",), ("Alt_L", "Alt_R"), ("Control_L", "Control_R")]   # Alt+Ctrl+/
+FEED = "/usr/local/sbin/xm-netwatch-feed"
+
+# --- toggle: the same in xm-keys-hold and xm-netwatch (test_static checks) ---
+# A window that one press opens and the next press closes. xmonad starts it
+# with --key while it isn't open; while it is, xmonad marks it _XM_TOGGLE
+# instead of starting it again. X repeats a held key ~25 times a second, so
+# a press while the keys are still down from the one that opened it is a
+# repeat and changes nothing. The press that closes it takes the window away
+# at once, but the process stays until the keys come up: its repeats find
+# the lock taken and can't open it again. A start while one is open (a click
+# on the bar, or a key repeat before the window showed) passes its press on
+# through the lock and quits before GTK loads.
+POLL_MS = 40
+FADE_MS = 200      # closing: the window fades out (picom fades the blur behind with it)
+FADE_TOP = 0.89    # from here: 0.90-0.99 is frost.glsl's frost band
+KEY = "--key" in sys.argv[1:]   # started by xmonad's key, not by a click
+
+
+def take_lock():
+    """One window of NAME at a time; a later start passes its press to it
+    (SIGUSR2 for a key press, SIGUSR1 for anything else) and quits."""
+    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), NAME + ".lock"), "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.seek(0)
+        try:
+            os.kill(int(lock.read()), signal.SIGUSR2 if KEY else signal.SIGUSR1)
+        except (ValueError, OSError):
+            pass
+        sys.exit(0)
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
+    return lock
+
+
+# physical key state through libX11: no GTK needed
+x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+keymap = ctypes.create_string_buffer(32)
+KEYSYMS = {"slash": 0x2F, "Alt_L": 0xFFE9, "Alt_R": 0xFFEA,   # Right Alt is a plain Alt here
+           "Control_L": 0xFFE3, "Control_R": 0xFFE4}
+dpy = code = None
+
+
+def still_held():
+    """Every group of HELD has a key down."""
+    global dpy, code
+    if dpy is None:
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            sys.exit(f"{NAME}: cannot open the X display")
+        code = {name: x11.XKeysymToKeycode(dpy, sym) for name, sym in KEYSYMS.items()}
+    x11.XQueryKeymap(dpy, keymap)
+    down = lambda n: code[n] and keymap.raw[code[n] // 8] & (1 << (code[n] % 8))
+    return all(any(down(n) for n in group) for group in HELD)
+
+
+class Toggle:
+    """Closes win on Escape, on a press passed on by a later start, or on
+    xmonad's _XM_TOGGLE mark; then Gtk.main() returns."""
+
+    def __init__(self, win):
+        self.win, self.armed, self.closing, self.quitting = win, not KEY, False, False
+        win.add_events(Gdk.EventMask.PROPERTY_CHANGE_MASK)
+        win.connect("property-notify-event", self.marked)
+        win.connect("key-press-event", lambda _w, e: e.keyval == Gdk.KEY_Escape and self.quit())
+        win.connect("destroy", lambda _w: self.closing or self.quit())
+        win.connect("delete-event", lambda *_: self.quit() or True)   # Alt+Shift+C: fades out too
+        try:                          # GLib.unix_signal_add before GLib 2.88
+            gi.require_version("GLibUnix", "2.0")
+            from gi.repository import GLibUnix
+            on_signal = GLibUnix.signal_add
+        except (ImportError, ValueError):
+            on_signal = GLib.unix_signal_add
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.passed, False)
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self.passed, True)
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.quit)
+        if KEY:
+            GLib.timeout_add(POLL_MS, self.poll)   # until the opening keys come up
+
+    def marked(self, _w, e):
+        if e.atom.name() == "_XM_TOGGLE":
+            self.press(True)
+        return False
+
+    def passed(self, key):
+        self.press(key)
+        return True
+
+    def press(self, key):
+        if self.closing:
+            return
+        if not key:
+            self.quit()
+        elif self.armed:              # a new press, not a repeat: close
+            self.closing = True
+            self.fade_out(self.gone)
+
+    def gone(self):
+        self.win.destroy()
+        GLib.timeout_add(POLL_MS, self.poll)   # then wait for the keys to come up
+
+    def fade_out(self, then):
+        """Glass out, the way xm-loading fades it in: opacity from FADE_TOP to
+        0 in even steps, then `then`. (A puff after it went showed the
+        desktop sharp for a frame between two dark panes: a blink.)"""
+        start = time.monotonic()
+
+        def step():
+            t = (time.monotonic() - start) * 1000 / FADE_MS
+            if t >= 1:
+                then()
+                return False
+            self.win.get_window().set_opacity(FADE_TOP * (1 - t))
+            return True
+        self.win.get_window().set_opacity(FADE_TOP)   # the X window: GTK's own sets no property
+        GLib.timeout_add(16, step)
+
+    def poll(self):
+        if still_held():
+            return True
+        if self.closing:
+            self.quit()
+        self.armed = True
+        return False
+
+    def quit(self, *_):
+        if not self.quitting:
+            self.quitting = self.closing = True
+            if self.win.get_window() is not None and self.win.get_visible():
+                self.fade_out(Gtk.main_quit)
+            else:
+                Gtk.main_quit()
+        return False
+
+
+def glass(win):
+    """A see-through window: its CSS background is translucent, and picom
+    blurs what lies behind it (picom.conf: blur-background-exclude)."""
+    visual = win.get_screen().get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+# --- end of toggle -----------------------------------------------------------
+
+
+# --- feed -> rows (no GTK: test_static runs this part) ----------------------
+WILDCARD = {"*", "0.0.0.0", "::"}
+INTERPRETERS = {"python3", "python", "bash", "sh", "dash", "perl", "node", "ruby"}
+USERS = re.compile(r'\("((?:[^"\\]|\\.)*)",pid=(\d+)')
+DNS_TEXT = re.compile(r"^\S+ (Q|A): (\S+?)\.? IN (?:A|AAAA)(?: (\S+))?$")
+
+
+def loopback(host):
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def is_address(host):
+    """True for an address, False for a name (named hosts are listed first)."""
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
+def split_addr(addr):
+    """ss's "1.2.3.4:443", "[2a00::1]:443", "127.0.0.53%lo:53", "*:*" ->
+    (host, port), an IPv4 address mapped into IPv6 back to plain IPv4."""
+    host, _, port = addr.rpartition(":")
+    host = host.strip("[]").split("%")[0]
+    if host.startswith("::ffff:") and "." in host:
+        host = host[7:]
+    return host, port
+
+
+def parse_ss(line):
+    """One line of ss -tunapH -> dict, or None."""
+    f = line.split(None, 6)
+    if len(f) < 6:
+        return None
+    m = USERS.search(f[6]) if len(f) > 6 else None
+    (local, lport), (peer, pport) = split_addr(f[4]), split_addr(f[5])
+    return {"proto": f[0], "state": f[1], "local": local, "lport": lport,
+            "peer": peer, "pport": pport,
+            "pid": int(m.group(2)) if m else 0, "comm": m.group(1) if m else ""}
+
+
+def parse_nethogs(line):
+    """nethogs -t: "/usr/bin/prog args/PID/UID<TAB>sent<TAB>received" (KB/s)
+    -> (pid, name, up, down), or None."""
+    f = line.split("\t")
+    if len(f) != 3:
+        return None
+    try:
+        up, down = float(f[1]), float(f[2])
+    except ValueError:
+        return None
+    name, pid, _ = (f[0].rsplit("/", 2) + ["", ""])[:3]
+    pid = int(pid) if pid.isdigit() else 0
+    name = os.path.basename(name.split()[0]) if pid and name.split() else "unknown"
+    return pid, name, up, down
+
+
+def parse_dns(line):
+    """One line of resolvectl monitor (JSON, or its text form) -> (names
+    asked, {address: name asked})."""
+    try:
+        obj = json.loads(line)
+    except ValueError:
+        m = DNS_TEXT.match(line.strip())
+        if not m:
+            return [], {}
+        kind, name, addr = m.groups()
+        return ([name], {}) if kind == "Q" else ([], {addr: name} if addr else {})
+    if not isinstance(obj, dict):
+        return [], {}
+    asked = [q["name"].rstrip(".") for q in obj.get("question") or [] if isinstance(q, dict) and q.get("name")]
+    addrs = {}
+    for ans in obj.get("answer") or []:
+        rr = ans.get("rr", ans) if isinstance(ans, dict) else {}
+        raw = rr.get("address")
+        if isinstance(raw, list) and len(raw) in (4, 16):
+            try:
+                addr = str(ipaddress.ip_address(bytes(raw)))
+            except ValueError:
+                continue
+            key = rr.get("key") or {}
+            name = asked[0] if asked else str(key.get("name", "")).rstrip(".")
+            if name:
+                addrs[addr] = name
+    return asked, addrs
+
+
+def program(pid, fallback=""):
+    """A program's name from its command line (readable for every process):
+    the script for an interpreter, "?" for a socket without a process."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+    except OSError:
+        argv = []
+    if not pid or not argv:
+        return fallback or "?"
+    name = os.path.basename(argv[0].split()[0]) if argv[0].split() else fallback
+    if (name in INTERPRETERS or name.startswith("python")) and len(argv) > 1 \
+            and not argv[1].startswith("-"):
+        name = os.path.basename(argv[1])
+    return name or fallback or "?"
+
+
+def rate(kbs):
+    b = kbs * 1024
+    if b < 1:
+        return "0"
+    if b < 1000:
+        return f"{b:.0f}B"
+    if b < 1000 * 1024:
+        return f"{b / 1024:.0f}K"
+    return f"{b / 1048576:.1f}M"
+
+
+class Net:
+    """Everything the feed has said, gathered into the panel's rows."""
+
+    def __init__(self, clock=time.time):
+        self.clock = clock
+        self.rates, self._block = {}, None   # pid -> (name, up, down): last full nethogs block
+        self.socks, self._snap = [], None    # last full ss snapshot
+        self.names = {}                      # address -> the name looked up for it
+        self.dns = collections.OrderedDict() # name -> [time, count], newest last
+        self.errors = []
+
+    def feed(self, line):
+        tag, _, rest = line.partition("\t")
+        if line == "S-":
+            self._snap = []
+        elif line == "S.":
+            if self._snap is not None:
+                self.socks, self._snap = self._snap, None
+        elif tag == "S" and self._snap is not None:
+            s = parse_ss(rest)
+            if s:
+                s["name"] = program(s["pid"], s["comm"]) if s["pid"] else "?"
+                self._snap.append(s)
+        elif tag == "N":
+            if rest.startswith("Refreshing"):   # a block ends where the next starts
+                if self._block is not None:
+                    self.rates = self._block
+                self._block = {}
+            elif self._block is not None:
+                r = parse_nethogs(rest)
+                if r:
+                    pid, name, up, down = r
+                    self._block[pid] = (program(pid, name) if pid else "unknown", up, down)
+        elif tag == "D":
+            asked, addrs = parse_dns(rest)
+            self.names.update(addrs)
+            for name in asked:
+                self.looked_up(name)
+        elif tag == "E" and rest not in self.errors:
+            self.errors.append(rest)
+
+    def looked_up(self, name):
+        now = self.clock()
+        t, n = self.dns.pop(name, (0, 0))
+        # A and AAAA come as two lookups a moment apart: one, not two
+        self.dns[name] = [now, n if now - t < 1 else n + 1]
+        while len(self.dns) > 100:
+            self.dns.popitem(last=False)
+
+    def listening(self):
+        """[(proto, port, program)]: open to the outside, by port."""
+        out = {(s["proto"], s["lport"], s["name"]) for s in self.socks
+               if (s["state"] == "LISTEN" or (s["proto"] == "udp" and s["peer"] in WILDCARD))
+               and not loopback(s["local"])}
+        return sorted(out, key=lambda r: (int(r[1]) if r[1].isdigit() else 1 << 20, r[0]))
+
+    def _groups(self):
+        """Counter of (program, host, port, state): sockets to other hosts."""
+        groups = collections.Counter()
+        for s in self.socks:
+            if s["state"] in ("LISTEN", "TIME-WAIT") or s["peer"] in WILDCARD or loopback(s["peer"]):
+                continue
+            port = "quic" if s["proto"] == "udp" and s["pport"] == "443" else \
+                s["pport"] if s["proto"] == "tcp" else "udp " + s["pport"]
+            state = "" if s["state"] in ("ESTAB", "UNCONN") else s["state"]
+            groups[(s["name"], self.names.get(s["peer"], s["peer"]), port, state)] += 1
+        return groups
+
+    def connections(self):
+        """[(program, host, port, count, state)]: the busiest programs' first,
+        and of each program the hosts it looked up before bare addresses."""
+        groups = self._groups()
+        rank = {name: i for i, (name, *_) in enumerate(self.programs(groups))}
+        return sorted(((n, h, p, c, st) for (n, h, p, st), c in groups.items()),
+                      key=lambda r: (rank.get(r[0], 1 << 20), r[0], is_address(r[1]), r[1], r[2]))
+
+    def programs(self, groups=None):
+        """[(program, up, down, connections)]: busiest first."""
+        groups = self._groups() if groups is None else groups
+        tot = collections.defaultdict(lambda: [0.0, 0.0, 0])
+        for name, up, down in self.rates.values():
+            tot[name][0] += up
+            tot[name][1] += down
+        for (name, *_), c in groups.items():
+            tot[name][2] += c
+        rows = [(n, up, down, c) for n, (up, down, c) in tot.items() if up + down > 0 or c]
+        return sorted(rows, key=lambda r: (-(r[1] + r[2]), -r[3], r[0]))
+
+    def lookups(self):
+        """[(time "HH:MM:SS", name, count)]: newest first."""
+        return [(time.strftime("%H:%M:%S", time.localtime(t)), name, n)
+                for name, (t, n) in reversed(self.dns.items())]
+# --- end of feed -> rows -----------------------------------------------------
+
+
+if __name__ == "__main__":
+    lock = take_lock()
+
+import gi  # noqa: E402  (after the lock: GTK takes ~0.2 s to load)
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk, Gdk, Pango  # noqa: E402
+
+GLib.set_prgname(NAME)   # WM_CLASS: xmonad centres and floats it, picom blurs behind it
+
+ROW_PX = 26
+ROWS = {"programs": 10, "listening": 6, "connections": 18, "lookups": 18}
+
+CSS = b"""
+window  { background: rgba(0, 0, 0, 0.65); border: 2px solid #5e5086; }   /* glass: picom blurs behind */
+label   { font-family: "JetBrainsMono Nerd Font"; }
+.title  { color: #8f4e8b; font-size: 11pt; font-weight: bold; }
+.desc   { color: #cccccc; font-size: 10pt; }
+.or     { color: #7a6aa8; font-size: 9pt; }
+.warn   { color: #e0a040; font-size: 10pt; }
+.cap {
+  color: #ffffff; font-size: 9pt; font-weight: bold;
+  min-width: 16px; padding: 1px 6px;
+  background-image: linear-gradient(to bottom, #3d3354, #221c31);
+  border: 1px solid #5e5086; border-bottom: 3px solid #2e2645;
+  border-radius: 5px;
+  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.9), inset 0 1px rgba(255, 255, 255, 0.15);
+}
+"""
+
+
+def label(cls, chars, xalign=0.0, ellipsize=Pango.EllipsizeMode.END):
+    """A label that never grows past chars characters: the window keeps its size."""
+    w = Gtk.Label(xalign=xalign)
+    w.get_style_context().add_class(cls)
+    w.set_width_chars(chars)
+    w.set_max_width_chars(chars)
+    w.set_ellipsize(ellipsize)
+    return w
+
+
+def cap(chars):
+    """A keycap of a fixed width: names line up, and a long one is cut."""
+    w = label("cap", chars, 0.5)
+    w.set_valign(Gtk.Align.CENTER)
+    return w
+
+
+class Row(list):
+    """A row's widgets, and the texts they show now (shown)."""
+
+
+def set_text(w, text):
+    if w.get_text() != text:
+        w.set_text(text)
+
+
+class Column(Gtk.Box):
+    """A title and a fixed number of rows; rows without data keep their room."""
+
+    def __init__(self, title, n, make):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.set_valign(Gtk.Align.START)
+        t = Gtk.Label(label=title, xalign=0)
+        t.get_style_context().add_class("title")
+        self.pack_start(t, False, False, 4)
+        self.title, self.rows = t, []
+        for _ in range(n):
+            box = Gtk.Box(spacing=6, height_request=ROW_PX)
+            parts = Row(make())
+            for p in parts:
+                box.pack_start(p, False, False, 0)
+            self.pack_start(box, False, False, 0)
+            self.rows.append(parts)
+
+    def fill(self, data, texts):
+        """Each row the texts of one item; a row that hasn't changed isn't
+        touched (setting a label relays out the window: most of the cost)."""
+        for i, parts in enumerate(self.rows):
+            want = texts(data[i]) if i < len(data) else None
+            if getattr(parts, "shown", False) == want:
+                continue
+            for p, t in zip(parts, want or [""] * len(parts)):
+                p.set_visible(want is not None)
+                if want is not None and p.get_text() != t:
+                    p.set_text(t)
+            parts.shown = want
+
+
+class Panel:
+    def __init__(self):
+        self.net, self.buf, self.seen_line = Net(), b"", False
+        self.proc = None
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        win = self.win = Gtk.Window(title="Net panel")
+        glass(win)
+        win.set_decorated(False)
+        win.set_keep_above(True)
+        win.set_position(Gtk.WindowPosition.CENTER)
+
+        self.cols = {
+            "programs": Column("Programs  ↓ / ↑", ROWS["programs"],
+                               lambda: [cap(14), label("desc", 13, 1.0)]),
+            "listening": Column("Open to the outside", ROWS["listening"],
+                                lambda: [cap(8), label("desc", 18)]),
+            "connections": Column("Connections", ROWS["connections"],
+                                  lambda: [cap(14), label("or", 1, ellipsize=Pango.EllipsizeMode.NONE),
+                                           label("desc", 30), cap(5), label("or", 12)]),
+            "lookups": Column("DNS lookups", ROWS["lookups"],
+                              lambda: [label("or", 8), label("desc", 34, ellipsize=Pango.EllipsizeMode.START),
+                                       label("or", 4)]),
+        }
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        left.pack_start(self.cols["programs"], False, False, 0)
+        left.pack_start(self.cols["listening"], False, False, 0)
+        cols = Gtk.Box(spacing=40)
+        for c in (left, self.cols["connections"], self.cols["lookups"]):
+            c.set_valign(Gtk.Align.START)
+            cols.pack_start(c, False, False, 0)
+        self.status = label("or", 120)
+        self.status.set_ellipsize(Pango.EllipsizeMode.END)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+        for side in ("top", "bottom"):
+            getattr(outer, f"set_margin_{side}")(20)
+        for side in ("start", "end"):
+            getattr(outer, f"set_margin_{side}")(26)
+        outer.pack_start(cols, False, False, 0)
+        outer.pack_start(self.status, False, False, 0)
+        win.add(outer)
+        win.connect("destroy", lambda _w: self.stop())
+        Toggle(win)
+        self.start()
+        win.show_all()
+        self.render()
+        GLib.timeout_add(1000, self.render)
+
+    # the root half
+    def start(self):
+        self.proc = subprocess.Popen(["sudo", "-n", FEED], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        GLib.io_add_watch(self.proc.stdout.fileno(), GLib.PRIORITY_DEFAULT,
+                          GLib.IO_IN | GLib.IO_HUP | GLib.IO_ERR, self.read)
+
+    def read(self, fd, _cond):
+        data = os.read(fd, 65536)
+        if not data:
+            err = self.proc.stderr.read().decode(errors="replace").strip()
+            self.proc.wait()
+            if not self.seen_line:
+                self.net.errors.append("sudo didn't run the root helper: run ./install.sh (it needs sudo)"
+                                       + (f" ({err.splitlines()[-1]})" if err else ""))
+            else:
+                self.net.errors.append("the root helper stopped")
+            self.render()
+            return False
+        *lines, self.buf = (self.buf + data).split(b"\n")
+        for line in lines:
+            self.seen_line = True
+            self.net.feed(line.decode(errors="replace"))
+        return True
+
+    def stop(self):
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()   # sudo passes it on; the helper stops what it started
+            try:
+                self.proc.wait(1)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+
+    # drawing, once a second
+    def render(self):
+        n = self.net
+        if self.win.get_window() is None:
+            return False
+
+        def prog(r):
+            name, up, down, conns = r
+            return [name, f"{rate(down)} / {rate(up)}" if up + down else f"{conns} open"]
+
+        def listen(r):
+            proto, port, name = r
+            return [f"{proto} {port}", name]
+
+        def conn(r):
+            name, host, port, count, state = r
+            return [name, "→", host, port,
+                    " ".join(x for x in (f"×{count}" if count > 1 else "", state) if x)]
+
+        def lookup(r):
+            t, name, count = r
+            return [t, name, f"×{count}" if count > 1 else ""]
+
+        conns = n.connections()
+        progs = n.programs()
+        self.cols["programs"].fill(progs, prog)
+        self.cols["listening"].fill(n.listening(), listen)
+        self.cols["connections"].fill(conns, conn)
+        self.cols["lookups"].fill(n.lookups(), lookup)
+        more = len(conns) - ROWS["connections"]
+        set_text(self.cols["connections"].title, "Connections" + (f"  (+{more} more)" if more > 0 else ""))
+        if n.errors:
+            self.status.get_style_context().add_class("warn")
+            set_text(self.status, "  ·  ".join(n.errors))
+        else:
+            set_text(self.status, "Esc or Ctrl Alt / closes  ·  loopback left out  ·  "
+                                 "lookups a browser makes over DNS-over-HTTPS don't show")
+        return True
+
+
+def main():
+    panel = Panel()
+    Gtk.main()
+    panel.stop()   # Escape and TERM end the main loop with the window still there
+
+
+if __name__ == "__main__":
+    main()

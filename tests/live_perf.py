@@ -13,11 +13,14 @@ import time
 import unittest
 from pathlib import Path
 
-from xmtest import BIN, REPO, cpu_share
+from xmtest import BIN, REPO, cpu_share, wait_for
 
 BAR_BUDGET = 0.06          # every bar script together, with the real programs
 RUNNING_BAR_BUDGET = 0.08  # xmobar and the scripts it runs, as they run now
 EVENTS_BUDGET = 0.01       # xm-events with its listeners and xm-xwatch
+NET_PANEL_BUDGET = 0.06    # the open net panel with its root half (nethogs, ss, resolvectl): 3.9% quiet,
+#                            5.1-5.7% with a busy browser (ss reruns as sockets change); 7.6% when ss ran every 2 s
+FEED = "/usr/local/sbin/xm-netwatch-feed"
 
 
 def child_cpu():
@@ -173,6 +176,59 @@ class BarRedraw(unittest.TestCase):
         print(f"\n  Xorg + picom + xmobar: {shown:.1%} of a core with the bar shown, "
               f"{hidden:.1%} hidden: drawing it costs {shown - hidden:.1%}")
         self.assertLess(shown - hidden, 0.05, "drawing the bar costs more than 5% of a core")
+
+
+class NetPanel(unittest.TestCase):
+    """The net panel's root half as installed (./install.sh): sudo runs it
+    without a password, each of its sources streams, it stops with the
+    panel, and the open panel's cost with real traffic."""
+
+    def setUp(self):
+        if not Path(FEED).exists():
+            self.skipTest(f"{FEED} isn't installed: run ./install.sh")
+
+    def feed_procs(self):
+        return subprocess.run(["pgrep", "-f", FEED], capture_output=True, text=True).stdout.split()
+
+    def test_root_half_streams_every_source(self):
+        proc = subprocess.Popen(["sudo", "-n", FEED], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        time.sleep(1.5)
+        # a lookup for resolvectl monitor to report (example.com: IANA's own test name)
+        subprocess.run(["getent", "hosts", "example.com"], capture_output=True, timeout=10)
+        time.sleep(3)
+        proc.terminate()
+        out, err = proc.communicate(timeout=5)
+        self.assertNotIn("password", err, "sudo asked for a password: /etc/sudoers.d/xm-netwatch missing")
+        lines = out.splitlines()
+        tags = {l.split("\t", 1)[0] for l in lines}
+        self.assertNotIn("E", tags, [l for l in lines if l.startswith("E")])
+        self.assertIn("S-", tags, "no ss snapshot")
+        self.assertTrue([l for l in lines if l.startswith("S\t") and "users:((" in l],
+                        "ss sees no program behind any socket: not root?")
+        self.assertTrue([l for l in lines if l.startswith("N\tRefreshing")], "nothing from nethogs")
+        self.assertTrue([l for l in lines if l.startswith("D\t") and "example.com" in l],
+                        "resolvectl monitor didn't report the lookup")
+        wait_for(lambda: not self.feed_procs(), 3, what="the root half to stop on TERM")
+        self.assertEqual(subprocess.run(["pgrep", "-x", "nethogs"], capture_output=True).returncode, 1,
+                         "nethogs left running")
+
+    def test_open_panel_cost(self):
+        # one already open (another workspace too): this start would close it
+        # and quit, and the second would open one nobody closes
+        self.assertEqual(subprocess.run(["pgrep", "-fx", r"\S*python3 \S*xm-netwatch( --key)?"],
+                                        capture_output=True).returncode, 1,
+                         "a net panel is open: close it (Alt+Ctrl+/) and run again")
+        proc = subprocess.Popen(["xm-netwatch"], start_new_session=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        time.sleep(3)                       # past start-up, nethogs' first blocks
+        self.assertIsNone(proc.poll(), "the panel quit by itself")
+        share = cpu_share(proc.pid, 10)
+        print(f"\n  open net panel with its root half: {share:.1%} of a core")
+        subprocess.run(["xm-netwatch"], timeout=5)   # a second click closes it
+        proc.wait(3)
+        wait_for(lambda: not self.feed_procs(), 3, what="the root half to stop with the panel")
+        self.assertLess(share, NET_PANEL_BUDGET)
 
 
 if __name__ == "__main__":

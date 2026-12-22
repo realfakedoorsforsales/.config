@@ -322,23 +322,100 @@ class AltTab(XmonadCase):
         wait_for(lambda: active() == seen[-2], what="back to the previous window")
 
 
-# The help window stand-in: a window with xm-keys-hold's class, open 3 s
-KEYS_HOLD_STUB = LOG_STUB + f'sleep 3 | exec python3 {TESTS}/xclient.py --class xm-keys >/dev/null\n'
+# Stand-ins for the help window and the net panel: a window with its class,
+# open 10 s
+def toggled_stub(cls):
+    return LOG_STUB + f'sleep 10 | exec python3 {TESTS}/xclient.py --class {cls} >/dev/null\n'
 
 
-class HeldCheatSheet(XmonadCase):
+class ToggledWindows(XmonadCase):
+    """Alt+/ (help window) and Alt+Ctrl+/ (net panel): one press opens, the
+    next closes. The window closes itself when xmonad marks it _XM_TOGGLE;
+    test_perf.ToggledWindows runs the real ones."""
+    KEYS = [("alt+slash", "xm-keys-hold", "xm-keys"), ("ctrl+alt+slash", "xm-netwatch", "xm-netwatch")]
+
+    def open(self, xkey, prog, cls):
+        self.sb.stub(prog, toggled_stub(cls))
+        self.sb.clear_calls()
+        self.x.key(xkey)
+        found = lambda: self.x._run("xdotool", "search", "--classname", f"^{cls}$").stdout.split()
+        return int(wait_for(found, what=cls)[0])
+
+    def starts(self, prog):
+        return [c for c in self.sb.calls() if c.split()[0] == prog]
+
     def test_key_repeat_starts_one_window(self):
-        """Holding Alt+/ repeats the key ~25 times a second; each
+        """Holding the keys repeats the press ~25 times a second; each
         repeat started the viewer again (85% CPU while held)."""
-        self.sb.stub("xm-keys-hold", KEYS_HOLD_STUB)
-        self.x.key("alt+slash")
-        wait_for(lambda: self.x._run("xdotool", "search", "--classname", "^xm-keys$").stdout.strip(),
-                 what="the help window")
-        for _ in range(25):                     # what X's key repeat sends
-            self.x._run("xdotool", "key", "alt+slash")
-        time.sleep(0.3)
-        starts = [c for c in self.sb.calls() if c.startswith("xm-keys-hold")]
-        self.assertEqual(len(starts), 1, starts)
+        for xkey, prog, cls in self.KEYS:
+            with self.subTest(key=xkey):
+                self.open(xkey, prog, cls)
+                for _ in range(25):                     # what X's key repeat sends
+                    self.x._run("xdotool", "key", xkey)
+                time.sleep(0.3)
+                self.assertEqual(len(self.starts(prog)), 1, self.starts(prog))
+                self.assertEqual(self.starts(prog)[0].split()[1], "--key")
+
+    def test_a_second_press_marks_the_window_to_close(self):
+        for xkey, prog, cls in self.KEYS:
+            with self.subTest(key=xkey):
+                w = self.open(xkey, prog, cls)
+                self.assertIsNone(self.x.prop(w, "_XM_TOGGLE"))
+                self.x.key(xkey)
+                wait_for(lambda: self.x.prop(w, "_XM_TOGGLE") == "1", 2, what="the mark")
+
+    def test_open_on_another_workspace_it_comes_here(self):
+        w = self.open("ctrl+alt+slash", "xm-netwatch", "xm-netwatch")
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="the next workspace")
+        self.x.key("ctrl+alt+slash")
+        wait_for(lambda: self.x.desktop_of(w) == 1, 2, what="the panel brought here")
+        self.assertTrue(self.x.mapped(w))
+        self.assertIsNone(self.x.prop(w, "_XM_TOGGLE"), "closed instead of brought here")
+        self.assertEqual(len(self.starts("xm-netwatch")), 1)
+
+    def test_brought_here_it_fades_in_again(self):
+        """Unmapped on a workspace left behind, X kept none of its picture:
+        shown at once, its border came before GTK redrew it (an empty frame)."""
+        proc = self.sb.popen(str(BIN / "xm-loading"))
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        time.sleep(0.5)
+        self.sb.stub("xm-netwatch", LOG_STUB + f'sleep 10 | exec python3 {TESTS}/xclient.py'
+                     ' --class xm-netwatch --paint-delay 300 >/dev/null\n')
+        self.sb.clear_calls()
+        self.x.key("ctrl+alt+slash")
+        found = lambda: self.x._run("xdotool", "search", "--classname", "^xm-netwatch$").stdout.split()
+        w = int(wait_for(found, what="the panel")[0])
+        wait_for(lambda: self.x.prop(w, "_XM_LOADING") is None, 3, what="the first fade in")
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="the next workspace")
+        time.sleep(0.2)
+        start = time.monotonic()
+        self.x.key("ctrl+alt+slash")
+        seen, end = [], time.monotonic() + 3
+        while time.monotonic() < end:
+            v = self.x.prop(w, "_NET_WM_WINDOW_OPACITY")
+            if v is None and seen:
+                break
+            if v is not None and (not seen or seen[-1] != int(v)):
+                seen.append(int(v))
+        took = time.monotonic() - start
+        self.assertEqual(self.x.desktop_of(w), 1, "not brought here")
+        self.assertTrue(seen and seen[0] == 0, f"shown before it redrew: {seen}")
+        rising = [v for v in seen if v > 0]
+        self.assertGreaterEqual(len(rising), 2, f"no fade in, only {seen}")
+        self.assertEqual(rising, sorted(rising), "it dimmed during the fade in")
+        self.assertGreaterEqual(took, 0.3, "shown before it redrew")
+        self.assertIsNone(self.x.prop(w, "_XM_LOADING"), "left marked")
+
+    def test_they_float_in_the_middle(self):
+        for xkey, prog, cls in self.KEYS:
+            with self.subTest(key=xkey):
+                i = self.x.info(self.open(xkey, prog, cls))
+                centre = (i["x"] + i["width"] // 2, i["y"] + i["height"] // 2)
+                self.assertLessEqual(abs(centre[0] - SCREEN[0] // 2), 10, i)   # the border shifts it a little
+                self.assertLessEqual(abs(centre[1] - SCREEN[1] // 2), 20, i)
 
 
 FROST = "3865470565"   # _NET_WM_WINDOW_OPACITY at full frost: 0.90, frost.glsl's band starts there
@@ -437,10 +514,31 @@ class FrostedPlaceholder(XmonadCase):
         w = self.window(cls="Slow", paint_delay=3000)
         self.assertEqual(self.marks(w), (None, None))
 
-    def test_help_window_shows_at_once(self):
+    def test_glass_windows_are_hidden_until_drawn_then_fade_in(self):
+        """The help window and the net panel are see-through: no light frost,
+        but no empty bordered frame either while GTK starts."""
         self.start_watcher()
-        w = self.window(cls="xm-keys", paint_delay=3000)
-        self.assertEqual(self.marks(w), (None, None))
+        for cls in ("xm-keys", "xm-netwatch"):
+            with self.subTest(cls=cls):
+                start = time.monotonic()
+                w = self.window(cls=cls, paint_delay=800)
+                self.assertEqual(self.marks(w), ("2", "0"), "not hidden while it starts")
+                seen, end = [], time.monotonic() + 3
+                while time.monotonic() < end:
+                    v = self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY")
+                    if v is None:
+                        break
+                    if not seen or seen[-1] != int(v):
+                        seen.append(int(v))
+                took = time.monotonic() - start
+                self.assertEqual(self.marks(w), (None, None), "never a normal window")
+                self.assertGreaterEqual(took, 0.9, "shown before it drew")
+                self.assertLess(took, 1.6, "not soon after it drew")
+                rising = [v for v in seen if v > 0]
+                self.assertGreaterEqual(len(rising), 3, f"no fade in, only {seen}")
+                self.assertEqual(rising, sorted(rising), "it dimmed during the fade in")
+                self.assertLess(max(seen), 0.895 * 0xffffffff, "into frost.glsl's band: frosted")
+                w.close()
 
     def test_marks_left_by_a_crashed_watcher_are_cleared(self):
         proc = self.start_watcher()
@@ -503,9 +601,13 @@ class ClosePuff(XmonadCase):
         self.assertFalse(self.saw_puff(lambda: video.fullscreen(True), within=0.6))
         wait_for(lambda: not behind.mapped(), what="the window behind hidden")
 
-    def test_the_help_window_does_not_puff(self):
-        w = self.window(cls="xm-keys")
-        self.assertFalse(self.saw_puff(lambda: w.close(hide_first=True)))
+    def test_the_help_window_and_net_panel_do_not_puff(self):
+        """They fade themselves out (their toggle part): a dark window, a
+        frame of sharp desktop, then a puff was a blink."""
+        for cls in ("xm-keys", "xm-netwatch"):
+            with self.subTest(cls=cls):
+                w = self.window(cls=cls)
+                self.assertFalse(self.saw_puff(lambda: w.close(hide_first=True)))
 
 
 class MenuShadow(XmonadCase):

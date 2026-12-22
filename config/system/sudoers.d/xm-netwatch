@@ -1,0 +1,5 @@
+# The net panel (xm-netwatch, Alt+Ctrl+/) reads sockets, speed per program
+# and DNS lookups through this root-owned helper, without a password. The
+# helper takes no arguments and only reads. Installed by ./install.sh, which
+# checks it with visudo first (a broken file here would break sudo).
+%sudo ALL=(root) NOPASSWD: /usr/local/sbin/xm-netwatch-feed

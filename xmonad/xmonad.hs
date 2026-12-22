@@ -27,7 +27,7 @@ import qualified XMonad.StackSet as W
 import qualified XMonad.Util.ExtensibleState as XS
 import qualified Data.Map as M
 import qualified Data.Set as S
-import Control.Monad (unless, when)
+import Control.Monad (filterM, unless, when)
 import Data.Char (toUpper)
 import Data.List (find)
 import Data.Maybe (fromMaybe)
@@ -69,7 +69,7 @@ myKeys c = keymap
 
     keymap =
       section "Keyboard"
-        [ ("M-/",        cheatSheetHold keymap)
+        [ ("M-/",        cheatSheet keymap)
         , ("M4-<Space>", run "Layout gb/by/ru, last used first" "xm-kbd next")
         ]
 
@@ -104,6 +104,7 @@ myKeys c = keymap
         , ("M-S-z", run "Night light on/off"       "xm-nightlight toggle")
         , ("M-S-p", run "Next power profile"       "xm-power cycle")
         , ("M-S-n", run "Do not disturb on/off"    "xm-dnd toggle")
+        , ("M-C-/", addName "Net panel: who talks to whom" (toggleWindow "xm-netwatch" (spawn "xm-netwatch --key")))
         ]
 
       ^++^ section "Windows"
@@ -159,16 +160,32 @@ myKeys c = keymap
     screenKeys = zip ["w", "e", "r"] [0 :: Int ..]
     onScreen i f = screenWorkspace (S i) >>= flip whenJust (windows . f)
 
--- The help window: shown only while Alt+/ is held (Ctrl+Shift+/ clashed
--- with Claude's own shortcuts).
--- Holding the keys repeats the key press ~25 times a second. Only a press
--- with no sheet window open starts one: every repeat used to start the
--- viewer (85% CPU while held), and one still starting when the keys came up
--- flashed the window once more.
-cheatSheetHold :: [((KeyMask, KeySym), NamedAction)] -> NamedAction
-cheatSheetHold ks = addName "These shortcuts (hold)" $ do
-  open <- withWindowSet (fmap or . mapM (runQuery (resource =? "xm-keys")) . W.allWindows)
-  unless open (showSheet "xm-keys-hold" ks)
+-- The help window: Alt+/ opens it, Alt+/ again closes it (Ctrl+Shift+/
+-- clashed with Claude's own shortcuts).
+cheatSheet :: [((KeyMask, KeySym), NamedAction)] -> NamedAction
+cheatSheet ks = addName "These shortcuts" $
+  toggleWindow "xm-keys" (showSheet "xm-keys-hold --key" ks)
+
+-- A window one key opens and the same key closes (the help window, the net
+-- panel). Not open: run start. Open here: mark it _XM_TOGGLE and it closes
+-- itself, but only on a new press: holding the keys repeats the press ~25
+-- times a second, and the window ignores repeats of the press that opened
+-- it. Marking instead of starting the program again keeps repeats cheap
+-- (each one started the viewer: 85% CPU while held). Open on another
+-- workspace: brought here, fading in as when it opens.
+toggleWindow :: String -> X () -> X ()
+toggleWindow res start = do
+  ws <- gets windowset
+  open <- filterM (runQuery (resource =? res)) (W.allWindows ws)
+  case open of
+    [] -> start
+    w : _
+      | w `elem` W.index ws -> withDisplay $ \d -> do
+          mark <- getAtom "_XM_TOGGLE"
+          io $ changeProperty32 d w mark cARDINAL propModeReplace [1]
+      | otherwise -> do
+          markWindow True w   -- hidden till redrawn, then faded in (xm-loading)
+          windows (W.focusWindow w . W.shiftWin (W.currentTag ws) w)
 
 -- Writes the cheat sheet to a file and opens it with the given viewer.
 showSheet :: String -> [((KeyMask, KeySym), NamedAction)] -> X ()
@@ -263,27 +280,38 @@ role = stringProperty "WM_WINDOW_ROLE"
 -- frosted glass (picom's frost.glsl), its program showing blurred under the
 -- frost until xm-loading sees it drawn and fades the frost away. Only while
 -- xm-loading runs (it owns _XM_LOADING_WATCHER): nothing can stay frosted.
--- Not the bar, the tray or the help window: they must show at once.
+-- Not the bar or the tray. The help window and the net panel are glass
+-- (see-through, blurred behind): frost is opaque and light, so they are
+-- marked 2 and hidden instead (opacity 0), and xm-loading fades them in once
+-- GTK has drawn them: no empty bordered frame while they start.
 markLoading :: ManageHook
 markLoading = do
   w <- ask
-  skip <- checkDock <||> resource =? "xm-keys"
-  unless skip $ liftX $ withDisplay $ \d -> do
-    watcher <- getAtom "_XM_LOADING_WATCHER"
-    owner <- io $ xGetSelectionOwner d watcher
-    when (owner /= none) $ do
-      mark <- getAtom "_XM_LOADING"
-      opacity <- getAtom "_NET_WM_WINDOW_OPACITY"
-      io $ changeProperty32 d w mark cARDINAL propModeReplace [1]
-      -- picom follows this one live (not _XM_LOADING): 0.90 of 0xffffffff
-      -- is full frost in frost.glsl (0.90 to 0.99: frosted, still opaque)
-      io $ changeProperty32 d w opacity cARDINAL propModeReplace [3865470565]
+  dock <- checkDock
+  glass <- resource =? "xm-keys" <||> resource =? "xm-netwatch"
+  unless dock $ liftX $ markWindow glass w
   idHook
+
+-- The mark itself (also for a glass window toggleWindow brings over from
+-- another workspace: unmapped, X kept none of its picture, so it fades in
+-- again instead of showing its border before GTK redraws it).
+markWindow :: Bool -> Window -> X ()
+markWindow glass w = withDisplay $ \d -> do
+  watcher <- getAtom "_XM_LOADING_WATCHER"
+  owner <- io $ xGetSelectionOwner d watcher
+  when (owner /= none) $ do
+    mark <- getAtom "_XM_LOADING"
+    opacity <- getAtom "_NET_WM_WINDOW_OPACITY"
+    io $ changeProperty32 d w mark cARDINAL propModeReplace [if glass then 2 else 1]
+    -- picom follows this one live (not _XM_LOADING): 0.90 of 0xffffffff
+    -- is full frost in frost.glsl (0.90 to 0.99: frosted, still opaque)
+    io $ changeProperty32 d w opacity cARDINAL propModeReplace [if glass then 0 else 3865470565]
 
 myManageHook :: ManageHook
 myManageHook = composeAll
   [ isDialog                 --> doCenterFloat
-  , resource  =? "xm-keys"   --> doCenterFloat   -- held-keys help window
+  , resource  =? "xm-keys"   --> doCenterFloat   -- help window (Alt+/)
+  , resource  =? "xm-netwatch" --> doCenterFloat -- net panel (Alt+Ctrl+/)
   , className =? "Nsxiv"     --> doCenterFloat
   , className =? "flameshot" --> doFullFloat
   , className =? "copyq"     --> doCenterFloat
@@ -419,7 +447,7 @@ myConfig = noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscree
        -- addDescrKeys' is the one way to turn myKeys into key bindings; the
        -- extra key it wants is Alt+/, already in myKeys and doing the
        -- same, and "drop 1" keeps that extra copy out of the help window
-     . addDescrKeys' ((mod1Mask, xK_slash), cheatSheetHold . drop 1) myKeys
+     . addDescrKeys' ((mod1Mask, xK_slash), cheatSheet . drop 1) myKeys
      $ def
          { modMask            = mod1Mask   -- Alt; programs use Super (mod4)
            -- only myKeys: addDescrKeys' adds them on top of these, and xmonad's

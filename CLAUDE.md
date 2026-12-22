@@ -7,7 +7,8 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 - Alt = xmonad/system (windows, layouts, resize, workspaces); Super+letter = programs.
   Never mix Mod+Shift into the program scheme.
 - Super+Space = keyboard layout, last used first (xm-kbd; not XKB's grp: toggle);
-  Alt+Space = window layout. Alt+/ (held) = help window: Claude takes Ctrl+Shift+/.
+  Alt+Space = window layout. Alt+/ = help window, Alt+Ctrl+/ = net panel (both
+  toggle; Claude takes Ctrl+Shift+/).
   Volume, brightness and keyboard light are on the Fn keys.
 - Removed on purpose, don't bring back: Alt+1..9, Alt+Shift+1..9, Alt+J/K/M,
   Alt+Shift+J/K, Alt+X, Alt+F1 / Alt+Shift+/ (terminal cheat sheet).
@@ -27,8 +28,8 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 
 ## Layout
 - xmonad/ = the XMonad environment (xmonad.hs, build, xmobar/, bin/xm-*);
-  config/ = other programs' settings, config/system/ = files installed into /etc
-  with sudo; tests/; hooks/ (git core.hooksPath). A new file goes in one of these.
+  config/ = other programs' settings, config/system/ = files installed with sudo
+  (into /etc, and the net panel's root helper into /usr/local/sbin); tests/; hooks/ (git core.hooksPath). A new file goes in one of these.
 
 ## Workflow
 - Edit in this repo, never in ~/.config or ~/.local/bin directly.

@@ -3,6 +3,7 @@
 --
 -- Clicks:  λ             run a program (dmenu)
 --          cpu / mem     btop
+--          net speeds    net panel: programs, connections, DNS lookups (again: close)
 --          Wi-Fi         left: pick a network   right: radio on/off
 --          Bluetooth     left: connect a device right: power on/off
 --          IP address    copy it to the clipboard
@@ -80,7 +81,7 @@ Config
   , template =
       " <action=`xm-dmenu run`><fn=2><fc=#8f4e8b></fc></fn></action>  %UnsafeXMonadLog%\
       \ }{\
-      \<action=`terminator -x btop`>%cpu%%temp%</action>  %gpu%  <action=`terminator -x btop`>%memory%</action>  %net%\
+      \<action=`terminator -x btop`>%cpu%%temp%</action>  %gpu%  <action=`terminator -x btop`>%memory%</action>  <action=`xm-netwatch`>%net%</action>\
       \  <fc=#453a62>|</fc>  \
       \<action=`xm-ip copy`>%ip%</action>  \
       \<action=`xm-wifi menu` button=1><action=`xm-wifi toggle` button=3>%wifi%</action></action>  \

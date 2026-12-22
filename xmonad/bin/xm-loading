@@ -27,6 +27,17 @@ the frost tint that picom blurs what lies under (picom.conf, by its class
 xm-puff), fading out over PUFF seconds while the neighbours move in.
 Measured with a close log: Terminator, Telegram, LibreWolf all hide first.
 
+Glass windows (the help window, the net panel: see-through, picom blurs
+behind them) get no frost: it is opaque and light, they are dark and
+see-through. xmonad marks them 2 and hides them (opacity 0) instead; once
+GTK has drawn them (it draws all at once: GLASS_QUIET) they fade in, blur
+and all, to GLASS_TOP and then become normal windows. So no empty bordered
+frame shows while they start. The same when Alt+/ brings one back from a
+workspace left behind (unmapped, X kept none of its picture): watched again
+from when xmonad hid it, marked again by toggleWindow. No puff when they close: they fade
+themselves out the same way (FADE_MS in their toggle part); a puff after
+they went showed the desktop sharp for a frame between two dark panes.
+
 xmonad marks windows only while this runs (it owns the _XM_LOADING_WATCHER
 selection, which X frees when it exits), so a crash can't leave windows
 frosted for good; on start it also clears marks a crashed copy left.
@@ -49,7 +60,10 @@ CAP = 2.0     # seconds a window may stay frosted
 PUFF = 0.25   # seconds the frost puff of a closed window takes to fade out
 PUFF_START = 0.88   # its opacity at first: below frost.glsl's 0.90-0.99 band
 PUFF_TINT = (0.96, 0.95, 0.98, 0.45)   # frost.glsl's lavender white, 45% over the blur
-NOT_PUFFED = {b"xm-keys"}   # the help window goes as you let go: no puff
+GLASS = {b"xm-keys", b"xm-netwatch"}   # help window, net panel: see-through (glass), no puff
+GLASS_TOP = 0.89     # their fade in ends here, below frost.glsl's band, then 1.0
+GLASS_FADE = 0.2     # seconds they take to fade in
+GLASS_QUIET = 0.05   # GTK draws the whole window in one go
 DEBUG = bool(os.environ.get("XM_LOADING_DEBUG"))
 
 P, L, I, U = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
@@ -178,8 +192,8 @@ class Watcher:
         self.mark = x11.XInternAtom(dpy, b"_XM_LOADING", 0)
         self.opacity = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_OPACITY", 0)
         self.damage_of = {}   # window -> damage object, from its creation
-        self.frosted = {}     # window -> [shown, last paint or None]
-        self.fading = {}      # window -> when its fade started
+        self.frosted = {}     # window -> [shown, last paint or None, glass]
+        self.fading = {}      # window -> (when its fade started, glass)
         self.managed = {}     # shown window xmonad manages -> (x, y, width, height) with border
         self.puffs = {}       # frost puff window -> when it appeared
         self.wm_state = x11.XInternAtom(dpy, b"WM_STATE", 0)
@@ -203,12 +217,16 @@ class Watcher:
         return x11.XGetSelectionOwner(self.dpy, sel) == win
 
     def marked(self, w):
+        """_XM_LOADING: 1 frost, 2 glass (fades in), None."""
         typ, fmt, n, after, data = L(), I(), L(), L(), P()
         ok = x11.XGetWindowProperty(self.dpy, w, self.mark, 0, 1, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
                                     ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
+        value = None
+        if ok == 0 and typ.value != 0:
+            value = ctypes.cast(data, ctypes.POINTER(ctypes.c_long))[0] if data and n.value else 1
         if data:
             x11.XFree(data)
-        return ok == 0 and typ.value != 0
+        return value
 
     def state(self, w):
         """WM_STATE: 1 normal (xmonad shows it), 3 iconic (xmonad hid it), None."""
@@ -222,13 +240,24 @@ class Watcher:
 
     def track(self, w):
         """Remembers where a window xmonad shows is, for its puff on closing."""
-        a, hint = XWindowAttributes(), XClassHint()
+        a = XWindowAttributes()
         if self.state(w) != 1 or not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)) or a.override_redirect:
             return
-        if x11.XGetClassHint(self.dpy, w, ctypes.byref(hint)) and hint.res_name in NOT_PUFFED:
-            return
+        if self.glass(w):
+            return   # fades itself out
         b = a.border_width
         self.managed[w] = (a.x, a.y, a.width + 2 * b, a.height + 2 * b)
+
+    def glass(self, w):
+        """The help window or the net panel."""
+        hint = XClassHint()
+        return bool(x11.XGetClassHint(self.dpy, w, ctypes.byref(hint))) and hint.res_name in GLASS
+
+    def watch_hidden(self, w):
+        """A glass window on a workspace left behind: Alt+/ brings it back
+        marked (toggleWindow), to fade in again once redrawn."""
+        if w not in self.damage_of and self.state(w) == WM_STATE_ICONIC and self.glass(w):
+            self.damage_of[w] = xdamage.XDamageCreate(self.dpy, w, DAMAGE_REPORT_RAW_RECTANGLES)
 
     def puff(self, geometry):
         """A frost pane where a window closed, faded out by puff_step."""
@@ -270,12 +299,12 @@ class Watcher:
             xdamage.XDamageDestroy(self.dpy, damage)
 
     def unfrost(self, w, why, fade=True):
-        """Fades the frost away (or ends it at once: fade=False)."""
-        self.frosted.pop(w, None)
+        """Fades the frost away, or a glass window in (or ends it at once: fade=False)."""
+        glass = self.frosted.pop(w, [None, None, False])[2]
         self.forget(w)
         log(f"unfrost {w:#x}: {why}")
         if fade:
-            self.fading[w] = time.monotonic()
+            self.fading[w] = (time.monotonic(), glass)
         else:
             self.clear(w)
 
@@ -286,13 +315,17 @@ class Watcher:
         x11.XFlush(self.dpy)
 
     def fade_step(self, w, now):
-        t = (now - self.fading[w]) / FADE
+        start, glass = self.fading[w]
+        t = (now - start) / (GLASS_FADE if glass else FADE)
         if t >= 1:
             self.clear(w)
             log(f"  faded {w:#x}")
             return
-        f = (1 - t) ** 2   # easing out: quick at first, gently at the end
-        self.set_opacity(w, NONE - (NONE - FULL) * f)
+        if glass:   # evenly: the last step, GLASS_TOP to a normal window, is one more of the same
+            self.set_opacity(w, GLASS_TOP * t)
+        else:
+            f = (1 - t) ** 2   # easing out: quick at first, gently at the end
+            self.set_opacity(w, NONE - (NONE - FULL) * f)
         x11.XFlush(self.dpy)
 
     def clear_stale(self):
@@ -304,6 +337,7 @@ class Watcher:
                 if self.marked(w):
                     self.unfrost(w, "left by an earlier copy", fade=False)
                 self.track(w)   # already open: puffs when it closes too
+                self.watch_hidden(w)
             x11.XFree(kids)
 
     def handle(self, ev):
@@ -324,11 +358,14 @@ class Watcher:
             if w not in self.puffs:
                 self.track(w)
             if w in self.damage_of:
-                if self.marked(w):
-                    self.frosted[w] = [time.monotonic(), None]
-                    log(f"frosted {w:#x}")
+                mark = self.marked(w)
+                if mark:
+                    self.frosted[w] = [time.monotonic(), None, mark == 2]
+                    log(f"{'hidden (glass)' if mark == 2 else 'frosted'} {w:#x}")
                 else:
                     self.forget(w)   # not ours to watch: no reports of its drawing
+            elif self.marked(w):
+                self.clear(w)   # nothing reports its drawing: never left hidden or frosted
         elif t == self.damage_event:
             d = ev.xdamage
             w, a = d.drawable, d.area
@@ -355,6 +392,8 @@ class Watcher:
                 self.frosted.pop(w, None)
                 self.fading.pop(w, None)
                 self.forget(w)
+            if t == UNMAP_NOTIFY:
+                self.watch_hidden(w)
 
     def run(self):
         x11.XSelectInput(self.dpy, self.root, SUBSTRUCTURE_NOTIFY)
@@ -376,7 +415,7 @@ class Watcher:
                 self.puff_step(w, now)
             for w, due in list(self.due().items()):
                 if now >= due:
-                    shown, last = self.frosted[w]
+                    shown, last, _ = self.frosted[w]
                     self.unfrost(w, f"drawn, quiet since {(last - shown) * 1000:.0f} ms" if last
                                  and now < shown + CAP else f"cap: {CAP:g} s")
             wait = min(self.due().values(), default=now + 3600) - now
@@ -386,9 +425,13 @@ class Watcher:
 
     def due(self):
         """When each frosted window unfrosts unless it draws again: MIN after
-        shown and QUIET after its last paint; CAP after shown at the latest."""
-        return {w: min(shown + CAP, max(shown + MIN, last + QUIET) if last else shown + CAP)
-                for w, (shown, last) in self.frosted.items()}
+        shown and QUIET after its last paint; CAP after shown at the latest.
+        A glass window: GLASS_QUIET after its last paint (hidden, it can't blink)."""
+        def due(shown, last, glass):
+            if not last:
+                return shown + CAP
+            return min(shown + CAP, last + GLASS_QUIET if glass else max(shown + MIN, last + QUIET))
+        return {w: due(*f) for w, f in self.frosted.items()}
 
 
 def main():

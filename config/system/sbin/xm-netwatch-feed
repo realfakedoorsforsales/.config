@@ -1,0 +1,59 @@
+#!/bin/bash
+# The root half of the net panel (xm-netwatch, Alt+Ctrl+/). Seeing every
+# program's sockets, its speed and the DNS lookups needs root; the panel's
+# window runs as you and reads this through sudo -n, which
+# /etc/sudoers.d/xm-netwatch allows without a password. ./install.sh puts it
+# in /usr/local/sbin, owned by root, so only root can change what it runs.
+# It takes no arguments and only reads. One line per item, tagged:
+#   N<TAB>line   nethogs -t: speed per program, a block every second
+#   D<TAB>line   resolvectl monitor: each DNS lookup with its answer (JSON)
+#   S<TAB>line   ss -tunap: every socket and its program, a snapshot
+#                between an "S-" and an "S." line when the sockets changed
+#                (checked every 2 s), else "S=" (no change); a full one
+#                every 30 s regardless. ss -p reads every process's open
+#                files (~0.1 s of CPU); the check reads /proc/net (~5 ms)
+#   E<TAB>text   something missing
+# Each line is one write, so the three streams never cut into each other.
+# Stops when the panel goes (its pipe closes) or on TERM, with what it
+# started, and only that: sudo may share its process group with the caller.
+set -u
+if [[ $# -ne 0 ]]; then
+  echo "xm-netwatch-feed takes no arguments" >&2
+  exit 2
+fi
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+pids=()
+stop() {
+  trap - EXIT TERM INT HUP PIPE
+  kill "${pids[@]}" 2>/dev/null
+  exit 0
+}
+trap stop EXIT TERM INT HUP PIPE
+
+if command -v nethogs >/dev/null; then
+  nethogs -t -C -d 1 2>/dev/null > >(sed -u 's/^/N\t/') &
+  pids+=("$!")
+else
+  printf 'E\tnethogs is not installed: speeds per program are missing\n'
+fi
+resolvectl monitor --json=short 2>/dev/null > >(sed -u 's/^/D\t/') &
+pids+=("$!")
+sockets() {   # each socket's addresses, state and inode, as one checksum
+  awk 'FNR > 1 { print $2, $3, $4, $10 }' /proc/net/tcp /proc/net/tcp6 \
+    /proc/net/udp /proc/net/udp6 2>/dev/null | cksum
+}
+last='' round=0
+while :; do
+  now=$(sockets)   # before ss: a change after this shows in the next round
+  if [[ $now != "$last" ]] || (( round % 15 == 0 )); then
+    { echo 'S-'; ss -tunapH 2>/dev/null | sed 's/^/S\t/'; echo 'S.'; } | sed -u '' || break
+    last=$now
+  else
+    echo 'S=' || break   # also how a closed pipe is noticed
+  fi
+  round=$((round + 1))
+  sleep 2 &
+  pids+=("$!")
+  wait "$!"   # TERM is handled at once, not after the sleep
+  pids=("${pids[@]:0:${#pids[@]}-1}")
+done

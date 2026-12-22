@@ -1,62 +1,177 @@
 #!/usr/bin/python3
-"""Shows the xmonad cheat sheet in a centred window while Alt+/ is held,
-and closes as soon as any of those keys is released (or Escape, or after 60 s).
+"""Shows the xmonad cheat sheet in a centred, see-through window: Alt+/ opens
+it, Alt+/ again or Escape closes it.
 
-xmonad writes the sheet to a file and starts this with its path. Holding the
-keys makes X repeat the key press; xmonad starts this only while no sheet
-window is open, and a lock keeps any extra start to a single window. The
-cheap checks (lock, keys still held) come before GTK loads: a start that
-finds the keys already up quits without showing anything, so the window
-can't flash again after you let go.
-Reads the physical key state through libX11 every 40 ms.
+xmonad writes the sheet to a file and starts this with its path and --key
+(how a press opens and closes it, and why holding the keys doesn't make it
+flicker: the toggle part below). The cheap part (the lock) comes before GTK
+loads, so key repeats that start it again cost little.
 """
 import ctypes
 import fcntl
 import os
+import signal
 import sys
+import time
 
-POLL_MS, TIMEOUT_S = 40, 60
+NAME = "xm-keys"                                 # lock and WM_CLASS
+HELD = [("slash",), ("Alt_L", "Alt_R")]          # Alt+/
 
-# one window at a time (key repeat would start one per repeat)
-lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xm-keys-hold.lock"), "w")
-try:
-    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except OSError:
-    sys.exit(0)
+# --- toggle: the same in xm-keys-hold and xm-netwatch (test_static checks) ---
+# A window that one press opens and the next press closes. xmonad starts it
+# with --key while it isn't open; while it is, xmonad marks it _XM_TOGGLE
+# instead of starting it again. X repeats a held key ~25 times a second, so
+# a press while the keys are still down from the one that opened it is a
+# repeat and changes nothing. The press that closes it takes the window away
+# at once, but the process stays until the keys come up: its repeats find
+# the lock taken and can't open it again. A start while one is open (a click
+# on the bar, or a key repeat before the window showed) passes its press on
+# through the lock and quits before GTK loads.
+POLL_MS = 40
+FADE_MS = 200      # closing: the window fades out (picom fades the blur behind with it)
+FADE_TOP = 0.89    # from here: 0.90-0.99 is frost.glsl's frost band
+KEY = "--key" in sys.argv[1:]   # started by xmonad's key, not by a click
 
-# --- physical key state ------------------------------------------------------
+
+def take_lock():
+    """One window of NAME at a time; a later start passes its press to it
+    (SIGUSR2 for a key press, SIGUSR1 for anything else) and quits."""
+    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), NAME + ".lock"), "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.seek(0)
+        try:
+            os.kill(int(lock.read()), signal.SIGUSR2 if KEY else signal.SIGUSR1)
+        except (ValueError, OSError):
+            pass
+        sys.exit(0)
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
+    return lock
+
+
+# physical key state through libX11: no GTK needed
 x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
 x11.XOpenDisplay.restype = ctypes.c_void_p
 x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XKeysymToKeycode.restype = ctypes.c_ubyte
 x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-dpy = x11.XOpenDisplay(None)
-if not dpy:
-    sys.exit("xm-keys-hold: cannot open the X display")
 keymap = ctypes.create_string_buffer(32)
-KEYSYMS = {"slash": 0x2F, "Alt_L": 0xFFE9, "Alt_R": 0xFFEA}   # Right Alt is a plain Alt here
-code = {name: x11.XKeysymToKeycode(dpy, sym) for name, sym in KEYSYMS.items()}
-
-
-def down(*names):
-    return any(keymap.raw[code[n] // 8] & (1 << (code[n] % 8)) for n in names if code[n])
+KEYSYMS = {"slash": 0x2F, "Alt_L": 0xFFE9, "Alt_R": 0xFFEA,   # Right Alt is a plain Alt here
+           "Control_L": 0xFFE3, "Control_R": 0xFFE4}
+dpy = code = None
 
 
 def still_held():
+    """Every group of HELD has a key down."""
+    global dpy, code
+    if dpy is None:
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            sys.exit(f"{NAME}: cannot open the X display")
+        code = {name: x11.XKeysymToKeycode(dpy, sym) for name, sym in KEYSYMS.items()}
     x11.XQueryKeymap(dpy, keymap)
-    return down("slash") and down("Alt_L", "Alt_R")
+    down = lambda n: code[n] and keymap.raw[code[n] // 8] & (1 << (code[n] % 8))
+    return all(any(down(n) for n in group) for group in HELD)
 
 
-# Started late (by a key repeat, or after a slow start) when the keys are
-# already up: nothing to show.
-if not still_held():
-    sys.exit(0)
+class Toggle:
+    """Closes win on Escape, on a press passed on by a later start, or on
+    xmonad's _XM_TOGGLE mark; then Gtk.main() returns."""
 
-import gi  # noqa: E402  (after the checks above: GTK takes ~0.2 s to load)
+    def __init__(self, win):
+        self.win, self.armed, self.closing, self.quitting = win, not KEY, False, False
+        win.add_events(Gdk.EventMask.PROPERTY_CHANGE_MASK)
+        win.connect("property-notify-event", self.marked)
+        win.connect("key-press-event", lambda _w, e: e.keyval == Gdk.KEY_Escape and self.quit())
+        win.connect("destroy", lambda _w: self.closing or self.quit())
+        win.connect("delete-event", lambda *_: self.quit() or True)   # Alt+Shift+C: fades out too
+        try:                          # GLib.unix_signal_add before GLib 2.88
+            gi.require_version("GLibUnix", "2.0")
+            from gi.repository import GLibUnix
+            on_signal = GLibUnix.signal_add
+        except (ImportError, ValueError):
+            on_signal = GLib.unix_signal_add
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.passed, False)
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self.passed, True)
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.quit)
+        if KEY:
+            GLib.timeout_add(POLL_MS, self.poll)   # until the opening keys come up
+
+    def marked(self, _w, e):
+        if e.atom.name() == "_XM_TOGGLE":
+            self.press(True)
+        return False
+
+    def passed(self, key):
+        self.press(key)
+        return True
+
+    def press(self, key):
+        if self.closing:
+            return
+        if not key:
+            self.quit()
+        elif self.armed:              # a new press, not a repeat: close
+            self.closing = True
+            self.fade_out(self.gone)
+
+    def gone(self):
+        self.win.destroy()
+        GLib.timeout_add(POLL_MS, self.poll)   # then wait for the keys to come up
+
+    def fade_out(self, then):
+        """Glass out, the way xm-loading fades it in: opacity from FADE_TOP to
+        0 in even steps, then `then`. (A puff after it went showed the
+        desktop sharp for a frame between two dark panes: a blink.)"""
+        start = time.monotonic()
+
+        def step():
+            t = (time.monotonic() - start) * 1000 / FADE_MS
+            if t >= 1:
+                then()
+                return False
+            self.win.get_window().set_opacity(FADE_TOP * (1 - t))
+            return True
+        self.win.get_window().set_opacity(FADE_TOP)   # the X window: GTK's own sets no property
+        GLib.timeout_add(16, step)
+
+    def poll(self):
+        if still_held():
+            return True
+        if self.closing:
+            self.quit()
+        self.armed = True
+        return False
+
+    def quit(self, *_):
+        if not self.quitting:
+            self.quitting = self.closing = True
+            if self.win.get_window() is not None and self.win.get_visible():
+                self.fade_out(Gtk.main_quit)
+            else:
+                Gtk.main_quit()
+        return False
+
+
+def glass(win):
+    """A see-through window: its CSS background is translucent, and picom
+    blurs what lies behind it (picom.conf: blur-background-exclude)."""
+    visual = win.get_screen().get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+# --- end of toggle -----------------------------------------------------------
+
+
+lock = take_lock()
+
+import gi  # noqa: E402  (after the lock: GTK takes ~0.2 s to load)
 gi.require_version("Gtk", "3.0")
 from gi.repository import GLib, Gtk, Gdk  # noqa: E402
 
-GLib.set_prgname("xm-keys")   # WM_CLASS: xmonad centres and floats it
+GLib.set_prgname(NAME)   # WM_CLASS: xmonad centres and floats it, picom blurs behind it
 
 
 # --- sheet -> rows -----------------------------------------------------------
@@ -129,7 +244,7 @@ def columns(secs, n=3):
 
 
 CSS = b"""
-window  { background: #000000; border: 2px solid #5e5086; }
+window  { background: rgba(0, 0, 0, 0.65); border: 2px solid #5e5086; }   /* glass: picom blurs behind */
 label   { font-family: "JetBrainsMono Nerd Font"; }
 .title  { color: #8f4e8b; font-size: 11pt; font-weight: bold; }
 .desc   { color: #cccccc; font-size: 11pt; }
@@ -140,7 +255,7 @@ label   { font-family: "JetBrainsMono Nerd Font"; }
   background-image: linear-gradient(to bottom, #3d3354, #221c31);
   border: 1px solid #5e5086; border-bottom: 3px solid #2e2645;
   border-radius: 5px;
-  box-shadow: 0 2px 4px rgba(0, 0, 0, 0.9), inset 0 1px rgba(255, 255, 255, 0.15);
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.6), inset 0 1px rgba(255, 255, 255, 0.15);   /* sharp: a blurred one (0 2px 4px, 0.9) took ~0.6 s to draw */
 }
 .cap.icon { font-size: 13pt; padding: 0 6px; }
 """
@@ -194,11 +309,13 @@ def column(secs):
 
 
 def main():
-    text = open(sys.argv[1]).read() if len(sys.argv) > 1 else ">> No cheat sheet"
+    args = [a for a in sys.argv[1:] if a != "--key"]
+    text = open(args[0]).read() if args else ">> No cheat sheet"
     css = Gtk.CssProvider(); css.load_from_data(CSS)
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     win = Gtk.Window(title="xmonad keys")
+    glass(win)
     win.set_decorated(False)
     win.set_keep_above(True)
     win.set_position(Gtk.WindowPosition.CENTER)
@@ -208,18 +325,8 @@ def main():
     for col in columns(sections(text)):
         box.pack_start(column(col), False, False, 0)
     win.add(box)
-    win.connect("key-press-event",
-                lambda _w, e: Gtk.main_quit() if e.keyval == Gdk.KEY_Escape else None)
-    win.connect("destroy", Gtk.main_quit)
+    Toggle(win)
     win.show_all()
-
-    def poll():
-        if not still_held():
-            Gtk.main_quit()
-            return False
-        return True
-    GLib.timeout_add(POLL_MS, poll)
-    GLib.timeout_add_seconds(TIMEOUT_S, Gtk.main_quit)
     Gtk.main()
 
 

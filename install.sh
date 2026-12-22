@@ -13,6 +13,8 @@
 #   config/xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
 #   config/system/xorg.conf.d/*            -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
 #   config/system/upower/*.conf            -> /etc/UPower/UPower.conf.d/ (at 2% battery; sudo)
+#   config/system/sbin/xm-netwatch-feed    -> /usr/local/sbin/ (net panel's root half; sudo)
+#   config/system/sudoers.d/xm-netwatch    -> /etc/sudoers.d/ (runs it without a password; sudo)
 #   hooks/                                 this repo's git hooks: tests before every push
 # An existing, different file or folder is moved to NAME.bak-DATE first.
 # Edit here in ~/dev/.config, then run again to update the copies.
@@ -31,6 +33,7 @@ packages=(
   xss-lock i3lock                     # idle dim/lock
   brightnessctl playerctl pulseaudio-utils x11-xserver-utils x11-utils xdotool
   btop
+  nethogs                             # net panel (Alt+Ctrl+/): speed per program
   picom autorandr gammastep copyq     # no tearing, monitors, night light, clipboard
   udiskie                             # USB drives: auto-mount, eject from the tray
   mesa-va-drivers vainfo              # AMD hardware video decoding (VA-API), check tool
@@ -87,6 +90,25 @@ if [[ ${1:-} != --no-apt ]]; then
       echo "   $f -> $dest"
     fi
   done
+
+  # The net panel's root half (xm-netwatch, Alt+Ctrl+/): owned by root so only
+  # root can change what it runs, and the one command the sudo group may run
+  # without a password (it takes no arguments and only reads).
+  f=$cfg/system/sbin/xm-netwatch-feed dest=/usr/local/sbin/xm-netwatch-feed
+  if ! cmp -s "$f" "$dest"; then
+    sudo install -D -o root -g root -m 755 "$f" "$dest"
+    echo "   $f -> $dest"
+  fi
+  f=$cfg/system/sudoers.d/xm-netwatch dest=/etc/sudoers.d/xm-netwatch
+  if ! sudo cmp -s "$f" "$dest"; then
+    # a file in sudoers.d that doesn't parse breaks sudo itself: check first
+    if sudo visudo -c -f "$f" >/dev/null; then
+      sudo install -o root -g root -m 440 "$f" "$dest"
+      echo "   $f -> $dest"
+    else
+      echo "!! $f doesn't parse (visudo -c -f): not installed, the net panel can't read"
+    fi
+  fi
 fi
 
 # Paths this script installed before: replaced without a backup.
@@ -171,6 +193,6 @@ cat <<'EOF'
 
 Done. Log out, pick "XMonad" on the login screen (gear icon), log in.
 Wallpaper: put images in ~/Pictures/Wallpapers, then Super+S.
-Shortcuts: hold Alt+/. Programs: Super+letter. Keyboard layout: Super+Space (last used first). Window layouts: Alt+Space.
+Shortcuts: Alt+/ (again to close). Net panel: Alt+Ctrl+/. Programs: Super+letter. Keyboard layout: Super+Space (last used first). Window layouts: Alt+Space.
 Monitors: Alt+Shift+D. Save a layout there and autorandr reapplies it on plug-in.
 EOF

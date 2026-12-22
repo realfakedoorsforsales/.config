@@ -4,7 +4,8 @@ drawing frames on your GPU, and the bar and tray as you see them.
 
 They work on two empty workspaces with their own stand-in windows, change
 the wallpaper to the next one and back, show two test pop-ups, switch the
-keyboard layout and back, hold Alt+/ for a moment, open a Terminator and
+keyboard layout and back, open and close the help window (Alt+/) and the
+net panel (Alt+Ctrl+/), open a Terminator and
 a slow window (frosted while it loads);
 then they put back your workspace, layout and focus. Don't touch the
 keyboard or mouse while they run.
@@ -362,29 +363,98 @@ class KeyboardLayout(Live):
         self.assertEqual(Path(self.kbd.STACK).read_text().split()[0], "1", "the one kept is on top")
 
 
-class HelpWindow(Live):
-    """Alt+/ held: the keycap window, centred and in front; gone on release."""
+class ToggledWindows(Live):
+    """Alt+/ (help window) and Alt+Ctrl+/ (net panel): a tap opens it,
+    centred and in front, on glass (picom blurs what's behind); it stays
+    after you let go; the next tap closes it. It fades in once drawn (no
+    frame shows the focus border around nothing: that empty frame showed
+    while GTK started) and fades out (no jump to the desktop)."""
+    WINDOWS = [("xm-keys", ["Alt_L", "slash"], 800), ("xm-netwatch", ["Control_L", "Alt_L", "slash"], 900)]
 
-    def find(self):
-        return self.s._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-keys$").stdout.split()
+    def find(self, cls):
+        return self.s._run("xdotool", "search", "--onlyvisible", "--classname", f"^{cls}$").stdout.split()
 
-    def test_shows_while_alt_slash_is_held(self):
+    def tap(self, keys):
+        self.addCleanup(xtest, False, *keys)
+        xtest(True, *keys)
+        time.sleep(0.15)
+        xtest(False, *keys)
+
+    def watch(self, box, seconds):
+        """[(focus border pixels, title/keycap pixels, mean brightness)] per frame."""
+        imgs, end = [], time.monotonic() + seconds
+        while time.monotonic() < end:   # grab only: counting pixels between grabs took ~150 ms a frame
+            imgs.append(self.grab(box))
+        out = []
+        for img in imgs:
+            px = pixels(img)
+            out.append((sum(near(p, (0xc6, 0x78, 0xdd), 30) for p in px),
+                        sum(near(p, (0x8f, 0x4e, 0x8b), 40) or near(p, (0x45, 0x3a, 0x62), 25) for p in px),
+                        sum(sum(p) for p in px) / len(px) / 3))
+        return out
+
+    @staticmethod
+    def between(means):
+        """Frames in the middle of the change from the first to the last brightness."""
+        a, b = means[0], means[-1]
+        lo, hi = min(a, b) + abs(a - b) * 0.1, max(a, b) - abs(a - b) * 0.1
+        return sum(lo < m < hi for m in means)
+
+    def test_a_tap_opens_and_the_next_closes(self):
         self.go(self.ws_test)
+        for cls, keys, min_width in self.WINDOWS:
+            with self.subTest(window=cls):
+                self.assertEqual(release_test_keys(), [], "a key was still held before the check")
+                self.tap(keys)
+                wid = int(wait_for(lambda: self.find(cls), 3, what=cls)[0])
+                info = self.s.info(wid)
+                corner = (info["x"], info["y"], info["x"] + 260, info["y"] + 110)   # border, first title, keycaps
+                frames = self.watch(corner, 1.2)   # GTK draws the help window ~0.4 s after it maps, then 0.2 s of fade
+                empty = [i for i, (b, content, _) in enumerate(frames) if b > 60 and content < 15]
+                self.assertEqual(empty, [], "the focus border showed around an empty window")
+                self.assertGreaterEqual(self.between([m for *_, m in frames]), 2, "no fade in: it jumped (xm-loading fades it in: is it running?)")
+                self.assertTrue(self.find(cls), "closed when the keys came up: it toggles now")
+                info = self.s.info(wid)
+                w, h = self.size
+                self.assertGreater(info["width"], min_width)
+                self.assertTrue(0 <= info["x"] and info["x"] + info["width"] <= w
+                                and 0 <= info["y"] and info["y"] + info["height"] <= h, f"off the screen: {info}")
+                img = self.grab((info["x"], info["y"], info["x"] + info["width"], info["y"] + info["height"]))
+                px = pixels(img)
+                purple = sum(near(p, (0x8f, 0x4e, 0x8b), 40) or near(p, (0x5e, 0x50, 0x86), 30) for p in px)
+                self.assertGreater(purple, 500, "no purple titles or keycaps drawn")
+                black = sum(p == (0, 0, 0) for p in px) / len(px)
+                self.assertLess(black, 0.3, f"{black:.0%} pure black: no glass (the wallpaper should show blurred)")
+                xtest(True, *keys)               # the fade starts on the press: watch from there
+                frames = self.watch(corner, 0.5)
+                xtest(False, *keys)
+                self.assertGreaterEqual(self.between([m for *_, m in frames]), 2, "no fade out: it jumped")
+                wait_for(lambda: not self.find(cls), 1, what="the next tap to close it")
+                time.sleep(0.5)
+                self.assertFalse(self.find(cls), "opened again after closing")
+
+    def test_left_on_another_workspace_it_fades_in_here(self):
+        """Unmapped there, X kept none of its picture: brought straight here,
+        its border showed before GTK redrew it (the empty frame again)."""
+        cls, keys, _ = self.WINDOWS[0]
+        self.go(self.ws_away)
         self.assertEqual(release_test_keys(), [], "a key was still held before the check")
-        self.addCleanup(xtest, False, "Alt_L", "slash")
-        xtest(True, "Alt_L", "slash")
-        wait_for(self.find, 3, what="the help window")
+        self.tap(keys)
+        wid = int(wait_for(lambda: self.find(cls), 3, what=cls)[0])
+        self.addCleanup(lambda: self.find(cls) and self.tap(keys))
+        time.sleep(1)
+        self.go(self.ws_test)
         time.sleep(0.3)
-        info = self.s.info(int(self.find()[0]))
-        w, h = self.size
-        self.assertGreater(info["width"], 800)
-        self.assertTrue(0 <= info["x"] and info["x"] + info["width"] <= w
-                        and 0 <= info["y"] and info["y"] + info["height"] <= h, f"off the screen: {info}")
-        img = self.grab((info["x"], info["y"], info["x"] + info["width"], info["y"] + info["height"]))
-        purple = sum(near(p, (0x8f, 0x4e, 0x8b), 40) or near(p, (0x5e, 0x50, 0x86), 30) for p in pixels(img))
-        self.assertGreater(purple, 500, "no purple titles or keycaps drawn")
-        xtest(False, "Alt_L", "slash")
-        wait_for(lambda: not self.find(), 1, what="the window to close on release")
+        info = self.s.info(wid)
+        corner = (info["x"], info["y"], info["x"] + 260, info["y"] + 110)
+        self.tap(keys)
+        frames = self.watch(corner, 1.2)   # GTK draws the help window ~0.4 s after it maps, then 0.2 s of fade
+        self.assertEqual(self.s.desktop_of(wid), self.ws_test, "not brought here")
+        empty = [i for i, (b, content, _) in enumerate(frames) if b > 60 and content < 15]
+        self.assertEqual(empty, [], "the focus border showed around an empty window")
+        self.assertGreaterEqual(self.between([m for *_, m in frames]), 2, "no fade in: it jumped")
+        self.tap(keys)
+        wait_for(lambda: not self.find(cls), 1, what="the next tap to close it")
 
 
 class TerminatorColours(Live):
