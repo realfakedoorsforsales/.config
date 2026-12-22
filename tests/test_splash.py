@@ -1,0 +1,162 @@
+"""xm-splash: the welcome screen at login and the goodbye screen of the
+session menu, in Xvfb. systemctl, loginctl and pop-ups are stubs: nothing
+here logs you out or powers anything off."""
+import re
+import subprocess
+import time
+import unittest
+
+from xmtest import LOG_STUB, SCREEN, Sandbox, Xvfb, wait_for
+
+# a program that stays up under its own name (a script's process is named after it)
+STAYS_UP = "#!/bin/sh\nsleep 30\n"
+
+
+class Splash(unittest.TestCase):
+    def setUp(self):
+        self.sb = Sandbox(real=["xm-splash", "xm-session"])
+        self.addCleanup(self.sb.cleanup)
+        self.x = Xvfb(self.sb)
+        self.addCleanup(self.x.stop)
+        self.procs = []
+        self.addCleanup(self.stop_all)
+
+    def stop_all(self):
+        for p in self.procs:
+            p.kill()
+            p.wait()
+
+    def start(self, *cmd, **env):
+        self.sb.env.update(env)
+        p = self.sb.popen(*cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.procs.append(p)
+        return p
+
+    def splash_window(self):
+        out = self.x._run("xdotool", "search", "--classname", "^xm-splash$").stdout.split()
+        for wid in out:
+            info = self.x.info(int(wid))
+            if info and info["mapped"]:
+                return int(wid)
+        return None
+
+    def override_redirect(self, wid):
+        return "Override Redirect State: yes" in self.x._run("xwininfo", "-id", str(wid)).stdout
+
+    def pending(self):
+        r = self.sb.run("xm-splash", "pending")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.split()
+
+    # --- welcome ---
+
+    def test_welcome_covers_the_whole_screen_above_everything(self):
+        p = self.start("xm-splash", "welcome", XM_SPLASH_MAX="5")
+        wid = wait_for(self.splash_window, 10, what="the welcome screen")
+        info = self.x.info(wid)
+        self.assertEqual((info["x"], info["y"], info["width"], info["height"]), (0, 0, *SCREEN))
+        self.assertTrue(self.override_redirect(wid), "xmonad and xm-loading must leave it alone")
+        self.assertIsNone(p.poll())
+
+    def test_welcome_leaves_at_the_latest_after_max(self):
+        """Something that never starts doesn't keep it up for good."""
+        p = self.start("xm-splash", "welcome", XM_SPLASH_MAX="1.5")
+        wait_for(self.splash_window, 10, what="the welcome screen")
+        self.assertEqual(p.wait(10), 0, p.stderr.read())
+        self.assertIsNone(self.splash_window())
+
+    def test_welcome_waits_for_xmonad_and_what_it_starts(self):
+        left = self.pending()
+        for name in ("xmonad", "picom", "xm-loading", "dunst", "xm-events", "xss-lock",
+                     "xm-wifi-agent", "udiskie", "copyq", "gammastep"):
+            self.assertIn(name, left)
+        self.assertNotIn("xmobar", left, "the bar may come after")
+        self.assertNotIn("trayer", left)
+        self.assertNotIn("wallpaper", left, "no wallpaper set: nothing to wait for")
+
+        self.x._run("xprop", "-root", "-f", "_NET_SUPPORTING_WM_CHECK", "32x",
+                    "-set", "_NET_SUPPORTING_WM_CHECK", "0x1")
+        for name in ("dunst", "xss-lock", "copyq"):
+            self.sb.stub(name, STAYS_UP)
+            self.start(name)
+        left = wait_for(lambda: (l := self.pending()) and "copyq" not in l and l, 5, what="pending")
+        for name in ("xmonad", "dunst", "xss-lock", "copyq"):
+            self.assertNotIn(name, left)
+        self.assertIn("udiskie", left)
+
+    def test_welcome_waits_for_the_wallpaper_and_the_night_light_only_when_set(self):
+        (self.sb.home / ".fehbg").write_text("feh --no-fehbg --bg-fill '/nowhere.jpg'\n")
+        state = self.sb.home / ".local/state/xm-nightlight"
+        state.parent.mkdir(parents=True)
+        state.write_text("off\n")
+        left = self.pending()
+        self.assertIn("wallpaper", left)
+        self.assertNotIn("gammastep", left)
+
+    def test_another_display_s_programs_do_not_count(self):
+        self.sb.stub("udiskie", STAYS_UP)
+        self.start("udiskie", DISPLAY=":4242")
+        time.sleep(0.2)
+        self.sb.env["DISPLAY"] = self.x.display
+        self.assertIn("udiskie", self.pending())
+
+    # --- goodbye ---
+
+    def test_goodbye_shows_then_does_it(self):
+        p = self.start("xm-splash", "goodbye", "poweroff")
+        wid = wait_for(self.splash_window, 10, what="the goodbye screen")
+        self.assertTrue(self.override_redirect(wid))
+        wait_for(lambda: "systemctl poweroff" in self.sb.calls(), 5, what="systemctl poweroff")
+        calls = self.sb.calls()
+        self.assertLess(calls.index("xm-lock-image"), calls.index("systemctl poweroff"),
+                        "the screen is read before it goes out of focus")
+        time.sleep(0.3)
+        self.assertIsNone(p.poll(), "it stays until the session ends")
+        self.assertTrue(self.splash_window())
+
+    def test_goodbye_each_action(self):
+        for action, call in [("reboot", "systemctl reboot"), ("logout", "loginctl terminate-session 7")]:
+            with self.subTest(action=action):
+                self.sb.clear_calls()
+                self.start("xm-splash", "goodbye", action, XDG_SESSION_ID="7")
+                wait_for(lambda: call in self.sb.calls(), 10, what=call)
+
+    def test_goodbye_that_fails_goes_away_with_a_pop_up(self):
+        self.sb.stub("systemctl", LOG_STUB + "echo 'Access denied' >&2\nexit 1\n")
+        p = self.start("xm-splash", "goodbye", "poweroff")
+        self.assertEqual(p.wait(15), 0, p.stderr.read())
+        self.assertIsNone(self.splash_window())
+        pop = [c for c in self.sb.calls() if c.startswith("xm-notify")]
+        self.assertEqual(len(pop), 1, self.sb.calls())
+        self.assertRegex(pop[0], r"^xm-notify -u critical session .*Shut down didn't happen Access denied$")
+
+    def test_goodbye_removes_the_screenshot(self):
+        """The sharp screen blurred, like the lock's: it lives only in memory."""
+        from PIL import Image
+        shot = self.sb.run_dir / "xm-lock" / "screen.png"
+        shot.parent.mkdir()
+        Image.new("RGB", SCREEN, (40, 120, 40)).save(shot)
+        self.sb.stub("xm-lock-image", LOG_STUB + f"echo {shot}\n")
+        self.start("xm-splash", "goodbye", "poweroff")
+        wait_for(self.splash_window, 10, what="the goodbye screen")
+        wait_for(lambda: "systemctl poweroff" in self.sb.calls(), 5, what="systemctl poweroff")
+        self.assertFalse(shot.exists())
+        self.assertEqual(self.x.pixel(100, 100), (40, 120, 40), "the screenshot, behind the logo")
+
+    def test_session_menu_says_goodbye_first(self):
+        """Log out, reboot and shut down go through the goodbye screen; lock
+        and suspend don't."""
+        for line, call in [(3, "xm-splash goodbye logout"), (4, "xm-splash goodbye reboot"),
+                           (5, "xm-splash goodbye poweroff"), (1, "loginctl lock-session"),
+                           (2, "systemctl suspend")]:
+            with self.subTest(entry=line):
+                self.sb.stub("xm-splash")   # here only what xm-session runs
+                self.sb.stub("xm-dmenu", f"#!/bin/sh\nsed -n {line}p\n")
+                self.sb.clear_calls()
+                r = self.sb.run("xm-session")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual(self.sb.calls(), [call])
+
+
+if __name__ == "__main__":
+    unittest.main()

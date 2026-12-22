@@ -47,7 +47,7 @@ config/                    other programs' settings (-> ~/.config, ~)
     xorg.conf.d/           touchpad, keyboard layouts gb/by/ru
     upower/                at 2% battery: power off
     sbin/  sudoers.d/      the net panel's root half (-> /usr/local/sbin), allowed without a password
-    gdm/                   the login screen: blurred wallpaper, the desktop's accent, 24 h clock
+    gdm/                   the login screen: blurred wallpaper, ink-splash Ubuntu logo, the desktop's accent, 24 h clock
 tests/                     tests/run, and shoot_help.py (draws docs/help-window.png)
 hooks/pre-push             runs the tests before every push
 install.sh                 apt packages + copy + recompile
@@ -72,10 +72,17 @@ DNS lookups as they happen, and the ports open to the outside.
   xss-lock starts the locker; when it isn't, Alt+L starts the locker itself. The
   old Alt+X only did the first, so with xss-lock gone it did nothing.
   The lock shows your screen as it was, blurred; the login screen (boot, log
-  out) shows your wallpaper, blurred and darker, and follows it when it changes.
+  out) shows your wallpaper, blurred and darker, and follows it when it changes,
+  with Ubuntu's logo as a white ink splash at the bottom.
+- **Logging in** keeps that picture, with the Haskell logo in the middle, until
+  everything the session starts is up (not the bar and tray; 1 s at least, 15 s
+  at most); then it fades out and the desktop comes into focus.
 - **Workspaces** have no number keys: Ctrl+Alt+←/→, or click one on the bar.
 - **Power key** opens the session menu: lock, suspend, log out, reboot, shut down.
-  No confirmation; Escape cancels.
+  No confirmation; Escape cancels. Log out, reboot and shut down first show the
+  goodbye screen: the screen fades out of focus (0.3 s), the Haskell logo and
+  "Shutting down" (or "Rebooting", "Logging out") on it, then it happens. If it
+  fails, the screen comes back with a pop-up saying why.
 - **Fn+F7** cycles the keyboard light 0 → 33 → 66 → 100% (the firmware does it;
   `xm-events` shows the pop-up).
 - **Media keys** go through playerctl, with a pop-up of the track or state;
@@ -168,6 +175,7 @@ python3 tests/shoot_help.py
 | `xm-media` | media keys: play/pause, next, previous, with a pop-up |
 | `xm-dnd` | do not disturb (Alt+Shift+n, bell on the bar): dunst pause level 50; the lock uses 100 and puts it back |
 | `xm-session` | session menu on the power key |
+| `xm-splash` | the welcome screen (started by `~/.xsessionrc` before xmonad; waits for xmonad, the wallpaper, picom, `xm-loading` and the programs xmonad starts on this display; `xm-splash pending` lists what is still missing) and the goodbye screen; both above every window, fading (drawn see-through, clear of frost.glsl's band) |
 | `xm-bar` | Alt+B: close / bring back the bar and tray; hides them during fullscreen video |
 | `xm-keys-hold` | the help window (Alt+/ opens and closes it; holding the keys doesn't make it flicker); see-through, picom blurs behind it |
 | `xm-netwatch`, `xm-netwatch-feed` | the net panel (Alt+Ctrl+/ or a click on the net speeds; same look and toggle as the help window): programs ↓/↑ (nethogs), connections program → host:port named from the DNS lookups (ss), DNS lookups (resolvectl monitor), ports open to the outside; the root half streams it through `sudo -n`, allowed by `/etc/sudoers.d/xm-netwatch` |
@@ -223,6 +231,7 @@ replaced by a stub that only records what would have run.
 | `test_static.py` | shellcheck, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, the removed keys staying removed, the README's help-window picture showing the keys `xmonad.hs` has now, the help window drawing every key as keycaps (pairs on one line, balanced columns), the net panel (what the root half streams turned into its rows, the same toggle code in both windows, both on glass, the root half installed root-owned and allowed alone, refusing arguments), the login screen's GDM file and its folder, settings you chose (picom, bar/tray match, the layout next to the clock, Terminator light and every colour readable on it, Claude pop-ups 30 s) |
 | `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, Alt+Tab through the windows, Alt+/ and Alt+Ctrl+/ starting one window however long they're held, the next press marking it to close, one on another workspace brought here (fading in again), both floating in the middle, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float, the frosted placeholder (0.3 s at least, until drawn and quiet, also while a program keeps drawing, 2 s at most, then a stepped fade; a puff where a program closes a window, none on a workspace switch, behind fullscreen or for the help window and net panel (they fade out); programs can't move themselves to a workspace, see-through menus without picom's shadow (opaque ones with it), when hidden, after a crashed watcher; nothing frosted without the watcher; the help window and net panel hidden until drawn, then faded in) |
 | `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image (the screen blurred, the wallpaper without one), the login screen's image (made only for a new wallpaper, readable by GDM, after changes and at login) |
+| `test_splash.py` | the welcome screen covering the screen, override-redirect, gone after 15 s at most, what it waits for (only what is set up: wallpaper, night light; only programs on its own display); the goodbye screen reading the screen first, then running the action, staying, a failed action leaving with one pop-up, the screenshot removed; the session menu going through it for log out, reboot, shut down only |
 | `test_lock.py` | Alt+L with and without xss-lock, the screenshot taken first and removed after unlocking, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, layout reset to gb, the sleep lock released before suspend |
 | `test_scripts.py` | `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the volume, Wi-Fi and Bluetooth caches, power profile on charger changes, do not disturb, media pop-ups, the keyboard layout stack (taps, Super held, a layout set elsewhere), `install.sh` into an empty home (every file in place, scripts gone from the repo removed) |
 | `test_workspace_zoom.py` | through a real picom in Xvfb: coming back to a workspace zooms its windows in, a new window doesn't; a fullscreen video grows out of its tile and shrinks back, a tile changing size jumps at once |

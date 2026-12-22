@@ -1,0 +1,450 @@
+#!/usr/bin/python3
+"""The welcome and goodbye screens: the Haskell logo, sharp, on the screen
+out of focus.
+
+  xm-splash welcome          at login (~/.xsessionrc starts it, before
+                             xmonad): the login screen's own picture (the
+                             wallpaper blurred and darkened, xm-login-image),
+                             so the login screen stays while the session
+                             starts. It stays until everything xmonad starts
+                             is up, except the bar and tray (they open
+                             frosted over the desktop, as at every Alt+B);
+                             MIN_S at least, MAX_S at most. Then it fades
+                             out: the desktop comes into focus.
+  xm-splash goodbye ACTION   the session menu's logout, reboot or poweroff
+                             (xm-session): the screen fades out of focus
+                             (blurred like the lock, xm-lock-image), with the
+                             logo and what is happening ("Shutting down"),
+                             then ACTION runs. If it fails, or the session
+                             is still there STUCK_S later, the screen comes
+                             back into focus and a pop-up says so.
+  xm-splash pending          what the welcome screen still waits for, one per
+                             line (nothing: it would leave now)
+
+Both cover every monitor, above every window. Override-redirect, like the
+lock: xmonad, xm-loading and picom's frost leave them alone, and they fade
+instead of frost and puff (they are a blur over the whole screen
+themselves). A fade draws the window see-through (ARGB) rather than
+setting its opacity, which frost.glsl would read as frost between 0.90 and
+0.99. Without a compositor they appear and go at once.
+"""
+import ctypes
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+MIN_S = 1.0         # welcome: shown at least this long (no blink)
+MAX_S = float(os.environ.get("XM_SPLASH_MAX", "15"))   # at most: something didn't start
+SETTLE_S = 0.4      # after the last program is up: its first drawing, picom's first frame
+FADE_OUT_S = 0.4    # welcome leaving
+FADE_IN_S = 0.3     # goodbye coming
+STUCK_S = 60        # goodbye: the action worked, yet the session is still here
+LOGO_WIDTH = 0.2    # of the primary monitor's width (384 px at 1920)
+LOGIN_IMAGE = Path(os.environ.get("XM_LOGIN_DIR", "/var/lib/xm-login")) / "background.png"
+
+# haskell.org's logo (17 x 12 units), in its own three purples, which are
+# also the desktop's (cPurpleDark, cPurple, cPurpleLight in xmonad.hs)
+LOGO = [
+    ((0x45, 0x3a, 0x62), [[(0, 12), (4, 6), (0, 0), (3, 0), (7, 6), (3, 12)]]),
+    ((0x5e, 0x50, 0x86), [[(4, 12), (8, 6), (4, 0), (7, 0), (15, 12), (12, 12), (9.5, 8.25), (7, 12)]]),
+    ((0x8f, 0x4e, 0x8b), [[(13 + 2 / 3, 8.5), (12 + 1 / 3, 6.5), (17, 6.5), (17, 8.5)],
+                          [(11 + 2 / 3, 5.5), (10 + 1 / 3, 3.5), (17, 3.5), (17, 5.5)]]),
+]
+LOGO_SIZE = (17, 12)
+
+# goodbye: the session menu's entry (xm-session), what the screen says, what runs
+ACTIONS = {
+    "logout":   ("\U000F0343", "Log out",   "Logging out",
+                 ["loginctl", "terminate-session", os.environ.get("XDG_SESSION_ID", "")]),
+    "reboot":   ("\U000F0709", "Reboot",    "Rebooting",     ["systemctl", "reboot"]),
+    "poweroff": ("\U000F0425", "Shut down", "Shutting down", ["systemctl", "poweroff"]),
+}
+
+# What xmonad's startup hook starts (xmonad.hs), by process name; each only
+# if it is installed. Not xmobar and trayer: the bar and tray.
+PROGRAMS = ["dunst", "xm-events", "xss-lock", "xm-wifi-agent", "udiskie", "copyq"]
+
+
+# --- what the welcome screen waits for (no GTK needed) ---
+
+x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+x11.XDefaultRootWindow.restype = ctypes.c_ulong
+x11.XDefaultRootWindow.argtypes = [ctypes.c_void_p]
+x11.XInternAtom.restype = ctypes.c_ulong
+x11.XInternAtom.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_int]
+x11.XGetSelectionOwner.restype = ctypes.c_ulong
+x11.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XListProperties.restype = ctypes.POINTER(ctypes.c_ulong)
+x11.XListProperties.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_int)]
+x11.XFree.argtypes = [ctypes.c_void_p]
+
+
+class X:
+    def __init__(self):
+        self.dpy = x11.XOpenDisplay(None)
+        if not self.dpy:
+            sys.exit("xm-splash: no X display")
+        self.root = x11.XDefaultRootWindow(self.dpy)
+
+    def atom(self, name):
+        return x11.XInternAtom(self.dpy, name.encode(), 1)   # 0: nobody made it yet
+
+    def owned(self, selection):
+        a = self.atom(selection)
+        return bool(a) and x11.XGetSelectionOwner(self.dpy, a) != 0
+
+    def root_has(self, prop):
+        a = self.atom(prop)
+        if not a:
+            return False
+        n = ctypes.c_int()
+        atoms = x11.XListProperties(self.dpy, self.root, ctypes.byref(n))
+        try:
+            return any(atoms[i] == a for i in range(n.value))
+        finally:
+            if atoms:
+                x11.XFree(atoms)
+
+
+def installed(name):
+    # at login ~/.local/bin may not be on PATH yet
+    path = os.environ.get("PATH", "") + os.pathsep + str(Path.home() / ".local/bin")
+    return shutil.which(name, path=path) is not None
+
+
+def display(value):
+    return re.sub(r"\.\d+$", "", value)   # :1.0 is :1
+
+
+def running(wanted):
+    """Which of these run as you on this display (a script's process name
+    is its file name). Not another session's: a second login, the tests'."""
+    uid, mine, found = os.getuid(), display(os.environ.get("DISPLAY", "")), set()
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            name = Path(f"/proc/{pid}/comm").read_text().strip()
+            if name in wanted and name not in found:
+                env = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace").split("\0")
+                if any(e.startswith("DISPLAY=") and display(e[8:]) == mine for e in env):
+                    found.add(name)
+        except OSError:
+            pass
+    return found
+
+
+def nightlight_on():
+    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "xm-nightlight"
+    try:
+        return state.read_text().strip() != "off"
+    except OSError:
+        return True    # xm-nightlight's default
+
+
+def pending(x):
+    left = []
+    if not x.root_has("_NET_SUPPORTING_WM_CHECK"):
+        left.append("xmonad")
+    if (Path.home() / ".fehbg").exists() and not x.root_has("_XROOTPMAP_ID"):
+        left.append("wallpaper")
+    if installed("picom") and not x.owned("_NET_WM_CM_S0"):
+        left.append("picom")
+    if installed("xm-loading") and not x.owned("_XM_LOADING_WATCHER"):
+        left.append("xm-loading")
+    wanted = [n for n in PROGRAMS + (["gammastep"] if nightlight_on() else []) if installed(n)]
+    up = running(set(wanted))
+    left += [n for n in wanted if n not in up]
+    return left
+
+
+# --- the pictures behind the logo ---
+
+def welcome_background():
+    """The login screen's picture; made from the wallpaper if it is missing
+    (install.sh's sudo part not run yet); None: plain dark."""
+    if LOGIN_IMAGE.is_file():
+        return ("cover", str(LOGIN_IMAGE))
+    try:
+        text = (Path.home() / ".fehbg").read_text()
+        m = re.search(r"--bg-\w+\s+'((?:[^']|'\\'')+)'", text)
+        from PIL import Image, ImageEnhance, ImageFilter
+        img = Image.open(m.group(1).replace("'\\''", "'")).convert("RGB")
+    except Exception:
+        return None
+    w = max(1, round(img.width * 1080 / img.height))          # as xm-login-image makes it
+    small = img.resize((max(1, w // 8), 135), Image.BILINEAR).filter(ImageFilter.GaussianBlur(3))
+    img = ImageEnhance.Brightness(small.resize((w, 1080), Image.BILINEAR)).enhance(0.55)
+    png = io.BytesIO()
+    img.save(png, "PNG", compress_level=1)
+    png.seek(0)
+    return ("cover", png)
+
+
+def screen_background(shot):
+    """The screen blurred: xm-lock-image's picture (the lock's), read and
+    removed. shot: its process, started before GTK loads."""
+    try:
+        out = shot.communicate(timeout=5)[0].strip()
+    except (subprocess.TimeoutExpired, OSError):
+        shot.kill()
+        return None
+    if not out:
+        return None
+    data = io.BytesIO(Path(out).read_bytes())
+    if Path(out).parent.name == "xm-lock":
+        Path(out).unlink(missing_ok=True)
+    return ("screen", data)
+
+
+# --- the window ---
+
+def splash_window(background, caption=None):
+    import cairo
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    gi.require_version("PangoCairo", "1.0")
+    from gi.repository import GLib
+    GLib.set_prgname("xm-splash")   # WM_CLASS xm-splash / Xm-splash
+    from gi.repository import Gdk, Gtk, Pango, PangoCairo
+
+    class Splash:
+        def __init__(self):
+            self.win = Gtk.Window(type=Gtk.WindowType.POPUP)   # override-redirect
+            self.win.set_title("xm-splash")
+            screen = self.win.get_screen()
+            if screen.get_rgba_visual():
+                self.win.set_visual(screen.get_rgba_visual())
+            self.win.set_app_paintable(True)
+            self.win.connect("draw", self.draw)
+            self.win.connect("realize", lambda w: w.get_window().set_cursor(
+                Gdk.Cursor.new_from_name(w.get_display(), "default")))
+            screen.connect("size-changed", lambda s: self.fit())
+            screen.connect("monitors-changed", lambda s: self.fit())
+            self.image = None
+            if background:
+                try:
+                    self.image = (background[0], cairo.ImageSurface.create_from_png(background[1]))
+                except Exception:
+                    pass
+            self.alpha = 1.0
+            self.frame = None
+            self.fit()
+            GLib.timeout_add(100, self.keep_on_top)
+
+        def composited(self):
+            return self.win.get_screen().is_composited()
+
+        def fit(self):
+            _, _, w, h = Gdk.get_default_root_window().get_geometry()
+            self.size = (w, h)
+            self.win.move(0, 0)
+            self.win.resize(w, h)
+            self.frame = None
+            self.win.queue_draw()
+
+        def keep_on_top(self):
+            # windows mapped later (pop-ups, the bar) go on top of the stack
+            if self.win.get_window():
+                self.win.get_window().raise_()
+            return True
+
+        def monitors(self):
+            d = self.win.get_display()
+            ms = [d.get_monitor(i) for i in range(d.get_n_monitors())]
+            primary = d.get_primary_monitor() or (ms[0] if ms else None)
+            return [m.get_geometry() for m in ms], primary.get_geometry() if primary else None
+
+        def render(self):
+            """The whole picture, drawn once: each fade frame only blends it."""
+            w, h = self.size
+            surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
+            cr = cairo.Context(surf)
+            cr.set_source_rgb(0.08, 0.07, 0.1)
+            cr.paint()
+            monitors, primary = self.monitors()
+            if self.image and self.image[0] == "screen":
+                cr.set_source_surface(self.image[1], 0, 0)
+                cr.paint()
+            elif self.image:
+                img = self.image[1]
+                for g in monitors:   # each monitor filled, as GDM's 'cover'
+                    s = max(g.width / img.get_width(), g.height / img.get_height())
+                    cr.save()
+                    cr.rectangle(g.x, g.y, g.width, g.height)
+                    cr.clip()
+                    cr.translate(g.x + (g.width - img.get_width() * s) / 2,
+                                 g.y + (g.height - img.get_height() * s) / 2)
+                    cr.scale(s, s)
+                    cr.set_source_surface(img, 0, 0)
+                    cr.get_source().set_filter(cairo.FILTER_GOOD)
+                    cr.paint()
+                    cr.restore()
+            g = primary or Gdk.Rectangle()
+            if not primary:
+                g.x, g.y, g.width, g.height = 0, 0, w, h
+            lw = g.width * LOGO_WIDTH
+            lh = lw * LOGO_SIZE[1] / LOGO_SIZE[0]
+            layout = None
+            if caption:
+                layout = PangoCairo.create_layout(cr)
+                pt = max(10, round(g.height / 60))   # 18 pt at 1080
+                glyph, text = caption
+                layout.set_markup(f'<span font="JetBrainsMono Nerd Font {round(pt * 1.2)}">{glyph}</span>'
+                                  f'  {GLib.markup_escape_text(text)}', -1)
+                layout.set_font_description(Pango.FontDescription.from_string(f"Ubuntu Sans {pt}"))
+            gap = lh * 0.2
+            th = layout.get_pixel_size()[1] if layout else 0
+            top = g.y + (g.height - lh - (gap + th if layout else 0)) / 2
+            left = g.x + (g.width - lw) / 2
+            cr.save()
+            cr.translate(left, top)
+            cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
+            for (r, gr, b), shapes in LOGO:
+                for pts in shapes:
+                    cr.move_to(*pts[0])
+                    for p in pts[1:]:
+                        cr.line_to(*p)
+                    cr.close_path()
+                cr.set_source_rgb(r / 255, gr / 255, b / 255)
+                cr.fill()
+            cr.restore()
+            if layout:
+                tw = layout.get_pixel_size()[0]
+                cr.move_to(g.x + (g.width - tw) / 2, top + lh + gap)
+                cr.set_source_rgba(1, 1, 1, 0.9)
+                PangoCairo.show_layout(cr, layout)
+            return surf
+
+        def draw(self, widget, cr):
+            cr.set_operator(cairo.OPERATOR_SOURCE)
+            cr.set_source_rgba(0, 0, 0, 0)
+            cr.paint()
+            if self.alpha > 0:
+                if self.frame is None:
+                    self.frame = self.render()
+                cr.set_operator(cairo.OPERATOR_OVER)
+                cr.set_source_surface(self.frame, 0, 0)
+                cr.paint_with_alpha(self.alpha)
+            return True
+
+        def show(self, alpha):
+            self.alpha = alpha if self.composited() else 1.0
+            self.win.show()
+
+        def fade(self, to, seconds, done):
+            """Blends to `to` (0 clear, 1 shown), easing out, then done()."""
+            if not self.composited():
+                self.alpha = to
+                self.win.queue_draw()
+                GLib.idle_add(done)
+                return
+            start, t0 = self.alpha, None
+
+            def tick(widget, clock):
+                nonlocal t0
+                now = clock.get_frame_time() / 1e6
+                t0 = now if t0 is None else t0
+                t = min(1.0, (now - t0) / seconds)
+                self.alpha = start + (to - start) * (1 - (1 - t) ** 2)
+                widget.queue_draw()
+                if t >= 1:
+                    GLib.idle_add(done)
+                    return False
+                return True
+            self.win.add_tick_callback(tick)
+
+    return Splash(), GLib, Gtk
+
+
+def notify(title, body):
+    subprocess.run(["xm-notify", "-u", "critical", "session", title, body], check=False)
+
+
+def welcome():
+    x = X()
+    splash, GLib, Gtk = splash_window(welcome_background())
+    splash.show(1.0)
+    t0, ready = time.monotonic(), None
+
+    def check():
+        nonlocal ready
+        now = time.monotonic()
+        if pending(x):
+            ready = None
+        elif ready is None:
+            ready = now
+        if (ready is not None and now - ready >= SETTLE_S and now - t0 >= MIN_S) or now - t0 >= MAX_S:
+            splash.fade(0.0, FADE_OUT_S, Gtk.main_quit)
+            return False
+        return True
+
+    GLib.timeout_add(100, check)
+    Gtk.main()
+
+
+def goodbye(action):
+    glyph, label, doing, cmd = ACTIONS[action]
+    try:   # the screen as it is, before GTK loads (and before this window shows)
+        shot = subprocess.Popen(["xm-lock-image"], stdout=subprocess.PIPE, text=True)
+    except OSError:
+        shot = None
+    splash, GLib, Gtk = splash_window(screen_background(shot) if shot else None, (glyph, doing))
+    proc = None
+
+    def failed(why):
+        notify(f"{glyph}  {label} didn't happen", why)
+        splash.fade(0.0, FADE_IN_S, Gtk.main_quit)
+
+    def wait():
+        if proc.poll() is None:
+            return True
+        if proc.returncode:
+            err = (proc.stderr.read() or "").strip().splitlines()
+            failed(err[-1] if err else f"{cmd[0]} failed ({proc.returncode})")
+        else:   # going: the session ends and takes this window with it
+            GLib.timeout_add_seconds(STUCK_S, stuck)
+        return False
+
+    def stuck():
+        failed(f"The session is still running after {STUCK_S} s")
+        return False
+
+    def act():
+        nonlocal proc
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        except OSError as e:
+            failed(str(e))
+            return
+        GLib.timeout_add(50, wait)
+
+    splash.show(0.0)
+    splash.fade(1.0, FADE_IN_S, act)
+    Gtk.main()
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ["welcome"]:
+        welcome()
+    elif len(args) == 2 and args[0] == "goodbye" and args[1] in ACTIONS:
+        goodbye(args[1])
+    elif args == ["pending"]:
+        print("\n".join(pending(X())))
+    else:
+        sys.exit("usage: xm-splash welcome | goodbye logout|reboot|poweroff | pending")
+
+
+if __name__ == "__main__":
+    main()

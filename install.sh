@@ -17,7 +17,8 @@
 #   config/system/sudoers.d/xm-netwatch    -> /etc/sudoers.d/ (runs it without a password; sudo)
 #   config/system/dracut/*.conf            -> /etc/dracut.conf.d/ (amdgpu from boot on; sudo)
 #   config/system/gdm/xm-login-screen      -> /etc/gdm3/, linked into GDM's settings (login
-#                                             screen: blurred wallpaper; sudo), /var/lib/xm-login/
+#                                             screen: blurred wallpaper, logo; sudo), /var/lib/xm-login/
+#   config/system/gdm/xm-login-logo.png    -> /etc/gdm3/ (the login screen's logo; sudo)
 #   hooks/                                 this repo's git hooks: tests before every push
 # An existing, different file or folder is moved to NAME.bak-DATE first.
 # Edit here in ~/dev/.config, then run again to update the copies.
@@ -110,6 +111,11 @@ if [[ ${1:-} != --no-apt ]]; then
   # it current without sudo.
   f=$cfg/system/gdm/xm-login-screen dest=/etc/gdm3/xm-login-screen.dconf
   link=/usr/share/gdm/dconf/95-xm-login-screen
+  logo=$cfg/system/gdm/xm-login-logo.png
+  if ! cmp -s "$logo" /etc/gdm3/xm-login-logo.png; then
+    sudo install -D -m 644 "$logo" /etc/gdm3/xm-login-logo.png
+    echo "   $logo -> /etc/gdm3/xm-login-logo.png (the login screen's logo)"
+  fi
   if ! cmp -s "$f" "$dest" || [[ $(readlink "$link") != "$dest" ]]; then
     sudo install -D -m 644 "$f" "$dest"
     sudo ln -sfn "$dest" "$link"

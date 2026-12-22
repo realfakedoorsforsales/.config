@@ -2,6 +2,9 @@
 # Session menu, opened by the laptop's power key (xmonad holds logind's
 # power-key inhibitor, so the key no longer powers off on its own).
 # Every entry acts at once; Escape closes the menu without doing anything.
+# Log out, reboot and shut down show the goodbye screen first (xm-splash:
+# the screen fades out of focus, the Haskell logo, what is happening), which
+# then does it.
 set -euo pipefail
 
 lock=$'\U000F033E  Lock'
@@ -16,7 +19,7 @@ choice=$(printf '%s\n' "$lock" "$suspend" "$logout" "$reboot" "$poweroff" |
 case $choice in
   "$lock")     loginctl lock-session ;;
   "$suspend")  systemctl suspend ;;      # xss-lock locks the screen first
-  "$logout")   loginctl terminate-session "${XDG_SESSION_ID:-}" ;;
-  "$reboot")   systemctl reboot ;;
-  "$poweroff") systemctl poweroff ;;
+  "$logout")   exec xm-splash goodbye logout ;;
+  "$reboot")   exec xm-splash goodbye reboot ;;
+  "$poweroff") exec xm-splash goodbye poweroff ;;
 esac

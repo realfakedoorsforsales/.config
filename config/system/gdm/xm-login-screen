@@ -9,6 +9,12 @@
 background-picture-uri='file:///var/lib/xm-login/background.png'
 background-size='cover'
 
+# At the bottom: Ubuntu's logo as an ink splash, white on see-through
+# (xm-login-logo.png, 162 x 183 px, installed next to this file), in place
+# of the Ubuntu wordmark.
+[org/gnome/login-screen]
+logo='/etc/gdm3/xm-login-logo.png'
+
 # The desktop's accent (Yaru-magenta is GNOME's 'pink') and 24-hour clock.
 [org/gnome/desktop/interface]
 accent-color='pink'

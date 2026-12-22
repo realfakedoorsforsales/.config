@@ -84,6 +84,21 @@ class Scripts(unittest.TestCase):
         self.assertIn("sudo /usr/share/gdm/generate-config", sh)
         self.assertIn(f'sudo install -d -o "$USER" -g "$(id -gn)" -m 755 {folder}', sh)
 
+    def test_login_screen_logo_is_see_through(self):
+        """Ubuntu's ink-splash logo at the bottom of the login screen: white
+        ink on see-through (the white of the picture it came from gone),
+        small enough for GDM's bottom strip, installed where the setting points."""
+        from PIL import Image
+        conf = text("config/system/gdm/xm-login-screen")
+        self.assertIn("[org/gnome/login-screen]\nlogo='/etc/gdm3/xm-login-logo.png'", conf)
+        self.assertIn('sudo install -D -m 644 "$logo" /etc/gdm3/xm-login-logo.png', text("install.sh"))
+        img = Image.open(REPO / "config/system/gdm/xm-login-logo.png")
+        self.assertEqual(img.mode, "RGBA")
+        self.assertLessEqual(img.height, 200)
+        self.assertEqual(img.getpixel((0, 0))[3], 0, "the corner is see-through")
+        colours = {(r, g, b) for r, g, b, a in img.getdata() if a}
+        self.assertEqual(colours, {(255, 255, 255)}, "white ink only")
+
 def install_packages():
     block = re.search(r"^packages=\((.*?)^\)", text("install.sh"), re.S | re.M).group(1)
     return {w for line in block.splitlines() for w in line.split("#")[0].split()}
