@@ -134,11 +134,14 @@ python3 tests/shoot_help.py
 - Closing a window: a frost puff where it was, blurring what is there and fading out
   (0.25 s); then the other windows move in. The bar and tray (Alt+B) open frosted and
   close with a puff the same way. The help window and the net panel fade
-  out instead (0.2 s), blur and all. Switching workspaces stays instant.
+  out instead (0.2 s), blur and all. Switching workspaces has no frost or puff: the
+  windows of the workspace you come to grow from 96% to full size (0.15 s).
 - Every window has a 3 px border, bright purple when focused and dark grey otherwise;
   a 6 px gap separates windows and the screen edge, even when a window is alone.
 - Terminator and Claude ask for fullscreen when they open; here they tile.
-  Video and browsers still go fullscreen.
+  Video and browsers still go fullscreen: the window grows out of its tile to the whole
+  screen (0.2 s) and shrinks back into it, its old picture blending into the new one
+  (picom; other tiles changing size don't animate).
 - Copy and paste: Ctrl+C / Ctrl+V in apps, Ctrl+Shift+C / Ctrl+Shift+V in Terminator
   (Ctrl+C there stops the running command). The clipboard survives closing the app
   you copied from (CopyQ puts the last item back).
@@ -201,9 +204,10 @@ replaced by a stub that only records what would have run.
 
 - Each test class runs in its own process (the wallpaper fades one per test),
   at most half your cores at once, the slowest by the last run first
-  (`XM_TEST_JOBS=4 tests/run` to change how many). Three timing checks
-  (crossfade frames, picom flash, the bar scripts' CPU budget) run last, on
-  their own: with company they failed now and then.
+  (`XM_TEST_JOBS=4 tests/run` to change how many). Five timing checks
+  (crossfade frames, picom flash, workspace zoom, fullscreen grow, the bar
+  scripts' CPU budget) run last, on their own: with company they failed now
+  and then.
 - `tests/run xmonad` runs one file; `tests/run -k Fullscreen` only matching tests.
 - The whole output of the last run stays in `~/.cache/xm-tests/last-run.log`,
   so a failure that doesn't happen again still has its name and error.
@@ -221,6 +225,7 @@ replaced by a stub that only records what would have run.
 | `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image (the screen blurred, the wallpaper without one), the login screen's image (made only for a new wallpaper, readable by GDM, after changes and at login) |
 | `test_lock.py` | Alt+L with and without xss-lock, the screenshot taken first and removed after unlocking, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, layout reset to gb, the sleep lock released before suspend |
 | `test_scripts.py` | `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the volume, Wi-Fi and Bluetooth caches, power profile on charger changes, do not disturb, media pop-ups, the keyboard layout stack (taps, Super held, a layout set elsewhere), `install.sh` into an empty home (every file in place, scripts gone from the repo removed) |
+| `test_workspace_zoom.py` | through a real picom in Xvfb: coming back to a workspace zooms its windows in, a new window doesn't; a fullscreen video grows out of its tile and shrinks back, a tile changing size jumps at once |
 | `test_perf.py` | CPU budgets: the help window and net panel, the real ones (key repeats cheap and ignored, the next press closes without a flash, closing (key, Escape, click) fades them out in even steps below the frost band, a bar click closes the net panel and stops the root half, the open net panel under 4% with a busy fake feed), `xm-events` and `xm-xwatch` under 1% of a core, `xm-loading` idle, the bar scripts' own cost, nothing on the bar polling the NVIDIA card |
 
 </details>

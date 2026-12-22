@@ -95,12 +95,13 @@ if grep -q 'Xmonad(' "${files[@]}"; then
 fi
 
 # At most $jobs at once, the longest (by the last run) first. All ~35 at
-# once made tests that wait on a clock fail (key timeouts). Three that
+# once made tests that wait on a clock fail (key timeouts). Those that
 # measure timing run last, with nothing else (~5 s): the crossfade drops
 # frames when other fades' worker pools share the CPU, the picom flash check
-# needs 20+ screen grabs in its window, and the bar scripts' CPU budget
-# (5% of a core) came out at 5.1% under load.
-QUIET="test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_perf.BarScripts"
+# and the workspace zoom and fullscreen grow need 20+ screen grabs in their
+# window (the zoom got 12 under load, and picom fewer frames), and the bar
+# scripts' CPU budget (5% of a core) came out at 5.1% under load.
+QUIET="test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_workspace_zoom.ZoomThroughPicom test_workspace_zoom.GrowIntoFullscreen test_perf.BarScripts"
 times=$(dirname "$log")/unit-times
 jobs=${XM_TEST_JOBS:-$(( $(nproc) / 2 > 2 ? $(nproc) / 2 : 2 ))}
 mapfile -t units < <(for u in "${units[@]}"; do
