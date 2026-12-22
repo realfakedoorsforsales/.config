@@ -1,0 +1,15 @@
+# The login screen (GDM's, Ubuntu's com.ubuntu.login-screen settings).
+# Installed by install.sh to /etc/gdm3/xm-login-screen.dconf and linked as
+# /usr/share/gdm/dconf/95-xm-login-screen, after Debian's 90-debian-settings
+# (itself a link to /etc/gdm3/greeter.dconf-defaults). GDM compiles that
+# folder at every start (/usr/share/gdm/generate-config).
+
+# The wallpaper, blurred and darkened: xm-login-image keeps it current.
+[com/ubuntu/login-screen]
+background-picture-uri='file:///var/lib/xm-login/background.png'
+background-size='cover'
+
+# The desktop's accent (Yaru-magenta is GNOME's 'pink') and 24-hour clock.
+[org/gnome/desktop/interface]
+accent-color='pink'
+clock-format='24h'

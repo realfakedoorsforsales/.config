@@ -43,7 +43,7 @@ class Scripts(unittest.TestCase):
                 self.assertTrue(os.access(p, os.X_OK))
 
     def test_python_imports_are_installed_by_install_sh(self):
-        """xm-wallpaper-fade and xm-lock-image need Pillow."""
+        """xm-wallpaper-fade, xm-lock-image and xm-login-image need Pillow."""
         uses_pil = [p.name for p in PY_SCRIPTS if re.search(r"^from PIL|^import PIL", p.read_text(), re.M)]
         self.assertTrue(uses_pil)
         self.assertIn("python3-pil", install_packages(), f"{uses_pil} import PIL")
@@ -68,6 +68,21 @@ class Scripts(unittest.TestCase):
         self.assertIn("sudo update-initramfs -u -k all", sh)
         self.assertNotIn("/etc/initramfs-tools/modules", sh)
 
+
+    def test_install_sh_sets_up_the_login_screen(self):
+        """GDM shows the file xm-login-image writes; GDM compiles its settings
+        from /usr/share/gdm/dconf, so ours is linked in there after Debian's
+        (90-), and the folder is the user's so wallpaper changes need no sudo."""
+        conf = text("config/system/gdm/xm-login-screen")
+        folder = re.search(r'"XM_LOGIN_DIR", "([^"]+)"', text("xmonad/bin/xm-login-image")).group(1)
+        self.assertIn(f"background-picture-uri='file://{folder}/background.png'", conf)
+        self.assertIn("[com/ubuntu/login-screen]", conf)
+        self.assertIn("accent-color='pink'", conf, "the desktop's Yaru-magenta")
+        sh = text("install.sh")
+        self.assertIn("dest=/etc/gdm3/xm-login-screen.dconf", sh)
+        self.assertIn("link=/usr/share/gdm/dconf/95-xm-login-screen", sh)
+        self.assertIn("sudo /usr/share/gdm/generate-config", sh)
+        self.assertIn(f'sudo install -d -o "$USER" -g "$(id -gn)" -m 755 {folder}', sh)
 
 def install_packages():
     block = re.search(r"^packages=\((.*?)^\)", text("install.sh"), re.S | re.M).group(1)

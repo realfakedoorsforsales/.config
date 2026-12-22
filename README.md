@@ -47,6 +47,7 @@ config/                    other programs' settings (-> ~/.config, ~)
     xorg.conf.d/           touchpad, keyboard layouts gb/by/ru
     upower/                at 2% battery: power off
     sbin/  sudoers.d/      the net panel's root half (-> /usr/local/sbin), allowed without a password
+    gdm/                   the login screen: blurred wallpaper, the desktop's accent, 24 h clock
 tests/                     tests/run, and shoot_help.py (draws docs/help-window.png)
 hooks/pre-push             runs the tests before every push
 install.sh                 apt packages + copy + recompile
@@ -70,6 +71,8 @@ DNS lookups as they happen, and the ports open to the outside.
 - **Alt+L** locks the screen. When xss-lock is running it asks logind to lock and
   xss-lock starts the locker; when it isn't, Alt+L starts the locker itself. The
   old Alt+X only did the first, so with xss-lock gone it did nothing.
+  The lock shows your screen as it was, blurred; the login screen (boot, log
+  out) shows your wallpaper, blurred and darker, and follows it when it changes.
 - **Workspaces** have no number keys: Ctrl+Alt+←/→, or click one on the bar.
 - **Power key** opens the session menu: lock, suspend, log out, reboot, shut down.
   No confirmation; Escape cancels.
@@ -157,7 +160,8 @@ python3 tests/shoot_help.py
 | `xm-xwatch` | keyboard layout pop-up; restores the clipboard when its app closes |
 | `xm-loading` | frosted new windows: once the program has drawn and paused (X's Damage reports; the one for showing the window, border included, doesn't count), 0.3 s minimum, 2 s maximum, fades the frost away by stepping the window's opacity from 0.90 to 0.99 (picom's `frost.glsl` draws that band as frost); the help window and net panel (glass) hidden until drawn instead, then faded in (opacity 0 to 0.89, then normal), also when Alt+/ brings one back from another workspace; where a program closes a window (not iconic: xmonad marks the windows it hides), a frost puff fading out (none for those two: they fade themselves out); waits on X events, no polling; xmonad starts it on every (re)start |
 | `xm-dim` | dims after 5 min idle, unless a browser or video player plays, or a window covers a whole monitor (music alone doesn't stop it; Claude and Terminator, which keep a fullscreen flag while tiled, don't either) |
-| `xm-lock`, `xm-lock-image` | i3lock via xss-lock (also before suspend) on a blurred, darkened copy of the wallpaper; the screen goes off 30 s after locking; `xm-lock now` locks at once, even without xss-lock (Alt+L) |
+| `xm-lock`, `xm-lock-image` | i3lock via xss-lock (also before suspend) on the screen as it was, windows and all, blurred and a little darkened (the wallpaper if the screen can't be read); the screenshot lives in `$XDG_RUNTIME_DIR` only while locked; the screen goes off 30 s after locking; `xm-lock now` locks at once, even without xss-lock (Alt+L) |
+| `xm-login-image` | the login screen's background (GDM): the wallpaper, blurred and darkened, in `/var/lib/xm-login/`; `xm-wallpaper` remakes it after every change and at login |
 | `xm-media` | media keys: play/pause, next, previous, with a pop-up |
 | `xm-dnd` | do not disturb (Alt+Shift+n, bell on the bar): dunst pause level 50; the lock uses 100 and puts it back |
 | `xm-session` | session menu on the power key |
@@ -212,10 +216,10 @@ replaced by a stub that only records what would have run.
 
 | File | Checks |
 |---|---|
-| `test_static.py` | shellcheck, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, the removed keys staying removed, the README's help-window picture showing the keys `xmonad.hs` has now, the help window drawing every key as keycaps (pairs on one line, balanced columns), the net panel (what the root half streams turned into its rows, the same toggle code in both windows, both on glass, the root half installed root-owned and allowed alone, refusing arguments), settings you chose (picom, bar/tray match, the layout next to the clock, Terminator light and every colour readable on it, Claude pop-ups 30 s) |
+| `test_static.py` | shellcheck, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, the removed keys staying removed, the README's help-window picture showing the keys `xmonad.hs` has now, the help window drawing every key as keycaps (pairs on one line, balanced columns), the net panel (what the root half streams turned into its rows, the same toggle code in both windows, both on glass, the root half installed root-owned and allowed alone, refusing arguments), the login screen's GDM file and its folder, settings you chose (picom, bar/tray match, the layout next to the clock, Terminator light and every colour readable on it, Claude pop-ups 30 s) |
 | `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys, Alt+Tab through the windows, Alt+/ and Alt+Ctrl+/ starting one window however long they're held, the next press marking it to close, one on another workspace brought here (fading in again), both floating in the middle, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float, the frosted placeholder (0.3 s at least, until drawn and quiet, also while a program keeps drawing, 2 s at most, then a stepped fade; a puff where a program closes a window, none on a workspace switch, behind fullscreen or for the help window and net panel (they fade out); programs can't move themselves to a workspace, see-through menus without picom's shadow (opaque ones with it), when hidden, after a crashed watcher; nothing frosted without the watcher; the help window and net panel hidden until drawn, then faded in) |
-| `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image |
-| `test_lock.py` | Alt+L with and without xss-lock, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, layout reset to gb, the sleep lock released before suspend |
+| `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image (the screen blurred, the wallpaper without one), the login screen's image (made only for a new wallpaper, readable by GDM, after changes and at login) |
+| `test_lock.py` | Alt+L with and without xss-lock, the screenshot taken first and removed after unlocking, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, layout reset to gb, the sleep lock released before suspend |
 | `test_scripts.py` | `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the volume, Wi-Fi and Bluetooth caches, power profile on charger changes, do not disturb, media pop-ups, the keyboard layout stack (taps, Super held, a layout set elsewhere), `install.sh` into an empty home (every file in place, scripts gone from the repo removed) |
 | `test_perf.py` | CPU budgets: the help window and net panel, the real ones (key repeats cheap and ignored, the next press closes without a flash, closing (key, Escape, click) fades them out in even steps below the frost band, a bar click closes the net panel and stops the root half, the open net panel under 4% with a busy fake feed), `xm-events` and `xm-xwatch` under 1% of a core, `xm-loading` idle, the bar scripts' own cost, nothing on the bar polling the NVIDIA card |
 

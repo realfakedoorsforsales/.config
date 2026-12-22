@@ -35,7 +35,9 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 ## Layout
 - xmonad/ = the XMonad environment (xmonad.hs, build, xmobar/, bin/xm-*);
   config/ = other programs' settings, config/system/ = files installed with sudo
-  (into /etc, and the net panel's root helper into /usr/local/sbin); tests/; hooks/ (git core.hooksPath). A new file goes in one of these.
+  (into /etc, and the net panel's root helper into /usr/local/sbin; GDM's
+  login-screen file is linked from /etc/gdm3 into /usr/share/gdm/dconf);
+  tests/; hooks/ (git core.hooksPath). A new file goes in one of these.
 
 ## Workflow
 - Edit in this repo, never in ~/.config or ~/.local/bin directly.

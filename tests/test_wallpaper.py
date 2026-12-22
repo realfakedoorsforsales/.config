@@ -29,6 +29,9 @@ class WallpaperCase(unittest.TestCase):
         self.dir = self.sb.home / "Pictures" / "Wallpapers"
         self.dir.mkdir(parents=True)
 
+    def assertColour(self, got, want, tol=6):
+        self.assertTrue(all(abs(g - w) <= tol for g, w in zip(got, want)), f"{got} != {want}")
+
     def image(self, name, colour=(128, 128, 128)):
         p = self.dir / name
         Image.new("RGB", (320, 200), colour).save(p)
@@ -165,9 +168,6 @@ class Fade(WallpaperCase):
         self.red, self.green, self.blue = (self.image(n, c) for n, c in
                                            (("1-red.png", RED), ("2-green.png", GREEN), ("3-blue.png", BLUE)))
 
-    def assertColour(self, got, want, tol=6):
-        self.assertTrue(all(abs(g - w) <= tol for g, w in zip(got, want)), f"{got} != {want}")
-
     def root_pixmaps(self):
         return self.x.window_id_prop("_XROOTPMAP_ID"), self.x.window_id_prop("ESETROOT_PMAP_ID")
 
@@ -264,20 +264,83 @@ class Fade(WallpaperCase):
             if bar.poll() is not None:
                 self.fail(f"xmobar died during fade {n + 1}: " + bar.stderr.read().strip()[:200])
 
-    def test_lock_screen_image_is_the_wallpaper_darkened(self):
-        self.wallpaper("next")
+    def test_lock_screen_image_is_the_screen_blurred(self):
+        """What is on screen, not the wallpaper file: here the screen shows
+        red while ~/.fehbg already names blue."""
+        self.wallpaper("next")   # red
+        self.set_fehbg(self.blue)
         r = self.sb.run("xm-lock-image")
-        img = Image.open(r.stdout.strip())
+        out = Path(r.stdout.strip())
+        self.assertEqual(out, self.sb.run_dir / "xm-lock" / "screen.png", r.stderr)
+        self.assertEqual(out.parent.stat().st_mode & 0o777, 0o700, "others could read it")
+        img = Image.open(out)
         self.assertEqual(img.size, SCREEN)
-        self.assertColour(img.getpixel(self.centre), tuple(round(c * 0.55) for c in RED), tol=4)
+        self.assertColour(img.getpixel(self.centre), tuple(round(c * 0.75) for c in RED), tol=4)
 
-    def test_lock_screen_image_with_a_quote_in_the_name(self):
-        odd = self.image("it's blue.png", BLUE)
-        self.wallpaper(str(odd))
-        self.assertEqual((self.sb.home / ".fehbg").read_text(), fehbg_line(odd))
+
+class LockAndLoginImages(WallpaperCase):
+    """No X screen: the lock falls back to the wallpaper; the login screen's
+    image never needs one."""
+    real = ("xm-wallpaper", "xm-lock-image", "xm-login-image")
+
+    def setUp(self):
+        super().setUp()
+        self.login = Path(self.sb.env["XM_LOGIN_DIR"])
+        self.background = self.login / "background.png"
+
+    def test_lock_falls_back_to_the_wallpaper_with_a_quote_in_the_name(self):
+        self.set_fehbg(self.image("it's blue.png", BLUE))
         out = self.sb.run("xm-lock-image").stdout.strip()
         self.assertTrue(out, "no lock image: the lock screen would be plain black")
-        self.assertColour(Image.open(out).getpixel(self.centre), tuple(round(c * 0.55) for c in BLUE), tol=4)
+        img = Image.open(out)
+        self.assertEqual(img.size, SCREEN)
+        self.assertColour(img.getpixel((960, 540)), tuple(round(c * 0.75) for c in BLUE), tol=4)
+
+    def test_lock_without_screen_or_wallpaper_stays_black(self):
+        r = self.sb.run("xm-lock-image")
+        self.assertEqual((r.returncode, r.stdout), (0, ""), r.stderr)
+
+    def test_login_image_is_the_wallpaper_darkened(self):
+        self.login.mkdir()
+        self.set_fehbg(self.image("it's red.png", RED))
+        r = self.sb.run("xm-login-image")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        img = Image.open(self.background)
+        self.assertEqual(img.size, (round(320 * 1080 / 200), 1080))
+        self.assertColour(img.getpixel((img.width // 2, 540)), tuple(round(c * 0.55) for c in RED), tol=4)
+        self.assertEqual(self.background.stat().st_mode & 0o777, 0o644, "GDM can't read it")
+        self.assertEqual([p.name for p in self.login.iterdir() if p.name.startswith(".")], [])
+
+    def test_login_image_is_only_made_again_for_another_wallpaper(self):
+        self.login.mkdir()
+        self.set_fehbg(self.image("red.png", RED))
+        self.sb.run("xm-login-image")
+        before = self.background.stat().st_mtime_ns
+        self.sb.run("xm-login-image")
+        self.assertEqual(self.background.stat().st_mtime_ns, before, "made again for the same wallpaper")
+        self.set_fehbg(self.image("green.png", GREEN))
+        self.sb.run("xm-login-image")
+        self.assertColour(Image.open(self.background).getpixel((100, 100)),
+                          tuple(round(c * 0.55) for c in GREEN), tol=4)
+
+    def test_login_image_does_nothing_without_its_folder(self):
+        """Before install.sh's sudo part has made /var/lib/xm-login."""
+        self.set_fehbg(self.image("red.png", RED))
+        r = self.sb.run("xm-login-image")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertFalse(self.login.exists())
+
+    def test_wallpaper_changes_and_login_remake_it(self):
+        """In the background, once the fade (a stub here) has written ~/.fehbg."""
+        self.login.mkdir()
+        self.set_fehbg(self.image("a.png", RED))
+        self.image("b.png", GREEN)
+        self.sb.stub("feh")
+        for arg in ("next", "restore"):
+            with self.subTest(arg=arg):
+                self.background.unlink(missing_ok=True)
+                self.wallpaper(arg)
+                wait_for(self.background.exists, what=f"the login image after {arg}")
 
 
 if __name__ == "__main__":

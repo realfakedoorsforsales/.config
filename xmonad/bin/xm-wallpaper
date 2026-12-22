@@ -7,6 +7,8 @@
 #   xm-wallpaper random    a random image from the folder
 #   xm-wallpaper restore   the last one set (run at login)
 #   xm-wallpaper FILE      set this image
+# Each change (and login) also remakes the login screen's background
+# (xm-login-image, in the background; it skips an unchanged wallpaper).
 set -euo pipefail
 
 dir=${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers
@@ -39,7 +41,11 @@ set_wallpaper() {
   printf '%s\n' "$1" >"$run/target.new" && mv "$run/target.new" "$run/target"
   exec 9>&-
   xm-wallpaper-fade
+  login_image
 }
+
+# The fade has written ~/.fehbg: the login screen follows
+login_image() { nice xm-login-image >/dev/null 2>&1 & }
 
 # step 1 / step -1: the image after / before the current one, wrapping round
 step() {
@@ -84,8 +90,9 @@ case ${1:-pick} in
       set_wallpaper "$first"
     else
       xsetroot -solid '#000000'
-    fi ;;
-  -h|--help) sed -n '2,10p' "$0" ;;
+    fi
+    login_image ;;
+  -h|--help) sed -n '2,11p' "$0" ;;
   *)
     [[ -f $1 ]] || { echo "no such file: $1" >&2; exit 1; }
     select_lock

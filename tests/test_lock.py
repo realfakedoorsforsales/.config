@@ -59,11 +59,25 @@ class Lock(unittest.TestCase):
         self.sb.stub("dunstctl", LOG_STUB + '[ "$1" = get-pause-level ] && echo 50\nexit 0\n')
         self.assertLockedDirectly(self.lock("now"), pause_level="50")
 
-    def test_xss_lock_run_uses_the_wallpaper_image(self):
-        self.sb.stub("xm-lock-image", LOG_STUB + "echo /cache/lock.png\n")
+    def test_shows_the_screen_blurred_and_removes_it_after(self):
+        """The screenshot is taken first (the layout reset shows a pop-up),
+        and only lives while the screen is locked."""
+        self.sb.stub("xm-lock-image", LOG_STUB + 'mkdir -p "$XDG_RUNTIME_DIR/xm-lock"\n'
+                     'touch "$XDG_RUNTIME_DIR/xm-lock/screen.png"\n'
+                     'echo "$XDG_RUNTIME_DIR/xm-lock/screen.png"\n')
         calls = self.lock()
-        self.assertLockedDirectly([c for c in calls if c != "xm-lock-image"],
-                                  I3LOCK_WAITING + " -i /cache/lock.png")
+        shot = self.sb.run_dir / "xm-lock" / "screen.png"
+        self.assertEqual(calls[0], "xm-lock-image")
+        self.assertLockedDirectly(calls[1:], f"{I3LOCK_WAITING} -i {shot}")
+        self.assertFalse(shot.exists(), "the blurred screenshot outlived the lock")
+
+    def test_an_image_elsewhere_is_left_alone(self):
+        keep = self.sb.root / "keep.png"
+        keep.touch()
+        self.sb.stub("xm-lock-image", LOG_STUB + f"echo {keep}\n")
+        calls = self.lock()
+        self.assertIn(f"{I3LOCK_WAITING} -i {keep}", calls)
+        self.assertTrue(keep.exists())
 
     def test_before_sleep_the_sleep_lock_is_released(self):
         """xss-lock --transfer-sleep-lock: i3lock forks once locked, then the

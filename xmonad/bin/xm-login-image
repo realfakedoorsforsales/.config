@@ -1,0 +1,63 @@
+#!/usr/bin/python3
+"""The login screen's background: the current wallpaper (from ~/.fehbg),
+blurred and darkened, so the login screen is your desktop out of focus and
+logging in brings it into focus.
+
+Written to /var/lib/xm-login/background.png: a folder of yours that GDM
+(user gdm) can read, made by install.sh, which also points GDM's login
+screen at the file (config/system/gdm/xm-login-screen). GDM reads it each
+time it shows the login screen (boot, log out).
+
+xm-wallpaper runs it after every change and at login. Does nothing when the
+folder is missing (install.sh with sudo not run yet), there is no wallpaper,
+or the image there is already made from this wallpaper.
+"""
+import os
+import re
+from pathlib import Path
+
+from PIL import Image, ImageEnhance, ImageFilter
+
+DIR = Path(os.environ.get("XM_LOGIN_DIR", "/var/lib/xm-login"))
+HEIGHT = 1080       # GDM fills each monitor with it (background-size 'cover')
+SHRINK = 8          # blur: shrink by this, Gaussian blur, scale back up
+RADIUS = 3
+BRIGHTNESS = 0.55   # the login box's white text stays readable
+
+
+def wallpaper():
+    try:
+        text = (Path.home() / ".fehbg").read_text()
+    except OSError:
+        return None
+    # feh writes a ' in the name as '\'' (shell quoting)
+    m = re.search(r"--bg-\w+\s+'((?:[^']|'\\'')+)'", text)
+    path = Path(m.group(1).replace("'\\''", "'")) if m else None
+    return path if path and path.is_file() else None
+
+
+def main():
+    src = wallpaper()
+    if not (src and DIR.is_dir() and os.access(DIR, os.W_OK)):
+        return
+    out, stamp = DIR / "background.png", DIR / "source"
+    key = f"{src}|{src.stat().st_mtime}"
+    try:
+        if out.exists() and stamp.read_text() == key:
+            return
+    except OSError:
+        pass
+    img = Image.open(src).convert("RGB")
+    w = max(1, round(img.width * HEIGHT / img.height))
+    small = img.resize((max(1, w // SHRINK), HEIGHT // SHRINK), Image.BILINEAR)
+    small = small.filter(ImageFilter.GaussianBlur(RADIUS))
+    img = ImageEnhance.Brightness(small.resize((w, HEIGHT), Image.BILINEAR)).enhance(BRIGHTNESS)
+    tmp = DIR / f".background-{os.getpid()}.png"   # two quick changes may overlap
+    img.save(tmp)
+    tmp.chmod(0o644)            # GDM reads it as another user
+    os.replace(tmp, out)
+    stamp.write_text(key)
+
+
+if __name__ == "__main__":
+    main()

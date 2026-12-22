@@ -87,6 +87,8 @@ class Sandbox:
             "XDG_PICTURES_DIR": str(self.home / "Pictures"),
             "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent",
             "XM_TEST_LOG": str(self.log),
+            # xm-login-image: never /var/lib/xm-login (absent unless a test makes it)
+            "XM_LOGIN_DIR": str(self.root / "login"),
             "XM_TEST_RUNNING": "",
         }
 

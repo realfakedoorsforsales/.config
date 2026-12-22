@@ -1,16 +1,38 @@
 #!/usr/bin/python3
-"""Prints the path of a lock-screen image: the current wallpaper (from
-~/.fehbg), filled to the screen size, blurred and darkened. Cached in
-~/.cache/xm-lock/, so it is only made again when the wallpaper or the screen
-size changes. Prints nothing if there is no wallpaper; i3lock then stays black.
+"""Prints the path of the lock-screen image: the screen as it is now (every
+monitor, windows and all), blurred and a little darkened, so locking looks
+like the desktop going out of focus rather than a jump to another picture.
+~0.1 s at 1920x1080.
+
+Written to $XDG_RUNTIME_DIR/xm-lock/ (in memory, yours alone); xm-lock
+removes it after unlocking. The sharp screenshot never touches the disk.
+Without a screen to read, the wallpaper (from ~/.fehbg) is used instead;
+prints nothing if there is none either: i3lock then stays black.
 """
-import hashlib
 import os
 import re
 import subprocess
 from pathlib import Path
 
-from PIL import Image, ImageEnhance, ImageFilter
+from PIL import Image, ImageEnhance, ImageFilter, ImageGrab
+
+SHRINK = 8          # blur: shrink by this, Gaussian blur, scale back up
+RADIUS = 3
+BRIGHTNESS = 0.75   # 0.55 when this was the wallpaper; the screen is lighter
+
+
+def blur(img):
+    w, h = img.size
+    small = img.resize((max(1, w // SHRINK), max(1, h // SHRINK)), Image.BILINEAR)
+    small = small.filter(ImageFilter.GaussianBlur(RADIUS))
+    return ImageEnhance.Brightness(small.resize((w, h), Image.BILINEAR)).enhance(BRIGHTNESS)
+
+
+def screen():
+    try:
+        return ImageGrab.grab().convert("RGB")   # the root window: what picom shows
+    except Exception:
+        return None
 
 
 def wallpaper():
@@ -21,35 +43,27 @@ def wallpaper():
     # feh writes a ' in the name as '\'' (shell quoting)
     m = re.search(r"--bg-\w+\s+'((?:[^']|'\\'')+)'", text)
     path = Path(m.group(1).replace("'\\''", "'")) if m else None
-    return path if path and path.is_file() else None
-
-
-def screen_size():
+    if not (path and path.is_file()):
+        return None
     out = subprocess.run(["xwininfo", "-root"], capture_output=True, text=True).stdout
     w = re.search(r"Width:\s+(\d+)", out); h = re.search(r"Height:\s+(\d+)", out)
-    return (int(w.group(1)), int(h.group(1))) if w and h else (1920, 1080)
+    w, h = (int(w.group(1)), int(h.group(1))) if w and h else (1920, 1080)
+    img = Image.open(path).convert("RGB")
+    scale = max(w / img.width, h / img.height)          # fill, like feh --bg-fill
+    img = img.resize((round(img.width * scale), round(img.height * scale)))
+    left, top = (img.width - w) // 2, (img.height - h) // 2
+    return img.crop((left, top, left + w, top + h))
 
 
 def main():
-    src = wallpaper()
-    if not src:
+    img = screen() or wallpaper()
+    if img is None:
         return
-    w, h = screen_size()
-    key = hashlib.sha1(f"{src}|{src.stat().st_mtime}|{w}x{h}".encode()).hexdigest()[:16]
-    cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "xm-lock"
-    out = cache / f"{key}.png"
-    if not out.exists():
-        cache.mkdir(parents=True, exist_ok=True)
-        for old in cache.glob("*.png"):
-            old.unlink()
-        img = Image.open(src).convert("RGB")
-        scale = max(w / img.width, h / img.height)          # fill, like feh --bg-fill
-        img = img.resize((round(img.width * scale), round(img.height * scale)))
-        left, top = (img.width - w) // 2, (img.height - h) // 2
-        img = img.crop((left, top, left + w, top + h))
-        small = img.resize((w // 8, h // 8)).filter(ImageFilter.GaussianBlur(3))
-        img = ImageEnhance.Brightness(small.resize((w, h), Image.BILINEAR)).enhance(0.55)
-        img.save(out)
+    run = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "xm-lock"
+    run.mkdir(mode=0o700, exist_ok=True)
+    out, tmp = run / "screen.png", run / ".screen.png"
+    blur(img).save(tmp, compress_level=1)   # i3lock reads PNG only; fast beats small
+    os.replace(tmp, out)
     print(out)
 
 

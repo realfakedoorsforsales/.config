@@ -16,6 +16,8 @@
 #   config/system/sbin/xm-netwatch-feed    -> /usr/local/sbin/ (net panel's root half; sudo)
 #   config/system/sudoers.d/xm-netwatch    -> /etc/sudoers.d/ (runs it without a password; sudo)
 #   config/system/dracut/*.conf            -> /etc/dracut.conf.d/ (amdgpu from boot on; sudo)
+#   config/system/gdm/xm-login-screen      -> /etc/gdm3/, linked into GDM's settings (login
+#                                             screen: blurred wallpaper; sudo), /var/lib/xm-login/
 #   hooks/                                 this repo's git hooks: tests before every push
 # An existing, different file or folder is moved to NAME.bak-DATE first.
 # Edit here in ~/dev/.config, then run again to update the copies.
@@ -38,7 +40,7 @@ packages=(
   picom autorandr gammastep copyq     # no tearing, monitors, night light, clipboard
   udiskie                             # USB drives: auto-mount, eject from the tray
   mesa-va-drivers vainfo              # AMD hardware video decoding (VA-API), check tool
-  python3-pil                         # wallpaper fade, lock-screen image (xm-wallpaper-fade, xm-lock-image)
+  python3-pil                         # wallpaper fade, lock and login images (xm-wallpaper-fade, xm-lock-image, xm-login-image)
   xvfb shellcheck                     # tests/run: a hidden X screen, script checks
 )
 
@@ -99,6 +101,24 @@ if [[ ${1:-} != --no-apt ]]; then
     sudo install -D -m 644 "$f" "$dest"
     echo "   $f -> $dest (rebuilding the initramfs of every installed kernel)"
     sudo update-initramfs -u -k all
+  fi
+
+  # Login screen: the wallpaper, blurred and darkened. GDM builds its
+  # settings from /usr/share/gdm/dconf at every start; ours lives in /etc/gdm3
+  # and is linked in there, as Debian's own 90-debian-settings is. The image
+  # goes in a folder of yours that GDM can read, so xm-login-image can keep
+  # it current without sudo.
+  f=$cfg/system/gdm/xm-login-screen dest=/etc/gdm3/xm-login-screen.dconf
+  link=/usr/share/gdm/dconf/95-xm-login-screen
+  if ! cmp -s "$f" "$dest" || [[ $(readlink "$link") != "$dest" ]]; then
+    sudo install -D -m 644 "$f" "$dest"
+    sudo ln -sfn "$dest" "$link"
+    sudo /usr/share/gdm/generate-config
+    echo "   $f -> $dest (the login screen, from the next time it shows)"
+  fi
+  if [[ ! -O /var/lib/xm-login ]]; then
+    sudo install -d -o "$USER" -g "$(id -gn)" -m 755 /var/lib/xm-login
+    echo "   /var/lib/xm-login: the login screen's image, yours, readable by GDM"
   fi
 
   # The net panel's root half (xm-netwatch, Alt+Ctrl+/): owned by root so only
@@ -188,6 +208,9 @@ if [[ -d ~/.xmonad ]]; then
 fi
 
 mkdir -p ~/Pictures/Screenshots ~/Pictures/Wallpapers
+
+# the login screen's image (does nothing until the sudo part made its folder)
+~/.local/bin/xm-login-image || echo "!! the login screen's image could not be made"
 
 echo ":: compiling xmonad"
 xmonad --recompile && echo "   ok"
