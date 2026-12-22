@@ -95,6 +95,7 @@ class ToggledWindows(unittest.TestCase):
 
     def open(self, *cmd, cls="xm-keys"):
         proc = self.sb.popen(*cmd, start_new_session=True)
+        self.addCleanup(proc.wait, 5)   # reaped: no "still running" warning
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         return proc, int(wait_for(lambda: self.windows(cls), 10, what=cls)[0])
 
@@ -189,7 +190,7 @@ class ToggledWindows(unittest.TestCase):
                 if how == "Escape":
                     self.x._run("xdotool", "windowfocus", "--sync", str(w), "key", "Escape")
                 else:
-                    self.sb.popen("xm-netwatch")
+                    self.addCleanup(self.sb.popen("xm-netwatch").wait, 5)
                 self.assertGreaterEqual(len(self.opacities_until_gone(w, "xm-netwatch")), 5, "gone at once")
                 proc.wait(2)
 

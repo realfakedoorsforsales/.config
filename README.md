@@ -257,7 +257,7 @@ fewer than two empty workspaces, one wallpaper).
 | Check | What happens on screen |
 |---|---|
 | no flash behind a fullscreen video | on two empty workspaces, a magenta window behind a fullscreen dark-green one; switches between them 5 times; then the bar must come back and stay |
-| smooth wallpaper fade | the next wallpaper fades in (at least 15 frames, no stall over 70 ms, the bar still running after), then yours fades back |
+| smooth wallpaper fade (only with `XM_LIVE_WALLPAPER=1`: your wallpaper changes only when you change it) | the next wallpaper fades in (at least 15 frames, no stall over 70 ms, the bar still running after), then yours fades back |
 | bar and tray: one see-through strip | reads the bar's top row: 85% black over the wallpaper, the tray the same |
 | Claude pop-ups stay | two test pop-ups: another app's closes after 2 s, Claude's stays (then both close) |
 | keyboard layout (Super+Space) | with your real gb/by/ru (Xvfb has one layout): a tap flips between the two latest, Super held walks further back; XKB's own toggle is off; your layout is put back |

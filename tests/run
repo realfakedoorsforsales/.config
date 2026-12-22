@@ -9,6 +9,7 @@
 #   XM_TEST_JOBS=4 tests/run  at most 4 at once (default: half the cores)
 #   tests/run -v              list every test (each class's list once it's done)
 #   tests/run --live          checks on your real screen (asks first; see live_screen.py)
+#   XM_LIVE_WALLPAPER=1 tests/run --live   also the wallpaper fade (changes it for a moment)
 # The whole output of the last run is kept in ~/.cache/xm-tests/last-run.log
 # (outside this folder, so the pre-push hook's runs are kept too): a failure
 # that doesn't happen again still has its name and error there.
@@ -35,7 +36,7 @@ if [[ ${1:-} == --live ]]; then
   fi
   echo "Live checks on your real screen (~1.5 min). They will:" >&2
   echo "  - switch to two empty workspaces and open test windows there (magenta, dark green)" >&2
-  echo "  - change the wallpaper to the next one and fade back to yours" >&2
+  [[ ${XM_LIVE_WALLPAPER:-} == 1 ]] && echo "  - change the wallpaper to the next one and fade back to yours" >&2
   echo "  - show two test pop-ups" >&2
   echo "  - switch the keyboard layout and back (pop-ups), open and close the help window and the net panel" >&2
   echo "  - open a Terminator and a slow window (frosted while it loads) for a few seconds" >&2

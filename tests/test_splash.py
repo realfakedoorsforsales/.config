@@ -25,6 +25,7 @@ class Splash(unittest.TestCase):
         for p in self.procs:
             p.kill()
             p.wait()
+            p.stderr.close()
 
     def start(self, *cmd, **env):
         self.sb.env.update(env)

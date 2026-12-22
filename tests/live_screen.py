@@ -2,12 +2,11 @@
 the pre-push hook). They look at what the hidden Xvfb can't show: picom
 drawing frames on your GPU, and the bar and tray as you see them.
 
-They work on two empty workspaces with their own stand-in windows, change
-the wallpaper to the next one and back, show two test pop-ups, switch the
-keyboard layout and back, open and close the help window (Alt+/) and the
-net panel (Alt+Ctrl+/), open a Terminator and
-a slow window (frosted while it loads);
-then they put back your workspace, layout and focus. Don't touch the
+They work on two empty workspaces with their own stand-in windows, show two
+test pop-ups, switch the keyboard layout and back, open and close the help
+window (Alt+/) and the net panel (Alt+Ctrl+/), open a Terminator and a slow
+window (frosted while it loads); then they put back your workspace, layout
+and focus. Your wallpaper is left alone (its fade: XM_LIVE_WALLPAPER=1). Don't touch the
 keyboard or mouse while they run.
 """
 import ctypes
@@ -201,8 +200,13 @@ class FullscreenFlash(Live):
 
 
 class WallpaperFade(Live):
-    """The crossfade as picom shows it: many frames, no long stall."""
+    """The crossfade as picom shows it: many frames, no long stall. Your
+    wallpaper changes only when you change it, so this one runs only when
+    asked: XM_LIVE_WALLPAPER=1 tests/run --live (it shows the next wallpaper,
+    then fades back to yours)."""
 
+    @unittest.skipUnless(os.environ.get("XM_LIVE_WALLPAPER") == "1",
+                         "changes your wallpaper for a moment: XM_LIVE_WALLPAPER=1 to run it")
     def test_fade_is_smooth(self):
         fehbg = Path.home() / ".fehbg"
         m = re.search(r"--bg-\w+\s+'((?:[^']|'\\'')+)'", fehbg.read_text() if fehbg.exists() else "")
@@ -509,8 +513,14 @@ class FrostedPlaceholder(Live):
         # closing, as programs do (hide, then destroy): a frost puff, then nothing
         frames = self.record((w // 2, h // 2, w // 2 + 1, h // 2 + 1), lambda: win.close(hide_first=True), after=0.4)
         shades = [im.getpixel((0, 0))[:3] for _, im in frames]
-        self.assertTrue(any(min(c) > 150 and not near(c, (0xc6, 0x78, 0xdd), 30) for c in shades),
-                        f"no frost puff on closing: {sorted(set(shades))[:6]}")
+        # the puff is the frost over what is left: brighter than the bare
+        # wallpaper, as at opening (not a fixed brightness: over a dark
+        # wallpaper the frost stays darker than 150, and the puff was missed)
+        bare = centre()
+        puff = [c for c in shades if not near(c, (0xc6, 0x78, 0xdd), 30)
+                and all(x - b > 15 for x, b in zip(c, bare))]
+        self.assertTrue(puff, f"no frost puff on closing over {bare}: brightest "
+                              f"{max(shades, key=lambda c: min(x - b for x, b in zip(c, bare)))}")
 
 if __name__ == "__main__":
     unittest.main()

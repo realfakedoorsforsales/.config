@@ -96,7 +96,7 @@ class Scripts(unittest.TestCase):
         self.assertEqual(img.mode, "RGBA")
         self.assertLessEqual(img.height, 200)
         self.assertEqual(img.getpixel((0, 0))[3], 0, "the corner is see-through")
-        colours = {(r, g, b) for r, g, b, a in img.getdata() if a}
+        colours = {(r, g, b) for r, g, b, a in img.get_flattened_data() if a}
         self.assertEqual(colours, {(255, 255, 255)}, "white ink only")
 
 def install_packages():

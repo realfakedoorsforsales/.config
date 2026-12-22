@@ -255,6 +255,7 @@ class Fade(WallpaperCase):
                       'commands = [Run Com "date" ["+%N"] "ns" 1], template = "%ns%" }\n')
         bar = self.sb.popen("/usr/bin/xmobar", rc, stdout=subprocess.DEVNULL,
                             stderr=subprocess.PIPE, text=True)
+        self.addCleanup(bar.stderr.close)
         self.addCleanup(bar.wait, 5)
         self.addCleanup(lambda: bar.poll() is None and bar.terminate())
         time.sleep(1)
