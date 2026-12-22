@@ -154,6 +154,13 @@ class BarRedraw(unittest.TestCase):
                              capture_output=True, text=True).stdout.split()
         if not bar:
             self.skipTest("no bar window")
+
+        def viewable():
+            return all("IsViewable" in subprocess.run(["xwininfo", "-id", w], capture_output=True,
+                                                      text=True).stdout for w in bar)
+
+        if not viewable():   # nothing to measure, and xm-bar sync rightly keeps it hidden
+            self.skipTest("the bar is hidden (a fullscreen window on this workspace): leave fullscreen and run again")
         pids = list(names.values())
 
         def share(seconds=10):
@@ -170,9 +177,7 @@ class BarRedraw(unittest.TestCase):
         finally:
             subprocess.run(["xm-bar", "sync"])   # back as xmonad wants it
         time.sleep(1)
-        self.assertTrue(all("IsViewable" in subprocess.run(["xwininfo", "-id", w], capture_output=True,
-                                                           text=True).stdout for w in bar),
-                        "the bar didn't come back: Alt+Q brings it")
+        self.assertTrue(viewable(), "the bar didn't come back: Alt+Q brings it")
         print(f"\n  Xorg + picom + xmobar: {shown:.1%} of a core with the bar shown, "
               f"{hidden:.1%} hidden: drawing it costs {shown - hidden:.1%}")
         self.assertLess(shown - hidden, 0.05, "drawing the bar costs more than 5% of a core")
