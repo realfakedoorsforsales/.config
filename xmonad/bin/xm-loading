@@ -24,8 +24,21 @@ it for a workspace switch). This can tell them apart: xmonad marks a window
 it hides iconic first (WM_STATE), a closing program doesn't. So where a
 window xmonad managed closes, a frost puff appears: a short-lived pane in
 the frost tint that picom blurs what lies under (picom.conf, by its class
-xm-puff), fading out over PUFF seconds while the neighbours move in.
+xm-puff), fading out over PUFF seconds; the neighbours move in once it
+is gone (xmonad holds the place: closingSlot, puffSeconds = PUFF).
 Measured with a close log: Terminator, Telegram, LibreWolf all hide first.
+A program may show that same window again later (Claude closes to the
+tray, Super+C brings it back): it is watched from when it was hidden, so
+it comes back frosted like a new window instead of unwatched and sharp.
+The bar and the tray (docks, not managed: xmonad never marks them iconic)
+frost when they open and puff when they close (Alt+B, login), like a
+program. Fullscreen video only hides them (xm-bar), which is no close: the
+window is still there when its unmap comes. Alt+B marks them _XM_CLOSING
+first and hides them, so they puff at once and keep their space; they quit
+when the puff is gone, and only then do the windows move in. A bar killed
+otherwise (Alt+Q restarts it) is already gone when its unmap comes.
+The tray sits inside the bar: inside a puff still up it gets none of its
+own (two panes over each other were twice the tint).
 
 Glass windows (the help window, the net panel: see-through, picom blurs
 behind them) get no frost: it is opaque and light, they are dark and
@@ -195,8 +208,13 @@ class Watcher:
         self.frosted = {}     # window -> [shown, last paint or None, glass]
         self.fading = {}      # window -> (when its fade started, glass)
         self.managed = {}     # shown window xmonad manages -> (x, y, width, height) with border
-        self.puffs = {}       # frost puff window -> when it appeared
+        self.docks = set()    # of those, the bar and the tray
+        self.puffs = {}       # frost puff window -> its geometry
+        self.puffed = {}      # frost puff window -> when it appeared
         self.wm_state = x11.XInternAtom(dpy, b"WM_STATE", 0)
+        self.wm_type = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE", 0)
+        self.closing = x11.XInternAtom(dpy, b"_XM_CLOSING", 0)
+        self.type_dock = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_DOCK", 0)
         self.argb = XVisualInfo()
         if not x11.XMatchVisualInfo(dpy, x11.XDefaultScreen(dpy), 32, TRUE_COLOR, ctypes.byref(self.argb)):
             self.argb = None   # no see-through windows: no puffs
@@ -228,6 +246,27 @@ class Watcher:
             x11.XFree(data)
         return value
 
+    def is_dock(self, w):
+        """_NET_WM_WINDOW_TYPE_DOCK: the bar or the tray."""
+        typ, fmt, n, after, data = L(), I(), L(), L(), P()
+        ok = x11.XGetWindowProperty(self.dpy, w, self.wm_type, 0, 8, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
+                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
+        found = ok == 0 and bool(data) and self.type_dock in ctypes.cast(data, ctypes.POINTER(L))[:n.value]
+        if data:
+            x11.XFree(data)
+        return found
+
+    def closed(self, w):
+        """A dock closing (gone, or marked _XM_CLOSING by xm-bar), not hiding."""
+        if not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(XWindowAttributes())):
+            return True
+        typ, fmt, n, after, data = L(), I(), L(), L(), P()
+        ok = x11.XGetWindowProperty(self.dpy, w, self.closing, 0, 1, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
+                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
+        if data:
+            x11.XFree(data)
+        return ok == 0 and typ.value != 0
+
     def state(self, w):
         """WM_STATE: 1 normal (xmonad shows it), 3 iconic (xmonad hid it), None."""
         typ, fmt, n, after, data = L(), I(), L(), L(), P()
@@ -247,16 +286,22 @@ class Watcher:
             return   # fades itself out
         b = a.border_width
         self.managed[w] = (a.x, a.y, a.width + 2 * b, a.height + 2 * b)
+        if self.is_dock(w):
+            self.docks.add(w)
 
     def glass(self, w):
         """The help window or the net panel."""
         hint = XClassHint()
         return bool(x11.XGetClassHint(self.dpy, w, ctypes.byref(hint))) and hint.res_name in GLASS
 
-    def watch_hidden(self, w):
+    def watch_hidden(self, w, withdrawn=False):
         """A glass window on a workspace left behind: Alt+/ brings it back
-        marked (toggleWindow), to fade in again once redrawn."""
-        if w not in self.damage_of and self.state(w) == WM_STATE_ICONIC and self.glass(w):
+        marked (toggleWindow), to fade in again once redrawn. A window its
+        program hid (withdrawn) may be shown again (Claude from the tray):
+        xmonad marks it again, to be frosted like a new one."""
+        if w in self.damage_of:
+            return
+        if withdrawn or (self.state(w) == WM_STATE_ICONIC and self.glass(w)):
             self.damage_of[w] = xdamage.XDamageCreate(self.dpy, w, DAMAGE_REPORT_RAW_RECTANGLES)
 
     def puff(self, geometry):
@@ -264,6 +309,13 @@ class Watcher:
         if not self.argb:
             return
         x, y, w, h = geometry
+        if any(inside(geometry, g) for g in self.puffs.values()):
+            log(f"no puff at {x},{y} {w}x{h}: inside one still up")
+            return
+        for old, g in list(self.puffs.items()):
+            if inside(g, geometry):   # the tray's, then the bar's over it: one pane
+                del self.puffs[old], self.puffed[old]
+                x11.XDestroyWindow(self.dpy, old)
         r, g, b, alpha = PUFF_TINT
         at = XSetWindowAttributes()
         at.colormap, at.border_pixel, at.override_redirect = self.colormap, 0, 1
@@ -277,7 +329,8 @@ class Watcher:
         self.set_opacity(win, PUFF_START)
         x11.XMapRaised(self.dpy, win)
         x11.XFlush(self.dpy)
-        self.puffs[win] = time.monotonic()
+        self.puffs[win] = geometry
+        self.puffed[win] = time.monotonic()
         log(f"puff {win:#x} at {x},{y} {w}x{h}")
 
     def set_opacity(self, w, opacity):
@@ -285,9 +338,9 @@ class Watcher:
         x11.XChangeProperty(self.dpy, w, self.opacity, XA_CARDINAL, 32, 0, value, 1)
 
     def puff_step(self, win, now):
-        t = (now - self.puffs[win]) / PUFF
+        t = (now - self.puffed[win]) / PUFF
         if t >= 1:
-            del self.puffs[win]
+            del self.puffs[win], self.puffed[win]
             x11.XDestroyWindow(self.dpy, win)
         else:
             self.set_opacity(win, PUFF_START * (1 - t) ** 2)   # easing out, as the frost does
@@ -376,11 +429,18 @@ class Watcher:
                 log(f"  skip {w:#x}: {a.width}x{a.height} at {a.x},{a.y} (shown, with the border)")
         elif t in (DESTROY_NOTIFY, UNMAP_NOTIFY):
             w = ev.xany.window
+            withdrawn = False
             if t == UNMAP_NOTIFY and w in self.managed and not ev.xany.send_event:
                 geometry = self.managed.pop(w)
-                if self.state(w) != WM_STATE_ICONIC:   # the program closed it, xmonad didn't hide it
+                if w in self.docks:
+                    self.docks.discard(w)
+                    if self.closed(w):   # not closing: hidden for fullscreen
+                        self.puff(geometry)
+                elif self.state(w) != WM_STATE_ICONIC:   # the program closed it, xmonad didn't hide it
                     self.puff(geometry)
+                    withdrawn = True
             elif t == DESTROY_NOTIFY and w in self.managed:   # gone while shown: closed too
+                self.docks.discard(w)
                 self.puff(self.managed.pop(w))
             if t == UNMAP_NOTIFY and w in self.frosted:
                 # hidden before it painted (another workspace): no mark left
@@ -393,7 +453,7 @@ class Watcher:
                 self.fading.pop(w, None)
                 self.forget(w)
             if t == UNMAP_NOTIFY:
-                self.watch_hidden(w)
+                self.watch_hidden(w, withdrawn)
 
     def run(self):
         x11.XSelectInput(self.dpy, self.root, SUBSTRUCTURE_NOTIFY)
@@ -432,6 +492,11 @@ class Watcher:
                 return shown + CAP
             return min(shown + CAP, last + GLASS_QUIET if glass else max(shown + MIN, last + QUIET))
         return {w: due(*f) for w, f in self.frosted.items()}
+
+
+def inside(a, b):
+    """Rectangle a (x, y, width, height) lies within b."""
+    return b[0] <= a[0] and b[1] <= a[1] and a[0] + a[2] <= b[0] + b[2] and a[1] + a[3] <= b[1] + b[3]
 
 
 def main():

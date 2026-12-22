@@ -280,7 +280,10 @@ role = stringProperty "WM_WINDOW_ROLE"
 -- frosted glass (picom's frost.glsl), its program showing blurred under the
 -- frost until xm-loading sees it drawn and fades the frost away. Only while
 -- xm-loading runs (it owns _XM_LOADING_WATCHER): nothing can stay frosted.
--- Not the bar or the tray. The help window and the net panel are glass
+-- The bar and the tray too, as they open (login, Alt+B), like a program,
+-- but not when fullscreen video gives them back: those are the same windows,
+-- already marked _XM_SHOWN, and come back sharp like the windows xmonad hid
+-- behind the video. The help window and the net panel are glass
 -- (see-through, blurred behind): frost is opaque and light, so they are
 -- marked 2 and hidden instead (opacity 0), and xm-loading fades them in once
 -- GTK has drawn them: no empty bordered frame while they start.
@@ -289,17 +292,25 @@ markLoading = do
   w <- ask
   dock <- checkDock
   glass <- resource =? "xm-keys" <||> resource =? "xm-netwatch"
-  unless dock $ liftX $ markWindow glass w
+  liftX $ if dock then firstShow w (markWindow False w) else markWindow glass w
   idHook
+
+-- Runs the action the first time a window is shown, marking it _XM_SHOWN.
+firstShow :: Window -> X () -> X ()
+firstShow w act = withDisplay $ \d -> do
+  shown <- getAtom "_XM_SHOWN"
+  seen <- io $ getWindowProperty32 d shown w
+  when (seen == Nothing) $ do
+    io $ changeProperty32 d w shown cARDINAL propModeReplace [1]
+    act
 
 -- The mark itself (also for a glass window toggleWindow brings over from
 -- another workspace: unmapped, X kept none of its picture, so it fades in
 -- again instead of showing its border before GTK redraws it).
 markWindow :: Bool -> Window -> X ()
 markWindow glass w = withDisplay $ \d -> do
-  watcher <- getAtom "_XM_LOADING_WATCHER"
-  owner <- io $ xGetSelectionOwner d watcher
-  when (owner /= none) $ do
+  puffs <- watcherRuns
+  when puffs $ do
     mark <- getAtom "_XM_LOADING"
     opacity <- getAtom "_NET_WM_WINDOW_OPACITY"
     io $ changeProperty32 d w mark cARDINAL propModeReplace [if glass then 2 else 1]
@@ -440,8 +451,79 @@ noDesktopRequests c = c { handleEventHook = \e -> do
       ClientMessageEvent { ev_message_type = t } | t == request -> return (All True)
       _ -> handleEventHook c e }
 
+-- xm-loading runs: it owns _XM_LOADING_WATCHER (X frees it if it dies).
+watcherRuns :: X Bool
+watcherRuns = withDisplay $ \d -> do
+  watcher <- getAtom "_XM_LOADING_WATCHER"
+  (/= none) <$> io (xGetSelectionOwner d watcher)
+
+-- A program closing a tiled window: its place stays empty while the frost
+-- puff fades there (xm-loading, PUFF seconds), then the neighbours move in.
+-- Moved in at once, they lay under the fading puff. An invisible stand-in
+-- (InputOnly: picom draws nothing, clicks go through) takes the window's
+-- place in the layout; xprop marks it _XM_FREE when the puff is gone and
+-- it leaves. Focus moves on at once, where it would have gone anyway. Only
+-- with puffs (xm-loading runs), and only if another tiled window would move:
+-- not for floating windows, nor a workspace's last window, nor a window
+-- xmonad hid itself (workspace switch, fullscreen: it expects that unmap).
+puffSeconds :: String
+puffSeconds = "0.25"   -- xm-loading's PUFF
+
+closingSlot :: Event -> X All
+closingSlot UnmapEvent { ev_window = w, ev_send_event = synthetic } = do
+  ws <- gets windowset
+  expected <- gets (fromMaybe 0 . M.lookup w . waitingUnmap)
+  puffs <- watcherRuns
+  let tiled wk = filter (`M.notMember` W.floating ws) (W.integrate' (W.stack wk))
+      moves wk = w `elem` tiled wk && length (tiled wk) > 1
+      shown = map W.workspace (W.current ws : W.visible ws)
+  if not ((synthetic || expected == 0) && puffs && any moves shown)
+    then pure (All True)   -- xmonad's own handling
+    else do
+      p <- standIn
+      windows (W.mapWorkspace (\wk -> wk { W.stack = holdPlace w p <$> W.stack wk }))
+      spawn ("sleep " ++ puffSeconds ++ "; xprop -id " ++ show p ++ " -f _XM_FREE 32c -set _XM_FREE 1")
+      pure (All False)
+closingSlot PropertyEvent { ev_window = p, ev_atom = a } = do
+  free <- getAtom "_XM_FREE"
+  if a /= free
+    then pure (All True)
+    else do
+      windows (W.delete p)
+      withDisplay $ \d -> io (destroyWindow d p)
+      modify (\s -> s { mapped = S.delete p (mapped s), waitingUnmap = M.delete p (waitingUnmap s) })
+      pure (All False)
+closingSlot _ = pure (All True)
+
+-- The stand-in: an InputOnly window that tells xmonad when it is marked.
+standIn :: X Window
+standIn = withDisplay $ \d -> io $ allocaSetWindowAttributes $ \a -> do
+  set_override_redirect a True   -- xm-loading and picom leave it alone
+  p <- createWindow d (defaultRootWindow d) 0 0 1 1 0 0 inputOnly
+         (defaultVisual d (defaultScreen d)) cWOverrideRedirect a
+  selectInput d p propertyChangeMask
+  pure p
+
+-- p takes w's place; if w had the focus, it goes where W.delete puts it
+-- (the window below, else the one above), not to the stand-in.
+holdPlace :: Window -> Window -> W.Stack Window -> W.Stack Window
+holdPlace w p (W.Stack t ls rs)
+  | t == w = case (rs, ls) of
+      (r : rs', _)  -> W.Stack r (p : ls) rs'
+      ([], l : ls') -> W.Stack l ls' [p]
+      ([], [])      -> W.Stack p [] []
+  | otherwise = W.Stack t (map swap ls) (map swap rs)
+  where
+    swap x = if x == w then p else x
+
+-- The frost mark goes on before any other part of the manage hook runs:
+-- docks' part shows the bar and tray at once (they aren't managed), and a
+-- mark that came after was missed by xm-loading, frosted for good.
+markFirst :: XConfig l -> XConfig l
+markFirst c = c { manageHook = markLoading <> manageHook c }
+
 -- The whole config; also loaded by tests/haskell/KeyDump.hs.
-myConfig = noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
+myConfig = markFirst . noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
      . docks          -- keeps windows off the bar and tray
      . withSB mySB
        -- addDescrKeys' is the one way to turn myKeys into key bindings; the
@@ -459,8 +541,8 @@ myConfig = noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscree
          , normalBorderColor  = cBorder
          , focusedBorderColor = cFocus
          , layoutHook         = myLayout
-         , manageHook         = markLoading <> myManageHook <> manageHook def
-         , handleEventHook    = trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
+         , manageHook         = myManageHook <> manageHook def
+         , handleEventHook    = closingSlot <> trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
          , startupHook        = myStartupHook
          , logHook            = fullscreenBar
          }

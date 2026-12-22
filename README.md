@@ -129,7 +129,8 @@ python3 tests/shoot_help.py
 - Menus and tooltips that draw their own rounded shadow (the Claude app's) get none from
   picom, which drew a second, square border around them; opaque menus keep it.
 - Closing a window: a frost puff where it was, blurring what is there and fading out
-  (0.25 s) while the other windows move in; the help window and the net panel fade
+  (0.25 s); then the other windows move in. The bar and tray (Alt+B) open frosted and
+  close with a puff the same way. The help window and the net panel fade
   out instead (0.2 s), blur and all. Switching workspaces stays instant.
 - Every window has a 3 px border, bright purple when focused and dark grey otherwise;
   a 6 px gap separates windows and the screen edge, even when a window is alone.

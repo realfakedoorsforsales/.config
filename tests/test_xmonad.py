@@ -501,6 +501,37 @@ class FrostedPlaceholder(XmonadCase):
         wait_for(lambda: w.mapped(), what="back")
         self.assertEqual(self.marks(w), (None, None))
 
+    def test_shown_again_by_the_program_it_frosts_again(self):
+        """Claude closes to the tray (hides its window, a puff) and Super+C
+        shows the same window again: it got no frost, as nobody watched it."""
+        self.start_watcher()
+        w = self.window(cls="Tray", paint_delay=0)
+        wait_for(lambda: self.marks(w) == (None, None), 2, what="the first frost to go")
+        w.hide()
+        wait_for(lambda: not w.mapped(), what="hidden")
+        time.sleep(0.5)   # its puff gone
+        start = time.monotonic()
+        w.hide(show=True)
+        wait_for(lambda: w.mapped(), what="xmonad to show it again")
+        self.assertEqual(self.marks(w), ("1", FROST), "not frosted when shown again")
+        wait_for(lambda: self.marks(w) == (None, None), 3, what="the frost to go")
+        took = time.monotonic() - start
+        self.assertGreaterEqual(took, 0.5, "less than the minimum and the fade")
+        self.assertLess(took, 1.5, "its repaint missed: only at the 2 s cap")
+
+    def test_the_bar_frosts_when_it_opens_not_back_from_fullscreen(self):
+        """Like a program: frosted as it opens (login, Alt+B). Fullscreen
+        video only hides it (xm-bar): back sharp, like the windows behind."""
+        self.start_watcher()
+        bar = dock(self, cls="xmobar", size="400x24", paint_delay=0)
+        self.assertEqual(self.marks(bar), ("1", FROST), "not frosted as it opened")
+        wait_for(lambda: self.marks(bar) == (None, None), 2, what="the frost to go")
+        bar.hide()   # xm-bar fullscreen
+        wait_for(lambda: not bar.mapped(), what="hidden")
+        bar.hide(show=True)   # xm-bar windowed
+        wait_for(lambda: bar.mapped(), what="shown again")
+        self.assertEqual(self.marks(bar), (None, None), "frosted coming back from fullscreen")
+
     def test_xmonad_starts_the_watcher_on_every_start(self):
         """Not spawnOnce: a restart (Alt+Q) brings back a watcher that died
         (it went with the app it was started from once)."""
@@ -508,6 +539,14 @@ class FrostedPlaceholder(XmonadCase):
         self.sb.clear_calls()
         self.xm.restart()
         wait_for(lambda: "xm-loading" in self.sb.calls(), 5, what="xm-loading after a restart")
+
+    def test_no_watcher_neighbours_move_in_at_once(self):
+        """No puff to wait for: xmonad's own closing."""
+        stays = self.window(cls="Stays")
+        closes = self.window(cls="Closes")
+        width = stays.info()["width"]
+        closes.close(hide_first=True)
+        wait_for(lambda: stays.info()["width"] > width, 0.2, what="the neighbour at once")
 
     def test_no_watcher_no_frost(self):
         """xmonad marks only while xm-loading runs: nothing can stay frosted."""
@@ -608,6 +647,76 @@ class ClosePuff(XmonadCase):
             with self.subTest(cls=cls):
                 w = self.window(cls=cls)
                 self.assertFalse(self.saw_puff(lambda: w.close(hide_first=True)))
+
+
+    def test_the_bar_closing_puffs_once_with_the_tray(self):
+        """Alt+B kills the bar, then the tray inside it: one pane, not the
+        tray's tint twice over the bar's."""
+        bar = dock(self, cls="xmobar", size="400x24")
+        tray = dock(self, cls="panel", size="64x24")
+        i = bar.info()
+        self.assertTrue(self.saw_puff(bar.close), "no puff where the bar closed")
+        p = self.x.info(int(self.puffs()[0]))
+        self.assertEqual((p["x"], p["y"], p["width"], p["height"]), (i["x"], i["y"], i["width"], i["height"]))
+        tray.close()
+        end, most = time.monotonic() + 0.2, 0
+        while time.monotonic() < end:
+            most = max(most, len(self.puffs()))
+        self.assertEqual(most, 1, "the tray puffed over the bar's puff")
+
+    def test_windows_take_the_bars_space_after_its_puff(self):
+        """Alt+B: the window below grew at once and lay under the fading
+        puff. Now the bar hides and puffs, and frees its space as it quits."""
+        w = self.window(cls="Tiled")
+        bar = dock(self, cls="xmobar", size="400x30", strut_bottom=30)
+        tray = dock(self, cls="panel", size="64x30")
+        wait_for(lambda: w.info()["height"] < SCREEN[1] - 30, what="room for the bar")
+        with_bar = w.info()["height"]
+        hide = self.sb.popen(str(BIN / "xm-bar"), "hide")
+        self.addCleanup(hide.wait, 5)
+        seen = None
+        end = time.monotonic() + 0.2
+        while time.monotonic() < end and seen is None:
+            if self.puffs():
+                seen = w.info()["height"]
+        self.assertIsNotNone(seen, "no puff as the bar hid")
+        self.assertEqual(seen, with_bar, "the window grew under the puff")
+        self.assertEqual(len(self.puffs()), 1, "the tray puffed over the bar's")
+        bar.close(), tray.close()   # what xm-bar's pkill does in the session
+        wait_for(lambda: w.info()["height"] > with_bar, what="the window to take the space")
+
+    def test_neighbours_move_in_after_the_puff(self):
+        """They moved in at once and lay under the fading puff. Focus moves
+        on at once; the place is held by an invisible stand-in that goes."""
+        stays = self.window(cls="Stays")
+        closes = self.window(cls="Closes")   # the newest: focused
+        before = stays.info()
+        start = time.monotonic()
+        self.assertTrue(self.saw_puff(lambda: closes.close(hide_first=True)), "no puff")
+        self.assertEqual(stays.info()["width"], before["width"], "moved in under the puff")
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == stays.id, 0.15,
+                 what="focus on the window left, at once")
+        wait_for(lambda: stays.info()["width"] > before["width"], 1, what="the neighbour to move in")
+        self.assertGreaterEqual(time.monotonic() - start, 0.25, "before the puff was gone")
+        clients = self.x._run("xprop", "-root", "_NET_CLIENT_LIST").stdout
+        self.assertEqual(clients.count("0x"), 1, f"the stand-in stayed: {clients}")
+
+    def test_the_bar_hidden_for_fullscreen_does_not_puff(self):
+        """xm-bar hides it while a video is fullscreen: it didn't close."""
+        bar = dock(self, cls="xmobar", size="400x24")
+        self.assertFalse(self.saw_puff(bar.hide), "a puff where the bar only hid")
+        bar.hide(show=True)
+        wait_for(lambda: bar.mapped(), what="shown again")
+        self.assertTrue(self.saw_puff(bar.close), "no puff when it closed after coming back")
+
+
+def dock(case, **kw):
+    """A bar or tray: a dock window, which xmonad shows but doesn't manage."""
+    w = Window(case.x, window_type="dock", **kw)
+    case.addCleanup(w.close)
+    wait_for(w.mapped, what="xmonad to show the dock")
+    time.sleep(0.1)
+    return w
 
 
 class MenuShadow(XmonadCase):

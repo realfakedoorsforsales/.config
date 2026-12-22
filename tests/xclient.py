@@ -4,6 +4,8 @@ Terminator, a dialog...). Prints its window id, then reads commands from
 stdin until it is closed:
     fullscreen on|off   ask the window manager, like a video player does
     close               hide the window, then destroy it: how programs quit
+    hide | show         hide the window and show the same one again: how
+                        Claude closes to the tray and comes back (Super+C)
     quit                destroy it while shown
 Options:
     --class NAME            WM_CLASS (instance and class)
@@ -19,6 +21,8 @@ Options:
                             video after a workspace switch
     --argb                  a 32-bit window with alpha, like LibreWolf and
                             Electron apps: see-through until it is painted
+    --strut-bottom PX       reserve PX at the screen's bottom (_NET_WM_STRUT):
+                            a bar, with --type dock
     --keep-painting MS      after its first paint, paint again every 50 ms
                             until MS after it was shown: like Telegram, which
                             draws non-stop for over a second while it starts
@@ -113,6 +117,7 @@ def argb_window(dpy, root, w, h, colour, painted_by_server):
     return x.XCreateWindow(dpy, root, 100, 100, w, h, 0, 32, 1, vi.visual, mask, ctypes.byref(at))
 
 XA_ATOM = 4
+XA_CARDINAL = 6
 PROP_REPLACE = 0
 SUBSTRUCTURE_NOTIFY, SUBSTRUCTURE_REDIRECT = 1 << 19, 1 << 20
 CLIENT_MESSAGE = 33
@@ -131,6 +136,7 @@ def main():
     ap.add_argument("--paint-delay", type=float, default=None)
     ap.add_argument("--argb", action="store_true")
     ap.add_argument("--keep-painting", type=float, default=0)
+    ap.add_argument("--strut-bottom", type=int, default=0)
     a = ap.parse_args()
 
     dpy = x.XOpenDisplay(None)
@@ -163,6 +169,10 @@ def main():
         set_atoms("_NET_WM_WINDOW_TYPE", ["_NET_WM_WINDOW_TYPE_DIALOG"])
     elif a.type:
         set_atoms("_NET_WM_WINDOW_TYPE", ["_NET_WM_WINDOW_TYPE_" + a.type.upper()])
+    if a.strut_bottom:
+        vals = (L * 4)(0, 0, 0, a.strut_bottom)   # left, right, top, bottom
+        x.XChangeProperty(dpy, win, atom("_NET_WM_STRUT"), XA_CARDINAL, 32, PROP_REPLACE,
+                          ctypes.cast(vals, P), 4)
 
     def ask_fullscreen(on):
         ev = XEvent()
@@ -209,6 +219,10 @@ def main():
             cmd = line.decode().split()
             if cmd[:1] == ["fullscreen"]:
                 ask_fullscreen(cmd[1] == "on")
+                print("ok", flush=True)
+            elif cmd[:1] in (["hide"], ["show"]):   # to the tray and back: the same window
+                (x.XUnmapWindow if cmd[0] == "hide" else x.XMapWindow)(dpy, win)
+                x.XSync(dpy, 0)
                 print("ok", flush=True)
             elif cmd[:1] == ["close"]:   # like a program quitting: hide, then destroy
                 x.XUnmapWindow(dpy, win)

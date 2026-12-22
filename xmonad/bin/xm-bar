@@ -10,9 +10,21 @@
 #                                  fullscreen window comes and goes)
 set -u
 
+# Closing puffs like a program (xm-loading), and the windows take the freed
+# space only once the puff is gone: marked closing and hidden, the bar puffs
+# at once but keeps its space (xmonad frees it when the bar quits, not when
+# it hides), then quits PUFF later. The bar first: its puff covers the
+# tray's place too, so the tray, inside it, gets none of its own.
+PUFF=0.25   # xm-loading's PUFF
 hide() {
-  pkill -x trayer
+  local w
+  for w in $(bar_windows); do
+    xprop -id "$w" -f _XM_CLOSING 32c -set _XM_CLOSING 1
+    xdotool windowunmap "$w"
+  done
+  sleep "$PUFF"
   pkill -x xmobar
+  pkill -x trayer
 }
 
 show() {

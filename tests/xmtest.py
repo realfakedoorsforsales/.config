@@ -224,7 +224,7 @@ class Window:
 
     def __init__(self, x, cls="TestWindow", dialog=False, fullscreen_at_map=False,
                  size="400x300", colour="808080", paint_delay=None, argb=False, keep_painting=0,
-                 window_type=None):
+                 window_type=None, strut_bottom=0):
         args = ["python3", str(TESTS / "xclient.py"), "--class", cls, "--size", size,
                 "--colour", colour]
         if dialog:
@@ -239,6 +239,8 @@ class Window:
             args += ["--keep-painting", str(keep_painting)]
         if window_type:
             args += ["--type", window_type]
+        if strut_bottom:
+            args += ["--strut-bottom", str(strut_bottom)]
         self.x = x
         self.proc = subprocess.Popen(args, env={**x.env, "DISPLAY": x.display},
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -246,6 +248,13 @@ class Window:
 
     def fullscreen(self, on=True):
         self.proc.stdin.write(f"fullscreen {'on' if on else 'off'}\n")
+        self.proc.stdin.flush()
+        self.proc.stdout.readline()
+
+    def hide(self, show=False):
+        """Hides the window (show=True: shows it again), keeping it: how
+        Claude closes to the tray and comes back."""
+        self.proc.stdin.write("show\n" if show else "hide\n")
         self.proc.stdin.flush()
         self.proc.stdout.readline()
 

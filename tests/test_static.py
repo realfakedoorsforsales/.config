@@ -269,7 +269,14 @@ class ChosenSettings(unittest.TestCase):
         puff_start = float(re.search(r"PUFF_START = ([\d.]+)", watcher).group(1))
         self.assertLess(puff_start, full - 0.005, "the puff would be drawn as solid frost")
         self.assertIn('XClassHint(b"xm-puff", b"xm-puff")', watcher)
-        self.assertIn("markLoading <> myManageHook", hs)
+        # the place of a closed window, and the bar's space, are held as long as the puff
+        puff = re.search(r"(?m)^PUFF = ([\d.]+)", watcher).group(1)
+        self.assertIn(f'puffSeconds = "{puff}"', hs)
+        self.assertRegex(text("xmonad/bin/xm-bar"), rf"(?m)^PUFF={re.escape(puff)}\b")
+        self.assertIn("handleEventHook    = closingSlot <> ", hs)
+        # first, before docks' part shows the bar (a later mark stuck)
+        self.assertIn("manageHook = markLoading <> manageHook c", hs)
+        self.assertRegex(hs, r"(?m)^myConfig = markFirst \. ")
         for prop in ("_XM_LOADING", "_NET_WM_WINDOW_OPACITY", "_XM_LOADING_WATCHER"):
             self.assertIn(prop, watcher)
         # on every xmonad (re)start, so Alt+Q brings back a watcher that died

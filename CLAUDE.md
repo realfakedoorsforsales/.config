@@ -21,6 +21,12 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 ## Behaviour rules
 - Every user-visible state change shows a dunst pop-up (top-right).
 - Never dim or lock while a video plays.
+- Everything that opens or closes on screen (programs, the bar and tray, any
+  new window of ours) appears and disappears as programs do: frosted while it
+  opens, a frost puff where it closed (xm-loading); the space it frees is
+  taken only once its puff is gone (closingSlot in xmonad.hs). Only glass windows (help,
+  net panel) fade in and out instead. Hidden is not closed: a workspace
+  switch or fullscreen video hiding something shows no effect either way.
 - No confirmation dialogs (the power key acts at once).
 - Windows open on the current workspace: no per-program workspace rules, and
   programs' own requests to move (_NET_WM_DESKTOP) are ignored.
