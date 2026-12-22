@@ -132,6 +132,30 @@ class ToggledWindows(unittest.TestCase):
         self.hold(False)
         proc.wait(1)
 
+    def test_a_repeat_starting_as_the_keys_come_up_does_not_reopen_it(self):
+        """A repeat from just before the keys came up starts a moment later:
+        gone at once with the keys, the closed window left the lock free,
+        and that late start opened a new one (live: the net panel)."""
+        for cmd, cls in ((("xm-keys-hold", "--key", self.sheet), "xm-keys"),
+                         (("xm-netwatch", "--key"), "xm-netwatch")):
+            with self.subTest(window=cls):
+                keys = "alt+slash" if cls == "xm-keys" else "ctrl+alt+slash"
+                self.hold(True, keys)
+                proc, w = self.open(*cmd, cls=cls)
+                self.hold(False, keys)
+                time.sleep(0.2)
+                self.hold(True, keys)                  # the next press
+                self.mark(w)
+                wait_for(lambda: not self.windows(cls), 1, what="the window to close")
+                self.hold(False, keys)
+                time.sleep(0.15)                       # the late repeat's start
+                late = self.sb.popen(*cmd, start_new_session=True)
+                self.addCleanup(lambda: late.poll() is None and late.kill())
+                time.sleep(0.8)
+                self.assertEqual(self.windows(cls), [], "the late repeat opened it again")
+                self.assertIsNotNone(late.poll(), "the late repeat didn't hand on its press and quit")
+                proc.wait(2)
+
     def opacities_until_gone(self, w, cls="xm-keys"):
         seen, end = [], time.monotonic() + 2
         while self.windows(cls) and time.monotonic() < end:

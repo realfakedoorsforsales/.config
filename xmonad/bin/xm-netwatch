@@ -39,11 +39,14 @@ FEED = "/usr/local/sbin/xm-netwatch-feed"
 # instead of starting it again. X repeats a held key ~25 times a second, so
 # a press while the keys are still down from the one that opened it is a
 # repeat and changes nothing. The press that closes it takes the window away
-# at once, but the process stays until the keys come up: its repeats find
-# the lock taken and can't open it again. A start while one is open (a click
+# at once, but the process stays until the keys come up, and LINGER_MS
+# after: its repeats find the lock taken and can't open it again. (Gone as
+# the keys came up, a repeat from just before, still starting, found the
+# lock free and opened a new window.) A start while one is open (a click
 # on the bar, or a key repeat before the window showed) passes its press on
 # through the lock and quits before GTK loads.
 POLL_MS = 40
+LINGER_MS = 400    # closed: the lock is kept this long after the keys come up
 FADE_MS = 200      # closing: the window fades out (picom fades the blur behind with it)
 FADE_TOP = 0.89    # from here: 0.90-0.99 is frost.glsl's frost band
 KEY = "--key" in sys.argv[1:]   # started by xmonad's key, not by a click
@@ -157,8 +160,8 @@ class Toggle:
     def poll(self):
         if still_held():
             return True
-        if self.closing:
-            self.quit()
+        if self.closing:   # a repeat from just before may still be starting
+            GLib.timeout_add(LINGER_MS, self.quit)
         self.armed = True
         return False
 
