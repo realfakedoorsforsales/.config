@@ -140,8 +140,8 @@ python3 tests/shoot_help.py
   a 6 px gap separates windows and the screen edge, even when a window is alone.
 - Terminator and Claude ask for fullscreen when they open; here they tile.
   Video and browsers still go fullscreen: the window grows out of its tile to the whole
-  screen (0.2 s) and shrinks back into it, its old picture blending into the new one
-  (picom; other tiles changing size don't animate).
+  screen and shrinks back into it, evenly (0.25 s), showing its old picture until it
+  gets there, then the new one at once (picom; other tiles changing size don't animate).
 - Copy and paste: Ctrl+C / Ctrl+V in apps, Ctrl+Shift+C / Ctrl+Shift+V in Terminator
   (Ctrl+C there stops the running command). The clipboard survives closing the app
   you copied from (CopyQ puts the last item back).
