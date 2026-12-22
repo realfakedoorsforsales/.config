@@ -640,6 +640,18 @@ class ClosePuff(XmonadCase):
         self.assertFalse(self.saw_puff(lambda: video.fullscreen(True), within=0.6))
         wait_for(lambda: not behind.mapped(), what="the window behind hidden")
 
+    def test_leaving_a_fullscreen_window_does_not_puff(self):
+        """Ctrl+Alt+Right away from a fullscreen video puffed over the whole
+        screen: LibreWolf's unmap came 10 ms before its iconic mark (see
+        LateMarks for that race, which this stand-in doesn't lose)."""
+        video = self.window(cls="Video")
+        self.addCleanup(video.close)
+        video.fullscreen(True)
+        wait_for(lambda: self.is_fullscreen(video), what="fullscreen")
+        time.sleep(0.3)
+        self.assertFalse(self.saw_puff(lambda: self.x.key("ctrl+alt+Right"), within=0.6))
+        self.assertFalse(video.mapped())
+
     def test_the_help_window_and_net_panel_do_not_puff(self):
         """They fade themselves out (their toggle part): a dark window, a
         frame of sharp desktop, then a puff was a blink."""
@@ -717,6 +729,51 @@ def dock(case, **kw):
     wait_for(w.mapped, what="xmonad to show the dock")
     time.sleep(0.1)
     return w
+
+
+class LateMarks(unittest.TestCase):
+    """xm-loading against an Xvfb with no xmonad, the test playing its part:
+    a shown window is unmapped, and only later marked hidden (iconic) or
+    closed (_XM_CLOSING). xmonad marks a window iconic after it unmaps it;
+    a fullscreen LibreWolf's mark came 10 ms late, xm-loading read "not
+    iconic" as the unmap came and puffed on every workspace switch."""
+
+    def setUp(self):
+        self.sb = Sandbox()
+        self.addCleanup(self.sb.cleanup)
+        self.x = Xvfb(self.sb)
+        self.addCleanup(self.x.stop)
+        self.w = Window(self.x, cls="Late")
+        self.addCleanup(self.w.close)
+        wait_for(self.w.mapped, what="the window shown")
+        self.set(self.w.id, "WM_STATE", "1,0")   # as xmonad shows it
+        proc = self.sb.popen(str(BIN / "xm-loading"))   # finds it shown: tracks it
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        time.sleep(0.5)
+
+    def set(self, wid, name, value):
+        self.x._run("xprop", "-id", str(wid), "-f", name, "32c", "-set", name, value)
+
+    def puffs(self):
+        return self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout.split()
+
+    def unmap_then_mark(self, name, value):
+        """True if a puff showed within 0.4 s."""
+        self.x._run("xdotool", "windowunmap", str(self.w.id))
+        time.sleep(0.05)
+        self.set(self.w.id, name, value)
+        end = time.monotonic() + 0.4
+        while time.monotonic() < end:
+            if self.puffs():
+                return True
+        return False
+
+    def test_hidden_late_does_not_puff(self):
+        self.assertFalse(self.unmap_then_mark("WM_STATE", "3,0"), "puffed for a window xmonad hid")
+
+    def test_closed_late_puffs(self):
+        self.assertTrue(self.unmap_then_mark("_XM_CLOSING", "1"), "no puff for a window its program closed")
 
 
 class MenuShadow(XmonadCase):

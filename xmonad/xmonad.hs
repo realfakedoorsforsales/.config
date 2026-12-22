@@ -466,6 +466,11 @@ watcherRuns = withDisplay $ \d -> do
 -- with puffs (xm-loading runs), and only if another tiled window would move:
 -- not for floating windows, nor a workspace's last window, nor a window
 -- xmonad hid itself (workspace switch, fullscreen: it expects that unmap).
+-- Whether a window closed or xmonad hid it, xm-loading learns from here:
+-- every window a program unmaps is marked _XM_CLOSING (puff), every one
+-- xmonad hides is marked iconic (none). xmonad unmaps before it marks a
+-- window iconic, so xm-loading reading WM_STATE as the unmap came saw a
+-- fullscreen LibreWolf "closing" on every workspace switch (10 ms late).
 puffSeconds :: String
 puffSeconds = "0.25"   -- xm-loading's PUFF
 
@@ -477,7 +482,12 @@ closingSlot UnmapEvent { ev_window = w, ev_send_event = synthetic } = do
   let tiled wk = filter (`M.notMember` W.floating ws) (W.integrate' (W.stack wk))
       moves wk = w `elem` tiled wk && length (tiled wk) > 1
       shown = map W.workspace (W.current ws : W.visible ws)
-  if not ((synthetic || expected == 0) && puffs && any moves shown)
+      closing = (synthetic || expected == 0) && puffs && W.member w ws
+  -- before hide marks it iconic (windows, below or in xmonad's own unmanage)
+  when closing $ withDisplay $ \d -> do
+    mark <- getAtom "_XM_CLOSING"
+    io $ changeProperty32 d w mark cARDINAL propModeReplace [1]
+  if not (closing && any moves shown)
     then pure (All True)   -- xmonad's own handling
     else do
       p <- standIn

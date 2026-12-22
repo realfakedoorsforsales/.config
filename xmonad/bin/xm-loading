@@ -20,9 +20,15 @@ drawing (or never drawing) is unfrosted after CAP anyway.
 
 Closing: picom can't animate a closed window (every program here hides its
 window before destroying it, and to picom that is the same as xmonad hiding
-it for a workspace switch). This can tell them apart: xmonad marks a window
-it hides iconic first (WM_STATE), a closing program doesn't. So where a
-window xmonad managed closes, a frost puff appears: a short-lived pane in
+it for a workspace switch). xmonad tells them apart: after a window it
+manages is unmapped, it marks it _XM_CLOSING if its program did that
+(closingSlot), or iconic (WM_STATE 3) if xmonad hid it itself; whichever
+comes first decides. Not WM_STATE as the unmap comes: xmonad unmaps before
+it marks a window iconic, and also marks a closing one iconic after its
+unmap; a fullscreen LibreWolf took 10 ms between the two, long enough for
+this to read "not iconic" and puff over the whole screen on every
+workspace switch. So where a window xmonad managed closes, a frost puff
+appears: a short-lived pane in
 the frost tint that picom blurs what lies under (picom.conf, by its class
 xm-puff), fading out over PUFF seconds; the neighbours move in once it
 is gone (xmonad holds the place: closingSlot, puffSeconds = PUFF).
@@ -81,9 +87,10 @@ DEBUG = bool(os.environ.get("XM_LOADING_DEBUG"))
 
 P, L, I, U = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
 CREATE_NOTIFY, DESTROY_NOTIFY, UNMAP_NOTIFY, MAP_NOTIFY, CONFIGURE_NOTIFY = 16, 17, 18, 19, 22
+PROPERTY_NOTIFY, PROPERTY_NEW_VALUE = 28, 0
 WM_STATE_ICONIC = 3   # what xmonad sets on a window it hides (workspace, fullscreen)
 TRUE_COLOR, CW_BACK_PIXEL, CW_BORDER_PIXEL, CW_OVERRIDE_REDIRECT, CW_COLORMAP = 4, 1 << 1, 1 << 3, 1 << 9, 1 << 13
-SUBSTRUCTURE_NOTIFY = 1 << 19
+SUBSTRUCTURE_NOTIFY, PROPERTY_CHANGE = 1 << 19, 1 << 22
 XA_CARDINAL = 6
 DAMAGE_REPORT_RAW_RECTANGLES = 0   # every drawing: only kept until the first paint
 
@@ -102,6 +109,11 @@ class XConfigureEvent(ctypes.Structure):
     _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("event", L), ("window", L),
                 ("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I),
                 ("above", L), ("override_redirect", I)]
+
+
+class XPropertyEvent(ctypes.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("window", L),
+                ("atom", L), ("time", L), ("state", I)]
 
 
 class XWindowAttributes(ctypes.Structure):
@@ -143,7 +155,8 @@ class XDamageNotifyEvent(ctypes.Structure):
 
 class XEvent(ctypes.Union):
     _fields_ = [("type", I), ("xany", XAnyEvent), ("xcreatewindow", XCreateWindowEvent),
-                ("xconfigure", XConfigureEvent), ("xdamage", XDamageNotifyEvent), ("pad", ctypes.c_long * 24)]
+                ("xconfigure", XConfigureEvent), ("xdamage", XDamageNotifyEvent),
+                ("xproperty", XPropertyEvent), ("pad", ctypes.c_long * 24)]
 
 
 x11 = ctypes.CDLL("libX11.so.6")
@@ -209,6 +222,7 @@ class Watcher:
         self.fading = {}      # window -> (when its fade started, glass)
         self.managed = {}     # shown window xmonad manages -> (x, y, width, height) with border
         self.docks = set()    # of those, the bar and the tray
+        self.unmapped = {}    # managed window just unmapped -> its geometry, until xmonad says why
         self.puffs = {}       # frost puff window -> its geometry
         self.puffed = {}      # frost puff window -> when it appeared
         self.wm_state = x11.XInternAtom(dpy, b"WM_STATE", 0)
@@ -282,6 +296,9 @@ class Watcher:
         a = XWindowAttributes()
         if self.state(w) != 1 or not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)) or a.override_redirect:
             return
+        # xmonad's word on why it goes (_XM_CLOSING or WM_STATE) comes as
+        # a property change; glass windows too, for watch_hidden
+        x11.XSelectInput(self.dpy, w, PROPERTY_CHANGE)
         if self.glass(w):
             return   # fades itself out
         b = a.border_width
@@ -406,8 +423,18 @@ class Watcher:
             if c.window in self.managed:
                 b = c.border_width
                 self.managed[c.window] = (c.x, c.y, c.width + 2 * b, c.height + 2 * b)
+        elif t == PROPERTY_NOTIFY:
+            p = ev.xproperty
+            w = p.window
+            if p.atom == self.closing and p.state == PROPERTY_NEW_VALUE and w in self.unmapped:
+                self.puff(self.unmapped.pop(w))   # its program closed it
+                self.watch_hidden(w, withdrawn=True)
+            elif p.atom == self.wm_state and self.state(w) == WM_STATE_ICONIC:
+                self.unmapped.pop(w, None)        # xmonad hid it: no puff
+                self.watch_hidden(w)
         elif t == MAP_NOTIFY:
             w = ev.xany.window
+            self.unmapped.pop(w, None)
             if w not in self.puffs:
                 self.track(w)
             if w in self.damage_of:
@@ -429,19 +456,17 @@ class Watcher:
                 log(f"  skip {w:#x}: {a.width}x{a.height} at {a.x},{a.y} (shown, with the border)")
         elif t in (DESTROY_NOTIFY, UNMAP_NOTIFY):
             w = ev.xany.window
-            withdrawn = False
             if t == UNMAP_NOTIFY and w in self.managed and not ev.xany.send_event:
                 geometry = self.managed.pop(w)
                 if w in self.docks:
                     self.docks.discard(w)
                     if self.closed(w):   # not closing: hidden for fullscreen
                         self.puff(geometry)
-                elif self.state(w) != WM_STATE_ICONIC:   # the program closed it, xmonad didn't hide it
-                    self.puff(geometry)
-                    withdrawn = True
-            elif t == DESTROY_NOTIFY and w in self.managed:   # gone while shown: closed too
+                else:   # closed or hidden: xmonad's mark that follows says which
+                    self.unmapped[w] = geometry
+            elif t == DESTROY_NOTIFY and (w in self.managed or w in self.unmapped):   # gone while shown: closed too
                 self.docks.discard(w)
-                self.puff(self.managed.pop(w))
+                self.puff(self.managed.pop(w, None) or self.unmapped.pop(w))
             if t == UNMAP_NOTIFY and w in self.frosted:
                 # hidden before it painted (another workspace): no mark left
                 # to come back frosted with nobody watching it
@@ -449,11 +474,12 @@ class Watcher:
             elif t == UNMAP_NOTIFY and w in self.fading:
                 self.clear(w)
             elif t == DESTROY_NOTIFY:
+                self.unmapped.pop(w, None)
                 self.frosted.pop(w, None)
                 self.fading.pop(w, None)
                 self.forget(w)
             if t == UNMAP_NOTIFY:
-                self.watch_hidden(w, withdrawn)
+                self.watch_hidden(w)
 
     def run(self):
         x11.XSelectInput(self.dpy, self.root, SUBSTRUCTURE_NOTIFY)
