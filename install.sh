@@ -15,6 +15,7 @@
 #   config/system/upower/*.conf            -> /etc/UPower/UPower.conf.d/ (at 2% battery; sudo)
 #   config/system/sbin/xm-netwatch-feed    -> /usr/local/sbin/ (net panel's root half; sudo)
 #   config/system/sudoers.d/xm-netwatch    -> /etc/sudoers.d/ (runs it without a password; sudo)
+#   config/system/dracut/*.conf            -> /etc/dracut.conf.d/ (amdgpu from boot on; sudo)
 #   hooks/                                 this repo's git hooks: tests before every push
 # An existing, different file or folder is moved to NAME.bak-DATE first.
 # Edit here in ~/dev/.config, then run again to update the copies.
@@ -90,6 +91,15 @@ if [[ ${1:-} != --no-apt ]]; then
       echo "   $f -> $dest"
     fi
   done
+
+  # amdgpu in the initramfs (see the file). Ubuntu builds it with dracut:
+  # update-initramfs is dracut's wrapper and /etc/initramfs-tools is unused.
+  f=$cfg/system/dracut/xm-amdgpu.conf dest=/etc/dracut.conf.d/xm-amdgpu.conf
+  if ! cmp -s "$f" "$dest"; then
+    sudo install -D -m 644 "$f" "$dest"
+    echo "   $f -> $dest (rebuilding the initramfs of every installed kernel)"
+    sudo update-initramfs -u -k all
+  fi
 
   # The net panel's root half (xm-netwatch, Alt+Ctrl+/): owned by root so only
   # root can change what it runs, and the one command the sudo group may run

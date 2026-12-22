@@ -56,6 +56,18 @@ class Scripts(unittest.TestCase):
         self.assertIn('config core.hooksPath hooks', text("install.sh"))
         self.assertTrue(os.access(REPO / "hooks/pre-push", os.X_OK))
 
+    def test_install_sh_loads_amdgpu_in_the_initramfs(self):
+        """Loaded only after the disk unlock, amdgpu once found the panel link
+        dead: black screen. Ubuntu builds the initramfs with dracut, so it goes
+        in dracut.conf.d (initramfs-tools' modules file is ignored), and
+        installing it must rebuild every kernel's initramfs."""
+        conf = text("config/system/dracut/xm-amdgpu.conf")
+        self.assertIn('force_drivers+=" amdgpu "', conf)
+        sh = text("install.sh")
+        self.assertIn("dest=/etc/dracut.conf.d/xm-amdgpu.conf", sh)
+        self.assertIn("sudo update-initramfs -u -k all", sh)
+        self.assertNotIn("/etc/initramfs-tools/modules", sh)
+
 
 def install_packages():
     block = re.search(r"^packages=\((.*?)^\)", text("install.sh"), re.S | re.M).group(1)
