@@ -8,6 +8,7 @@ import os
 import re
 import resource
 import signal
+import subprocess
 import time
 import unittest
 from pathlib import Path
@@ -266,6 +267,29 @@ class Pollers(unittest.TestCase):
         self.addCleanup(x.stop)
         share = self.share("xm-xwatch")
         self.assertLess(share, 0.01, f"xm-xwatch uses {share:.1%} of a core")
+
+    def test_xm_xwatch_sleeps_until_x_reports_something(self):
+        """It waits on X's events: asking 4 times a second woke it ~12 times
+        in 3 s even with nothing changing."""
+        x = Xvfb(self.sb)
+        self.addCleanup(x.stop)
+        holder = self.sb.popen("python3", REPO / "tests" / "xclient.py", "--clipboard",
+                               stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(holder.wait, 5)
+        self.addCleanup(holder.stdin.close)
+        self.addCleanup(holder.stdout.close)
+        holder.stdout.readline()   # the clipboard has an owner: nothing to restore
+        proc = self.sb.popen("xm-xwatch")
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        time.sleep(1)   # past start-up
+
+        def wakeups():
+            status = Path(f"/proc/{proc.pid}/status").read_text()
+            return int(re.search(r"^voluntary_ctxt_switches:\s+(\d+)", status, re.M)[1])
+        before = wakeups()
+        time.sleep(3)
+        self.assertLess(wakeups() - before, 3, "xm-xwatch woke up with nothing to do")
 
 
 class BarScripts(unittest.TestCase):

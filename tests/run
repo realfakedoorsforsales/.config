@@ -2,7 +2,7 @@
 # Runs the tests. None of them touch your session: X tests get a hidden X
 # server of their own (Xvfb), and every program that could reach your
 # desktop (lock, pop-ups, the bar, apps, pkill) is a stub that only logs.
-#   tests/run                 everything (~20 s: the test classes run side by side;
+#   tests/run                 everything (~35 s: the test classes run side by side;
 #                             the first run also builds xmonad.hs, ~1 min)
 #   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts, hardware, perf
 #   tests/run -k Fullscreen   only tests whose name contains this
@@ -58,7 +58,7 @@ fi
 # Side by side, one process per test class, and per test for the slowest
 # class (wallpaper Fade, 33 s in one go). Each X test has its own hidden X
 # server, so they don't meet. One after another took ~1.7 min; one process
-# per file ~45 s, the slowest file setting the time; now ~20 s.
+# per file ~45 s, the slowest file setting the time; now ~35 s (240 tests).
 start=$SECONDS
 out=$(mktemp -d "${TMPDIR:-/tmp}/xm-tests.XXXXXX")
 trap 'rm -rf "$out"' EXIT

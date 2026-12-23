@@ -427,6 +427,60 @@ class CapsLockPopup(ScriptCase):
         self.assertEqual(len(self.popups()), 2)
 
 
+class ClipboardRestore(ScriptCase):
+    """xm-xwatch: when the program you copied from quits, CopyQ puts the
+    last item back at once (it used to look 4 times a second)."""
+    real = ("xm-xwatch",)
+
+    def setUp(self):
+        super().setUp()
+        self.x = Xvfb(self.sb)
+        self.addCleanup(self.x.stop)
+
+    def owner(self):
+        """A program holding the clipboard; closing its stdin quits it."""
+        proc = self.sb.popen("python3", REPO / "tests" / "xclient.py", "--clipboard",
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(lambda: proc.stdin.closed or proc.stdin.close())
+        self.addCleanup(proc.stdout.close)
+        proc.stdout.readline()   # its window id: it owns the clipboard now
+        return proc
+
+    def restores(self):
+        return [c for c in self.sb.calls() if c == "copyq select 0"]
+
+    def test_put_back_when_its_program_quits(self):
+        first = self.owner()
+        watch = self.sb.popen("xm-xwatch")
+        self.addCleanup(watch.wait, 5)
+        self.addCleanup(watch.terminate)
+        time.sleep(0.5)
+        second = self.owner()   # copied again elsewhere: the first one isn't left
+        first.stdin.close()
+        time.sleep(0.5)
+        self.assertEqual(self.restores(), [], "restored while another program held it")
+        quit_at = time.monotonic()
+        second.stdin.close()
+        wait_for(self.restores, 1, what="copyq putting the clipboard back")
+        self.assertLess(time.monotonic() - quit_at, 0.5)
+
+    def test_gives_up_until_the_clipboard_changes(self):
+        """CopyQ can't help (nothing saved): a few tries, then it sleeps."""
+        mod = self.sb.root / "xm-xwatch-fast"
+        mod.write_text((BIN / "xm-xwatch").read_text()
+                       .replace("RESTORE_PAUSE = 3.0", "RESTORE_PAUSE = 0.05")
+                       .replace("RESTORE_TRIES = 10", "RESTORE_TRIES = 3"))
+        watch = self.sb.popen("python3", mod)
+        self.addCleanup(watch.wait, 5)
+        self.addCleanup(watch.terminate)
+        wait_for(lambda: len(self.restores()) == 3, 2, what="three tries")
+        time.sleep(0.4)
+        self.assertEqual(len(self.restores()), 3, "kept trying")
+        self.owner().stdin.close()   # copied and gone again: worth trying again
+        wait_for(lambda: len(self.restores()) > 3, 2, what="a try after the next loss")
+
+
 class FakeKeyboard:
     """Stands in for xm-kbd's libX11 calls: three layouts, Super held for a
     number of checks, and a second Super+Space press sent while it is held."""

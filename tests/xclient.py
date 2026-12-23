@@ -26,6 +26,8 @@ Options:
     --keep-painting MS      after its first paint, paint again every 50 ms
                             until MS after it was shown: like Telegram, which
                             draws non-stop for over a second while it starts
+    --clipboard             own the CLIPBOARD selection, like a program you
+                            copied from (for xm-xwatch's restore)
 """
 import argparse
 import ctypes
@@ -79,6 +81,7 @@ for name, res, args in [
     ("XCreateColormap", L, [P, L, P, I]),
     ("XCreateWindow", L, [P, L, I, I, U, U, U, I, U, P, ctypes.c_ulong, P]),
     ("XCreateGC", P, [P, L, ctypes.c_ulong, P]),
+    ("XSetSelectionOwner", I, [P, L, L, L]),
 ]:
     getattr(x, name).restype = res
     getattr(x, name).argtypes = args
@@ -137,6 +140,7 @@ def main():
     ap.add_argument("--argb", action="store_true")
     ap.add_argument("--keep-painting", type=float, default=0)
     ap.add_argument("--strut-bottom", type=int, default=0)
+    ap.add_argument("--clipboard", action="store_true")
     a = ap.parse_args()
 
     dpy = x.XOpenDisplay(None)
@@ -190,6 +194,9 @@ def main():
     x.XSync(dpy, 0)
     if a.fullscreen_at_map:
         ask_fullscreen(True)
+    if a.clipboard:
+        x.XSetSelectionOwner(dpy, atom("CLIPBOARD"), win, 0)   # CurrentTime
+        x.XSync(dpy, 0)
     print(win, flush=True)
 
     paint_at = None   # when the next self-paint is due
