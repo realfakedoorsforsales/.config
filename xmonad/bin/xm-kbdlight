@@ -6,8 +6,10 @@
 #   xm-kbdlight cycle|back|notify
 set -euo pipefail
 
-dev=$(basename "$(ls -d /sys/class/leds/*kbd_backlight* 2>/dev/null | head -1)")
-[[ -n $dev ]] || { echo "no keyboard backlight found" >&2; exit 1; }
+sys=${XM_SYS:-/sys}   # tests point it at a fake tree
+leds=("$sys"/class/leds/*kbd_backlight*)
+[[ -e ${leds[0]} ]] || { echo "no keyboard backlight found" >&2; exit 1; }
+dev=${leds[0]##*/}
 
 max=$(brightnessctl -d "$dev" max)
 cur=$(brightnessctl -d "$dev" get)

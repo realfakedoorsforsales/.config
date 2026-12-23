@@ -4,7 +4,7 @@
 # desktop (lock, pop-ups, the bar, apps, pkill) is a stub that only logs.
 #   tests/run                 everything (~20 s: the test classes run side by side;
 #                             the first run also builds xmonad.hs, ~1 min)
-#   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts, perf
+#   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts, hardware, perf
 #   tests/run -k Fullscreen   only tests whose name contains this
 #   XM_TEST_JOBS=4 tests/run  at most 4 at once (default: half the cores)
 #   tests/run -v              list every test (each class's list once it's done)

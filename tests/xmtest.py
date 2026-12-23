@@ -33,7 +33,7 @@ ALWAYS_STUBBED = """
     gammastep flameshot nsxiv powerprofilesctl prime-select nvidia-smi zenity
     dmenu dmenu_run terminator telegram-desktop librewolf firefox nautilus
     claude-desktop btop sudo pkexec apt apt-get xmessage xdg-open upower rfkill
-    ip xmonad xset busctl
+    ip xmonad xset busctl udisksctl
 """.split()
 
 LOG_STUB = '#!/bin/sh\nprintf \'%s\\n\' "$(basename "$0")${*:+ $*}" >>"$XM_TEST_LOG"\n'

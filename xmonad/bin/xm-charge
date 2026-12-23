@@ -9,7 +9,8 @@
 set -u
 
 # (globs and read, not ls, head or $(<...): the bar runs this every 10 s)
-files=(/sys/class/power_supply/BAT*/charge_control_end_threshold)
+sys=${XM_SYS:-/sys}   # tests point it at a fake tree
+files=("$sys"/class/power_supply/BAT*/charge_control_end_threshold)
 file=${files[0]}; [[ -e $file ]] || file=''
 limit=100; [[ -n $file ]] && read -r limit <"$file"
 state=${XDG_STATE_HOME:-$HOME/.local/state}/xm-charge

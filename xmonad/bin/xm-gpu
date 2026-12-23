@@ -19,11 +19,12 @@ if [[ -r $icons/nvidia.xpm ]]; then nv_label="<icon=$icons/nvidia.xpm/>"; else n
 # Run by the bar every 2 s, so it starts no other program while the NVIDIA
 # card sleeps: values are read with bash's own `read` (each $(<file) or
 # readlink was a fork, ~110 ms a run in all).
+sys=${XM_SYS:-/sys}   # tests point it at a fake tree
 rd() { REPLY=; read -r REPLY <"$1" 2>/dev/null; return 0; }
 
 # the AMD and NVIDIA display devices (PCI class 0x03....)
 amd_dev="" nv_dev="" amd="" nv=""
-for dev in /sys/bus/pci/devices/*; do
+for dev in "$sys"/bus/pci/devices/*; do
   rd "$dev/class"; [[ $REPLY == 0x03* ]] || continue
   rd "$dev/vendor"
   case $REPLY in
@@ -32,7 +33,7 @@ for dev in /sys/bus/pci/devices/*; do
   esac
 done
 
-uses() { [[ -e /sys/bus/pci/drivers/$2/${1##*/} ]]; }   # device driver
+uses() { [[ -e $sys/bus/pci/drivers/$2/${1##*/} ]]; }   # device driver
 
 state() { printf -v "$1" "<fc=$grey>%4s</fc>" "$2"; }   # a state instead of a number
 load()  { printf -v "$1" '%3s%%' "$2"; }                 # "  7%", " 12%", "100%"
