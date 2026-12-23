@@ -66,6 +66,39 @@ class Splash(unittest.TestCase):
         self.assertEqual(p.wait(10), 0, p.stderr.read())
         self.assertIsNone(self.splash_window())
 
+    def test_welcome_is_the_root_background_until_the_wallpaper(self):
+        """picom's first frames at start draw only the root background:
+        black there was a black flash over the welcome screen."""
+        (self.sb.home / ".fehbg").write_text("feh --no-fehbg --bg-fill '/nowhere.jpg'\n")
+        p = self.start("xm-splash", "welcome", XM_SPLASH_MAX="2")
+        wait_for(self.splash_window, 10, what="the welcome screen")
+        pm = self.x.window_id_prop("_XROOTPMAP_ID")
+        self.assertTrue(pm, "no root picture for picom")
+        self.assertEqual(pm, self.x.window_id_prop("_XM_SPLASH_ROOT"))
+        self.assertIn("wallpaper", self.pending(), "its own picture is not the wallpaper")
+        self.assertEqual(p.wait(10), 0, p.stderr.read())
+        self.assertIsNone(self.x.window_id_prop("_XROOTPMAP_ID"), "given back when it leaves")
+        self.assertIsNone(self.x.window_id_prop("_XM_SPLASH_ROOT"))
+
+    def test_welcome_picture_is_on_the_root_before_the_window(self):
+        """The root window shows the picture itself (painted before GTK
+        loads): the screen isn't black while the window is still coming."""
+        from PIL import Image
+        login = self.sb.home / "login"
+        login.mkdir()
+        Image.new("RGB", (64, 36), (40, 120, 40)).save(login / "background.png")
+        self.start("xm-splash", "welcome", XM_SPLASH_MAX="5", XM_LOGIN_DIR=str(login))
+        wid = wait_for(self.splash_window, 10, what="the welcome screen")
+        self.x._run("xdotool", "windowunmap", "--sync", str(wid))
+        self.assertEqual(self.x.pixel(100, 100), (40, 120, 40), "the root, under the window")
+
+    def test_welcome_leaves_a_wallpaper_alone(self):
+        self.x._run("xprop", "-root", "-f", "_XROOTPMAP_ID", "32x", "-set", "_XROOTPMAP_ID", "0x1234")
+        self.start("xm-splash", "welcome", XM_SPLASH_MAX="5")
+        wait_for(self.splash_window, 10, what="the welcome screen")
+        self.assertEqual(self.x.root_prop("_XROOTPMAP_ID"), str(0x1234))
+        self.assertIsNone(self.x.window_id_prop("_XM_SPLASH_ROOT"))
+
     def test_welcome_waits_for_xmonad_and_what_it_starts(self):
         left = self.pending()
         for name in ("xmonad", "picom", "xm-loading", "dunst", "xm-events", "xss-lock",

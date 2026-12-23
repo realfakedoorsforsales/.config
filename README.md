@@ -175,7 +175,7 @@ python3 tests/shoot_help.py
 | `xm-media` | media keys: play/pause, next, previous, with a pop-up |
 | `xm-dnd` | do not disturb (Alt+Shift+n, bell on the bar): dunst pause level 50; the lock uses 100 and puts it back |
 | `xm-session` | session menu on the power key |
-| `xm-splash` | the welcome screen (started by `~/.xsessionrc` before xmonad; waits for xmonad, the wallpaper, picom, `xm-loading` and the programs xmonad starts on this display; `xm-splash pending` lists what is still missing) and the goodbye screen; both above every window, fading (drawn see-through, clear of frost.glsl's band) |
+| `xm-splash` | the welcome screen (started by `~/.xsessionrc` before xmonad; waits for xmonad, the wallpaper, picom, `xm-loading` and the programs xmonad starts on this display; `xm-splash pending` lists what is still missing; its picture goes on the root window first, before GTK loads, and stays the root background until the wallpaper comes, so neither the start nor picom's first frames are black) and the goodbye screen; both above every window, fading (drawn see-through, clear of frost.glsl's band) |
 | `xm-bar` | Alt+B: close / bring back the bar and tray; hides them during fullscreen video |
 | `xm-keys-hold` | the help window (Alt+/ opens and closes it; holding the keys doesn't make it flicker); see-through, picom blurs behind it |
 | `xm-netwatch`, `xm-netwatch-feed` | the net panel (Alt+Ctrl+/ or a click on the net speeds; same look and toggle as the help window): programs ↓/↑ (nethogs), connections program → host:port named from the DNS lookups (ss), DNS lookups (resolvectl monitor), ports open to the outside; the root half streams it through `sudo -n`, allowed by `/etc/sudoers.d/xm-netwatch` |

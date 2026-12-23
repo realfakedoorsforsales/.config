@@ -11,6 +11,11 @@ out of focus.
                              frosted over the desktop, as at every Alt+B);
                              MIN_S at least, MAX_S at most. Then it fades
                              out: the desktop comes into focus.
+                             Its picture is drawn on the root window first,
+                             before GTK loads (on screen ~0.1 s after start),
+                             and stays the root background until the
+                             wallpaper comes: picom's first frames at start
+                             show only the root, black without it.
   xm-splash goodbye ACTION   the session menu's logout, reboot or poweroff
                              (xm-session): the screen fades out of focus
                              (blurred like the lock, xm-lock-image), with the
@@ -46,6 +51,7 @@ FADE_IN_S = 0.3     # goodbye coming
 STUCK_S = 60        # goodbye: the action worked, yet the session is still here
 LOGO_WIDTH = 0.2    # of the primary monitor's width (384 px at 1920)
 LOGIN_IMAGE = Path(os.environ.get("XM_LOGIN_DIR", "/var/lib/xm-login")) / "background.png"
+FREE_LATE = 0.5     # our root picture outlives its use (xmobar dies reading a freed one)
 
 # haskell.org's logo (17 x 12 units), in its own three purples, which are
 # also the desktop's (cPurpleDark, cPurple, cPurpleLight in xmonad.hs)
@@ -84,6 +90,50 @@ x11.XGetSelectionOwner.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XListProperties.restype = ctypes.POINTER(ctypes.c_ulong)
 x11.XListProperties.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.POINTER(ctypes.c_int)]
 x11.XFree.argtypes = [ctypes.c_void_p]
+_L, _P = ctypes.c_ulong, ctypes.c_void_p
+for _name, _res, _args in [
+    ("XGetWindowProperty", ctypes.c_int, [_P, _L, _L, ctypes.c_long, ctypes.c_long, ctypes.c_int, _L,
+                                          ctypes.POINTER(_L), ctypes.POINTER(ctypes.c_int),
+                                          ctypes.POINTER(_L), ctypes.POINTER(_L),
+                                          ctypes.POINTER(ctypes.POINTER(_L))]),
+    ("XChangeProperty", ctypes.c_int, [_P, _L, _L, _L, ctypes.c_int, ctypes.c_int, _P, ctypes.c_int]),
+    ("XDeleteProperty", ctypes.c_int, [_P, _L, _L]),
+    ("XDefaultScreen", ctypes.c_int, [_P]),
+    ("XDefaultDepth", ctypes.c_int, [_P, ctypes.c_int]),
+    ("XDefaultVisual", _P, [_P, ctypes.c_int]),
+    ("XDefaultGC", _P, [_P, ctypes.c_int]),
+    ("XCreatePixmap", _L, [_P, _L, ctypes.c_uint, ctypes.c_uint, ctypes.c_uint]),
+    ("XCreateImage", _P, [_P, _P, ctypes.c_uint, ctypes.c_int, ctypes.c_int, _P,
+                          ctypes.c_uint, ctypes.c_uint, ctypes.c_int, ctypes.c_int]),
+    ("XPutImage", ctypes.c_int, [_P, _L, _P, _P, ctypes.c_int, ctypes.c_int,
+                                 ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]),
+    ("XSync", ctypes.c_int, [_P, ctypes.c_int]),
+    ("XDisplayWidth", ctypes.c_int, [_P, ctypes.c_int]),
+    ("XDisplayHeight", ctypes.c_int, [_P, ctypes.c_int]),
+    ("XBlackPixel", _L, [_P, ctypes.c_int]),
+    ("XSetWindowBackground", ctypes.c_int, [_P, _L, _L]),
+    ("XSetWindowBackgroundPixmap", ctypes.c_int, [_P, _L, _L]),
+    ("XClearWindow", ctypes.c_int, [_P, _L]),
+]:
+    getattr(x11, _name).restype = _res
+    getattr(x11, _name).argtypes = _args
+XA_PIXMAP = 20
+
+
+class XRRMonitorInfo(ctypes.Structure):
+    _fields_ = [("name", _L), ("primary", ctypes.c_int), ("automatic", ctypes.c_int),
+                ("noutput", ctypes.c_int), ("x", ctypes.c_int), ("y", ctypes.c_int),
+                ("width", ctypes.c_int), ("height", ctypes.c_int),
+                ("mwidth", ctypes.c_int), ("mheight", ctypes.c_int), ("outputs", _P)]
+
+
+try:
+    xrandr = ctypes.cdll.LoadLibrary("libXrandr.so.2")
+    xrandr.XRRGetMonitors.restype = ctypes.POINTER(XRRMonitorInfo)
+    xrandr.XRRGetMonitors.argtypes = [_P, _L, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    xrandr.XRRFreeMonitors.argtypes = [_P]
+except OSError:
+    xrandr = None
 
 
 class X:
@@ -111,6 +161,98 @@ class X:
         finally:
             if atoms:
                 x11.XFree(atoms)
+
+    def root_pixmap(self, prop):
+        """The pixmap a root property names (0: none)."""
+        a = self.atom(prop)
+        if not a:
+            return 0
+        typ, fmt, n, after = _L(), ctypes.c_int(), _L(), _L()
+        data = ctypes.POINTER(_L)()
+        if x11.XGetWindowProperty(self.dpy, self.root, a, 0, 1, 0, XA_PIXMAP, ctypes.byref(typ),
+                                  ctypes.byref(fmt), ctypes.byref(n), ctypes.byref(after),
+                                  ctypes.byref(data)) != 0 or not data:
+            return 0
+        try:
+            return data[0] if typ.value == XA_PIXMAP and n.value == 1 else 0
+        finally:
+            x11.XFree(data)
+
+    def size(self):
+        scr = x11.XDefaultScreen(self.dpy)
+        return x11.XDisplayWidth(self.dpy, scr), x11.XDisplayHeight(self.dpy, scr)
+
+    def monitors(self):
+        """As GDK has them (it asks RandR too): [(x, y, w, h)], the primary
+        (else the first; None: no RandR)."""
+        if not xrandr:
+            return [], None
+        n = ctypes.c_int()
+        ms = xrandr.XRRGetMonitors(self.dpy, self.root, 1, ctypes.byref(n))
+        if not ms:
+            return [], None
+        try:
+            geo = [(ms[i].x, ms[i].y, ms[i].width, ms[i].height) for i in range(n.value)]
+            primary = next((geo[i] for i in range(n.value) if ms[i].primary), geo[0] if geo else None)
+        finally:
+            xrandr.XRRFreeMonitors(ms)
+        return geo, primary
+
+    def wallpaper_set(self):
+        """A root background someone else set (feh's, xm-wallpaper-fade's)."""
+        if not self.root_has("_XROOTPMAP_ID"):
+            return False
+        mine = self.root_pixmap("_XM_SPLASH_ROOT")
+        return not mine or self.root_pixmap("_XROOTPMAP_ID") != mine
+
+    def set_root_pixmap(self, prop, pixmap):
+        a = x11.XInternAtom(self.dpy, prop.encode(), 0)
+        val = _L(pixmap)
+        x11.XChangeProperty(self.dpy, self.root, a, XA_PIXMAP, 32, 0,   # replace
+                            ctypes.cast(ctypes.byref(val), _P), 1)
+
+    def put_root_picture(self, surface):
+        """surface (cairo RGB24, the screen's size) as the root background:
+        painted on the root window at once, and the one picom draws
+        (_XROOTPMAP_ID), the way feh sets a wallpaper but owned by this
+        connection: it goes when we do. Marked as ours (_XM_SPLASH_ROOT), so
+        the wallpaper still counts as missing. Not over a wallpaper already
+        there. False: not set."""
+        if self.wallpaper_set():
+            return False
+        scr = x11.XDefaultScreen(self.dpy)
+        if x11.XDefaultDepth(self.dpy, scr) != 24:
+            return False
+        surface.flush()
+        w, h = surface.get_width(), surface.get_height()
+        buf = surface.get_data()   # 0x00RRGGBB, 32 bits each: X's ZPixmap at depth 24
+        addr = ctypes.addressof(ctypes.c_char.from_buffer(buf))
+        pm = x11.XCreatePixmap(self.dpy, self.root, w, h, 24)
+        img = x11.XCreateImage(self.dpy, x11.XDefaultVisual(self.dpy, scr), 24, 2, 0, addr,
+                               w, h, 32, surface.get_stride())   # ZPixmap
+        x11.XPutImage(self.dpy, pm, x11.XDefaultGC(self.dpy, scr), img, 0, 0, 0, 0, w, h)
+        x11.XFree(img)   # the struct only: the pixels are cairo's
+        self.set_root_pixmap("_XM_SPLASH_ROOT", pm)
+        self.set_root_pixmap("_XROOTPMAP_ID", pm)
+        x11.XSetWindowBackgroundPixmap(self.dpy, self.root, pm)
+        x11.XClearWindow(self.dpy, self.root)
+        x11.XSync(self.dpy, 0)
+        return True
+
+    def take_root_picture_back(self):
+        """Before the fade out: our picture, if nothing replaced it (no
+        wallpaper yet), is no longer the root background, so the fade shows
+        what is there. Returns when that was (None: nothing to give back)."""
+        mine = self.root_pixmap("_XM_SPLASH_ROOT")
+        if not mine:
+            return None
+        if self.root_pixmap("_XROOTPMAP_ID") == mine:
+            x11.XDeleteProperty(self.dpy, self.root, self.atom("_XROOTPMAP_ID"))
+            x11.XSetWindowBackground(self.dpy, self.root,
+                                     x11.XBlackPixel(self.dpy, x11.XDefaultScreen(self.dpy)))
+        x11.XDeleteProperty(self.dpy, self.root, self.atom("_XM_SPLASH_ROOT"))
+        x11.XSync(self.dpy, 0)
+        return time.monotonic()
 
 
 def installed(name):
@@ -155,7 +297,7 @@ def pending(x):
     left = []
     if not x.root_has("_NET_SUPPORTING_WM_CHECK"):
         left.append("xmonad")
-    if (Path.home() / ".fehbg").exists() and not x.root_has("_XROOTPMAP_ID"):
+    if (Path.home() / ".fehbg").exists() and not x.wallpaper_set():
         left.append("wallpaper")
     if installed("picom") and not x.owned("_NET_WM_CM_S0"):
         left.append("picom")
@@ -206,17 +348,97 @@ def screen_background(shot):
     return ("screen", data)
 
 
+# --- the picture (cairo only: the welcome screen draws it before GTK loads) ---
+
+def load_image(background):
+    """welcome_background's or screen_background's, as a cairo surface."""
+    import cairo
+    if not background:
+        return None
+    try:
+        return (background[0], cairo.ImageSurface.create_from_png(background[1]))
+    except Exception:
+        return None
+
+
+def render_picture(size, monitors, primary, image, caption=None):
+    """The screen's picture (cairo RGB24): image as each monitor's
+    background ('cover') or the whole screen ('screen'), the logo in the
+    middle of the primary monitor, caption (glyph, text) under it.
+    monitors, primary: (x, y, w, h)."""
+    import cairo
+    w, h = size
+    surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
+    cr = cairo.Context(surf)
+    cr.set_source_rgb(0.08, 0.07, 0.1)
+    cr.paint()
+    if image and image[0] == "screen":
+        cr.set_source_surface(image[1], 0, 0)
+        cr.paint()
+    elif image:
+        img = image[1]
+        for gx, gy, gw, gh in monitors:   # each monitor filled, as GDM's 'cover'
+            s = max(gw / img.get_width(), gh / img.get_height())
+            cr.save()
+            cr.rectangle(gx, gy, gw, gh)
+            cr.clip()
+            cr.translate(gx + (gw - img.get_width() * s) / 2, gy + (gh - img.get_height() * s) / 2)
+            cr.scale(s, s)
+            cr.set_source_surface(img, 0, 0)
+            cr.get_source().set_filter(cairo.FILTER_GOOD)
+            cr.paint()
+            cr.restore()
+    gx, gy, gw, gh = primary or (0, 0, w, h)
+    lw = gw * LOGO_WIDTH
+    lh = lw * LOGO_SIZE[1] / LOGO_SIZE[0]
+    layout = None
+    if caption:
+        import gi
+        gi.require_version("Pango", "1.0")
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import GLib, Pango, PangoCairo
+        layout = PangoCairo.create_layout(cr)
+        pt = max(10, round(gh / 60))   # 18 pt at 1080
+        glyph, text = caption
+        layout.set_markup(f'<span font="JetBrainsMono Nerd Font {round(pt * 1.2)}">{glyph}</span>'
+                          f'  {GLib.markup_escape_text(text)}', -1)
+        layout.set_font_description(Pango.FontDescription.from_string(f"Ubuntu Sans {pt}"))
+    gap = lh * 0.2
+    th = layout.get_pixel_size()[1] if layout else 0
+    top = gy + (gh - lh - (gap + th if layout else 0)) / 2
+    left = gx + (gw - lw) / 2
+    cr.save()
+    cr.translate(left, top)
+    cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
+    for (r, g, b), shapes in LOGO:
+        for pts in shapes:
+            cr.move_to(*pts[0])
+            for p in pts[1:]:
+                cr.line_to(*p)
+            cr.close_path()
+        cr.set_source_rgb(r / 255, g / 255, b / 255)
+        cr.fill()
+    cr.restore()
+    if layout:
+        from gi.repository import PangoCairo
+        tw = layout.get_pixel_size()[0]
+        cr.move_to(gx + (gw - tw) / 2, top + lh + gap)
+        cr.set_source_rgba(1, 1, 1, 0.9)
+        PangoCairo.show_layout(cr, layout)
+    return surf
+
+
 # --- the window ---
 
-def splash_window(background, caption=None):
+def splash_window(image, caption=None, on_picture=None, frame=None):
+    """image: load_image's. frame: the picture, if already drawn."""
     import cairo
     import gi
     gi.require_version("Gtk", "3.0")
     gi.require_version("Gdk", "3.0")
-    gi.require_version("PangoCairo", "1.0")
     from gi.repository import GLib
     GLib.set_prgname("xm-splash")   # WM_CLASS xm-splash / Xm-splash
-    from gi.repository import Gdk, Gtk, Pango, PangoCairo
+    from gi.repository import Gdk, Gtk
 
     class Splash:
         def __init__(self):
@@ -231,15 +453,12 @@ def splash_window(background, caption=None):
                 Gdk.Cursor.new_from_name(w.get_display(), "default")))
             screen.connect("size-changed", lambda s: self.fit())
             screen.connect("monitors-changed", lambda s: self.fit())
-            self.image = None
-            if background:
-                try:
-                    self.image = (background[0], cairo.ImageSurface.create_from_png(background[1]))
-                except Exception:
-                    pass
+            self.image = image
             self.alpha = 1.0
             self.frame = None
             self.fit()
+            if frame is not None and (frame.get_width(), frame.get_height()) == self.size:
+                self.frame = frame
             GLib.timeout_add(100, self.keep_on_top)
 
         def composited(self):
@@ -267,72 +486,24 @@ def splash_window(background, caption=None):
 
         def render(self):
             """The whole picture, drawn once: each fade frame only blends it."""
-            w, h = self.size
-            surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
-            cr = cairo.Context(surf)
-            cr.set_source_rgb(0.08, 0.07, 0.1)
-            cr.paint()
             monitors, primary = self.monitors()
-            if self.image and self.image[0] == "screen":
-                cr.set_source_surface(self.image[1], 0, 0)
-                cr.paint()
-            elif self.image:
-                img = self.image[1]
-                for g in monitors:   # each monitor filled, as GDM's 'cover'
-                    s = max(g.width / img.get_width(), g.height / img.get_height())
-                    cr.save()
-                    cr.rectangle(g.x, g.y, g.width, g.height)
-                    cr.clip()
-                    cr.translate(g.x + (g.width - img.get_width() * s) / 2,
-                                 g.y + (g.height - img.get_height() * s) / 2)
-                    cr.scale(s, s)
-                    cr.set_source_surface(img, 0, 0)
-                    cr.get_source().set_filter(cairo.FILTER_GOOD)
-                    cr.paint()
-                    cr.restore()
-            g = primary or Gdk.Rectangle()
-            if not primary:
-                g.x, g.y, g.width, g.height = 0, 0, w, h
-            lw = g.width * LOGO_WIDTH
-            lh = lw * LOGO_SIZE[1] / LOGO_SIZE[0]
-            layout = None
-            if caption:
-                layout = PangoCairo.create_layout(cr)
-                pt = max(10, round(g.height / 60))   # 18 pt at 1080
-                glyph, text = caption
-                layout.set_markup(f'<span font="JetBrainsMono Nerd Font {round(pt * 1.2)}">{glyph}</span>'
-                                  f'  {GLib.markup_escape_text(text)}', -1)
-                layout.set_font_description(Pango.FontDescription.from_string(f"Ubuntu Sans {pt}"))
-            gap = lh * 0.2
-            th = layout.get_pixel_size()[1] if layout else 0
-            top = g.y + (g.height - lh - (gap + th if layout else 0)) / 2
-            left = g.x + (g.width - lw) / 2
-            cr.save()
-            cr.translate(left, top)
-            cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
-            for (r, gr, b), shapes in LOGO:
-                for pts in shapes:
-                    cr.move_to(*pts[0])
-                    for p in pts[1:]:
-                        cr.line_to(*p)
-                    cr.close_path()
-                cr.set_source_rgb(r / 255, gr / 255, b / 255)
-                cr.fill()
-            cr.restore()
-            if layout:
-                tw = layout.get_pixel_size()[0]
-                cr.move_to(g.x + (g.width - tw) / 2, top + lh + gap)
-                cr.set_source_rgba(1, 1, 1, 0.9)
-                PangoCairo.show_layout(cr, layout)
-            return surf
+            return render_picture(self.size, [(g.x, g.y, g.width, g.height) for g in monitors],
+                                  (primary.x, primary.y, primary.width, primary.height)
+                                  if primary else None, self.image, caption)
+
+        def picture(self):
+            if self.frame is None:
+                self.frame = self.render()
+                if on_picture:
+                    on_picture(self.frame)
+            return self.frame
 
         def draw(self, widget, cr):
             cr.set_operator(cairo.OPERATOR_SOURCE)
             cr.set_source_rgba(0, 0, 0, 0)
             cr.paint()
             if self.alpha > 0:
-                if self.frame is None:
-                    self.frame = self.render()
+                self.picture()
                 cr.set_operator(cairo.OPERATOR_OVER)
                 cr.set_source_surface(self.frame, 0, 0)
                 cr.paint_with_alpha(self.alpha)
@@ -340,13 +511,18 @@ def splash_window(background, caption=None):
 
         def show(self, alpha):
             self.alpha = alpha if self.composited() else 1.0
+            self.picture()   # before the window maps: its first frame is the picture
             self.win.show()
 
         def fade(self, to, seconds, done):
             """Blends to `to` (0 clear, 1 shown), easing out, then done()."""
             if not self.composited():
+                # see-through is black without a compositor: shown or gone
                 self.alpha = to
-                self.win.queue_draw()
+                if to > 0:
+                    self.win.queue_draw()
+                else:
+                    self.win.hide()
                 GLib.idle_add(done)
                 return
             start, t0 = self.alpha, None
@@ -373,24 +549,36 @@ def notify(title, body):
 
 def welcome():
     x = X()
-    splash, GLib, Gtk = splash_window(welcome_background())
+    # The picture first, on the root window, before GTK loads (~0.15 s):
+    # the screen shows it at once; the window maps over it, the same.
+    image = load_image(welcome_background())
+    frame = render_picture(x.size(), *x.monitors(), image)
+    x.put_root_picture(frame)
+    splash, GLib, Gtk = splash_window(image, on_picture=x.put_root_picture, frame=frame)
     splash.show(1.0)
     t0, ready = time.monotonic(), None
 
     def check():
-        nonlocal ready
+        nonlocal ready, given_back
         now = time.monotonic()
         if pending(x):
             ready = None
         elif ready is None:
             ready = now
         if (ready is not None and now - ready >= SETTLE_S and now - t0 >= MIN_S) or now - t0 >= MAX_S:
+            given_back = x.take_root_picture_back()
             splash.fade(0.0, FADE_OUT_S, Gtk.main_quit)
             return False
         return True
 
+    given_back = None
     GLib.timeout_add(100, check)
     Gtk.main()
+    if given_back:   # picom and xmobar stop reading it before it is freed (with us)
+        gdk = splash.win.get_display()
+        splash.win.destroy()   # not over the desktop meanwhile, even see-through
+        gdk.sync()
+        time.sleep(max(0.0, FREE_LATE - (time.monotonic() - given_back)))
 
 
 def goodbye(action):
@@ -399,7 +587,8 @@ def goodbye(action):
         shot = subprocess.Popen(["xm-lock-image"], stdout=subprocess.PIPE, text=True)
     except OSError:
         shot = None
-    splash, GLib, Gtk = splash_window(screen_background(shot) if shot else None, (glyph, doing))
+    splash, GLib, Gtk = splash_window(load_image(screen_background(shot) if shot else None),
+                                      (glyph, doing))
     proc = None
 
     def failed(why):
