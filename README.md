@@ -9,6 +9,9 @@ scripts do the rest.
 [Install](#install) · [Keys](#keys) · [Bar](#bar) · [Windows](#windows) ·
 [Scripts](#scripts) · [Tests](#tests) · [First session](#first-session-checks)
 
+The version is in [`VERSION`](VERSION) (also a git tag, `vX.Y.Z`); what each one
+changed is in [`CHANGELOG.md`](CHANGELOG.md).
+
 ## Install
 
 Edit in this repo, never in `~/.config` or `~/.local/bin` directly. Then:

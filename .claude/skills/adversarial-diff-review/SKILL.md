@@ -29,6 +29,23 @@ prompt: the prompts below are self-sufficient either way.
   and ALL refuters stay on the session's model: a refuter's verdict is final, so
   it never runs below the finder it judges.
 
+## Where to start: the last stamp
+
+Every finished review leaves a stamp: an annotated tag `review/YYYY-MM-DD` on
+the commit its fixes left behind, and a record in `.claude/reviews/` (what was
+reviewed, every finding and verdict, what only hardware can confirm). Unless
+the user names another range, review everything since the latest stamp:
+
+```
+last=$(git tag --list 'review/*' --sort=-creatordate | head -1)
+git log --oneline "$last"..HEAD; git diff "$last"   # commits since, plus the working tree
+```
+
+Read that review's record first: its refuted findings are settled (put them
+under "decisions" in COMMON) and its confirmed ones were fixed, so a reviewer
+finding one again means the fix didn't hold. No stamp yet: the whole code, as
+the first review (`2026-12-24`) did.
+
 ## Step 0: fill the shared preamble
 
 Everything every agent must know goes into one `COMMON` block, reused verbatim in
@@ -37,8 +54,9 @@ every reviewer AND refuter prompt:
 ```
 Repo: /home/l/dev/.config (xmonad/ = xmonad.hs, xmobar/, bin/xm-*; config/ =
 other programs' settings; config/system/ = installed with sudo; tests/; hooks/).
-Diff: <`git diff HEAD` + untracked files `git status --short` (the usual case:
-edits stay uncommitted) | `git diff A..B` for commits>; files: <list>.
+Diff: <`git diff review/<last>` (everything since the last stamp, the working
+tree included) + untracked files from `git status --short` | `git diff A..B`
+when the user names a range>; files: <list>.
 Read full files where needed. Run `git status` first.
 The change does: <one or two lines in the user's words>.
 Decisions already taken, do NOT report them as bugs: CLAUDE.md (Keys, Behaviour
@@ -94,6 +112,13 @@ FINDING: <title> [<severity>] in <file:line>
 3. Fix only on the user's go-ahead. Then `python3 -m unittest discover -s tests`
    green, `./install.sh --no-apt` if the user wants it deployed, and leave it
    uncommitted unless asked (CLAUDE.md Workflow).
+4. **Stamp** (when the user asks to commit the fixes): write
+   `.claude/reviews/YYYY-MM-DD.md` like the last one (reviewed range, how it
+   ran, confirmed with severity and where, refuted with the reason, hardware
+   only); bump `VERSION` (fixes only: last number; new keys or features:
+   middle) with a `CHANGELOG.md` entry; commit; then tag that commit
+   `git tag -a review/YYYY-MM-DD` and `git tag -a vX.Y.Z`, each with a
+   one-line message saying the counts. Don't push unless asked.
 
 ## With the Workflow tool (dynamic workflows)
 

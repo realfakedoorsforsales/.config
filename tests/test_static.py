@@ -48,6 +48,15 @@ class Scripts(unittest.TestCase):
         self.assertTrue(uses_pil)
         self.assertIn("python3-pil", install_packages(), f"{uses_pil} import PIL")
 
+    def test_version_and_changelog_agree(self):
+        """VERSION is X.Y.Z, and CHANGELOG.md's newest entry is for it."""
+        version = text("VERSION").strip()
+        self.assertRegex(version, r"^\d+\.\d+\.\d+$")
+        newest = re.search(r"(?m)^## (\S+)", text("CHANGELOG.md"))
+        self.assertTrue(newest, "no entry in CHANGELOG.md")
+        self.assertEqual(newest.group(1), version, "VERSION changed without a CHANGELOG.md entry")
+        self.assertIn('$src/VERSION', text("install.sh"))
+
     def test_install_sh_installs_what_the_tests_need(self):
         for pkg in ("xvfb", "shellcheck"):
             self.assertIn(pkg, install_packages())

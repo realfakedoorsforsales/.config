@@ -239,8 +239,9 @@ if git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
   echo "   pre-push runs tests/run (skip once: git push --no-verify)"
 fi
 
+echo
+echo "Version $(cat "$src/VERSION") (what changed: CHANGELOG.md)."
 cat <<'EOF'
-
 Done. Log out, pick "XMonad" on the login screen (gear icon), log in.
 Wallpaper: put images in ~/Pictures/Wallpapers, then Super+S.
 Shortcuts: Alt+/ (again to close). Net panel: Alt+Ctrl+/. Programs: Super+letter. Keyboard layout: Super+Space (last used first). Window layouts: Alt+Space.

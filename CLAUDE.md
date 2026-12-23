@@ -38,8 +38,10 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   config/ = other programs' settings, config/system/ = files installed with sudo
   (into /etc, and the net panel's root helper into /usr/local/sbin; GDM's
   login-screen file is linked from /etc/gdm3 into /usr/share/gdm/dconf);
-  tests/; hooks/ (git core.hooksPath); .claude/ = Claude's review agents and
-  the adversarial-diff-review skill. A new file goes in one of these.
+  tests/; hooks/ (git core.hooksPath); .claude/ = Claude's review agents, the
+  adversarial-diff-review skill and reviews/ (one record per review). At the
+  top: install.sh, VERSION, CHANGELOG.md, README.md. A new file goes in one
+  of these.
 
 ## Workflow
 - Edit in this repo, never in ~/.config or ~/.local/bin directly.
@@ -49,6 +51,11 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   Before calling a change done, run `python3 -m unittest discover -s tests` and
   name what only real hardware can confirm.
 - Don't commit or push unless asked.
+- Versions: VERSION (X.Y.Z: last for fixes, middle for features or keys, first
+  for big changes) with a CHANGELOG.md entry; when asked to release, commit
+  and tag vX.Y.Z (annotated). A full review ends with a stamp: a record in
+  .claude/reviews/YYYY-MM-DD.md and a review/YYYY-MM-DD tag on the fixed
+  commit; the next review starts from the latest review/* tag.
 - Asked for propositions: give numbered, independent items the user can pick from.
 - Ambiguous target (bar vs window highlight, etc.): ask one question first.
   When changing a visual value, state the old one so a revert is cheap.
