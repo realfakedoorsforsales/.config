@@ -396,6 +396,37 @@ class Media(ScriptCase):
         self.assertIn("No media player", line)
 
 
+class CapsLockPopup(ScriptCase):
+    """xm-xwatch: a pop-up each time Caps Lock turns on or off, none for
+    how it already was when it started."""
+    real = ("xm-xwatch",)
+
+    def setUp(self):
+        super().setUp()
+        self.x = Xvfb(self.sb)
+        self.addCleanup(self.x.stop)
+
+    def popups(self):
+        return [c for c in self.sb.calls() if c.startswith("xm-notify capslock")]
+
+    def test_on_and_off(self):
+        self.sb.run("xdotool", "key", "Caps_Lock")   # on before it starts
+        watch = self.sb.popen("xm-xwatch")
+        self.addCleanup(watch.wait, 5)
+        self.addCleanup(watch.terminate)
+        time.sleep(0.6)
+        self.assertEqual(self.popups(), [], "a pop-up for the state it found")
+        self.sb.run("xdotool", "key", "Caps_Lock")
+        wait_for(lambda: len(self.popups()) == 1, 2, what="the off pop-up")
+        self.sb.run("xdotool", "key", "Caps_Lock")
+        wait_for(lambda: len(self.popups()) == 2, 2, what="the on pop-up")
+        self.assertEqual(self.popups(), ["xm-notify capslock \U000F0632  Caps Lock off",
+                                         "xm-notify capslock \U000F0632  Caps Lock on"])
+        self.sb.run("xdotool", "key", "a")   # other keys: nothing
+        time.sleep(0.5)
+        self.assertEqual(len(self.popups()), 2)
+
+
 class FakeKeyboard:
     """Stands in for xm-kbd's libX11 calls: three layouts, Super held for a
     number of checks, and a second Super+Space press sent while it is held."""

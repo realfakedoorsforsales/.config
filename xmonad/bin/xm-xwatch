@@ -1,8 +1,9 @@
 #!/usr/bin/python3
-"""Watches two things in X that nothing else reports. Started by xm-events.
+"""Watches three things in X that nothing else reports. Started by xm-events.
 
 1. Keyboard layout (gb/by/ru, Super+Space runs xm-kbd): shows a pop-up on every change.
-2. Clipboard: on X11 the copied data lives in the app you copied from, so it
+2. Caps Lock: a pop-up when it turns on or off.
+3. Clipboard: on X11 the copied data lives in the app you copied from, so it
    disappears when that app closes. When the clipboard is left with no owner,
    CopyQ puts the last copied item back (it saved every format at copy time).
 
@@ -17,6 +18,8 @@ RESTORE_PAUSE = 3.0    # don't retry a failed clipboard restore more often
 
 NAMES = {"gb": "English (UK)", "us": "English (US)", "by": "Belarusian", "ru": "Russian"}
 KBD_ICON = "\U000F030C"
+CAPS_ICON = "\U000F0632"   # keyboard caps key
+LOCK_MASK = 0x02           # Caps Lock among XKB's locked modifiers
 
 
 class XkbStateRec(ctypes.Structure):
@@ -74,6 +77,7 @@ def main():
 
     x11.XkbGetState(dpy, XKB_USE_CORE_KBD, ctypes.byref(state))
     group = state.group
+    caps = bool(state.locked_mods & LOCK_MASK)   # as it is now: no pop-up at login
     last_restore = time.monotonic()   # give CopyQ time to start at login
 
     while True:
@@ -86,6 +90,10 @@ def main():
             code = names[group] if group < len(names) else str(group + 1)
             run("xm-notify", "kbdlayout", f"{KBD_ICON}  {code.upper()}",
                 NAMES.get(code, ""))
+
+        if bool(state.locked_mods & LOCK_MASK) != caps:
+            caps = not caps
+            run("xm-notify", "capslock", f"{CAPS_ICON}  Caps Lock {'on' if caps else 'off'}")
 
         if x11.XGetSelectionOwner(dpy, clipboard) == 0:
             now = time.monotonic()

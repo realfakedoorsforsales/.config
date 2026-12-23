@@ -13,7 +13,8 @@
 #                       can't be seen while fullscreen video hides it)
 #   NVIDIA card         sysfs, every 5 s: warns when it stays awake on battery
 #                       for a minute, naming the programs that keep it awake
-#   keyboard layout     xm-xwatch (also keeps the clipboard alive)
+#   keyboard layout,    xm-xwatch (also keeps the clipboard alive)
+#   Caps Lock
 # Started once by xmonad; a lock file keeps it to a single copy.
 set -u
 
@@ -179,5 +180,5 @@ poll() {
 watch_volume &
 watch_network &
 poll &
-xm-xwatch &   # keyboard layout pop-up, clipboard kept after the source app closes
+xm-xwatch &   # keyboard layout and Caps Lock pop-ups, clipboard kept after the source app closes
 wait
