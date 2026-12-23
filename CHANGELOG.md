@@ -6,6 +6,13 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.1.0 — 2026-12-24
+
+- Three-finger swipe on the touchpad: previous / next workspace (fingers
+  left: the next one). `xm-gestures` takes the swipes from X itself
+  (XInput 2.4), so it needs no access to `/dev/input`; a pop-up if it
+  can't have them. The help window shows it with the workspace keys.
+
 ## 1.0.1 — 2026-12-24
 
 - The pre-push hook tests each commit once: a branch and two tags on one

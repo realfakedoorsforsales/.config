@@ -143,6 +143,12 @@ class KeyBindings(unittest.TestCase):
                         self.assertNotRegex(cap, r"[<>]|XF86", "not in KEYCAPS")
                         self.assertLessEqual(len(cap), 6, "too long for a keycap")
 
+    def test_help_window_shows_the_swipe_with_the_workspace_keys(self):
+        """xm-gestures' three-finger swipe isn't a key: sheetLines adds it,
+        fingers right (back) first, as Previous / next."""
+        self.assertIn(("Workspaces", [["\U000F073F"], ["\U000F073E"]], "Previous / next, 3 fingers"),
+                      self.rows())
+
     def test_help_window_puts_modifiers_in_one_order(self):
         order = self.hw["MOD_ORDER"]
         for _, alts, _ in self.rows():

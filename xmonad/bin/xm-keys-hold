@@ -204,6 +204,8 @@ KEYCAPS = {
     "<XF86MonBrightnessUp>": ["Fn", "F5"], "<XF86AudioMicMute>": ["\U000F036D"],
     "<XF86AudioPlay>": ["\U000F040E"], "<XF86AudioPrev>": ["\U000F04AE"],
     "<XF86AudioNext>": ["\U000F04AD"], "<XF86PowerOff>": ["\U000F0425"],
+    # not keys: the touchpad's three-finger swipe (xm-gestures)
+    "<SwipeRight>": ["\U000F073F"], "<SwipeLeft>": ["\U000F073E"],
 }
 
 

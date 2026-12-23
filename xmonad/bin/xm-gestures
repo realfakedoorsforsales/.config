@@ -1,0 +1,186 @@
+#!/usr/bin/python3
+"""Touchpad: a three-finger swipe goes to the previous / next workspace.
+
+Fingers to the left: the next workspace; to the right: the previous one (the
+screen follows your fingers, as natural scrolling does). It presses xmonad's
+own keys, Alt+Ctrl+Right / Left, so a swipe does just what they do (the
+drop-down terminal's hidden workspace skipped, round from 9 to 1).
+
+The X server tells swipes apart itself (libinput, XInput 2.4): this holds a
+passive grab on every swipe (three fingers or more) over the root window, so
+no program gets them, and acts when the fingers come up: DISTANCE pixels
+sideways at least, mostly sideways. Four-finger swipes are taken and ignored;
+two fingers still scroll, pinches still go to programs. Nothing is read from
+/dev/input (no input group); it sleeps until X sends a swipe, no polling.
+
+Started once by xmonad; a lock file keeps it to one copy. It ends with the
+X session (Xlib exits when the connection goes). If the X server can't do
+swipes, or another program holds them, a pop-up says so and it quits.
+"""
+import ctypes
+import fcntl
+import os
+import subprocess
+import sys
+
+DISTANCE = 100   # pixels sideways (as the pointer would have moved), at least
+SIDEWAYS = 1.5   # times more sideways than up or down, at least
+FINGERS = 3
+NEXT, PREV = "ctrl+alt+Right", "ctrl+alt+Left"   # xmonad.hs: M-C-<Right> / M-C-<Left>
+ICON = "\U000F073F"   # gesture-swipe-right
+LOCK = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "xm-gestures.lock")
+
+
+def decide(fingers, dx, dy, cancelled):
+    """The keys a finished swipe presses, or None.
+    dx, dy: how far it went (dx < 0: to the left)."""
+    if cancelled or fingers != FINGERS:
+        return None
+    if abs(dx) < DISTANCE or abs(dx) < SIDEWAYS * abs(dy):
+        return None
+    return NEXT if dx < 0 else PREV
+
+
+# --- XInput 2.4, as libXi 1.8's XInput2.h has it ---------------------------
+
+GENERIC_EVENT = 35
+XI_ALL_MASTER_DEVICES = 1
+XI_GRAB_MODE_ASYNC = 1
+XI_ANY_MODIFIER = 1 << 31
+XI_SWIPE_BEGIN, XI_SWIPE_UPDATE, XI_SWIPE_END = 30, 31, 32
+XI_SWIPE_CANCELLED = 1 << 0
+MASK_LEN = (XI_SWIPE_END >> 3) + 1   # XIMaskLen
+
+_I, _L, _P, _D = ctypes.c_int, ctypes.c_ulong, ctypes.c_void_p, ctypes.c_double
+
+
+class XIModifierState(ctypes.Structure):   # XIGroupState is the same
+    _fields_ = [("base", _I), ("latched", _I), ("locked", _I), ("effective", _I)]
+
+
+class XIGestureSwipeEvent(ctypes.Structure):
+    _fields_ = [("type", _I), ("serial", _L), ("send_event", _I), ("display", _P),
+                ("extension", _I), ("evtype", _I), ("time", _L),
+                ("deviceid", _I), ("sourceid", _I), ("detail", _I),   # detail: fingers
+                ("root", _L), ("event", _L), ("child", _L),
+                ("root_x", _D), ("root_y", _D), ("event_x", _D), ("event_y", _D),
+                ("delta_x", _D), ("delta_y", _D),
+                ("delta_unaccel_x", _D), ("delta_unaccel_y", _D),
+                ("flags", _I), ("mods", XIModifierState), ("group", XIModifierState)]
+
+
+class XGenericEventCookie(ctypes.Structure):
+    _fields_ = [("type", _I), ("serial", _L), ("send_event", _I), ("display", _P),
+                ("extension", _I), ("evtype", _I), ("cookie", ctypes.c_uint), ("data", _P)]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [("type", _I), ("xcookie", XGenericEventCookie), ("pad", ctypes.c_long * 24)]
+
+
+class XIEventMask(ctypes.Structure):
+    _fields_ = [("deviceid", _I), ("mask_len", _I), ("mask", ctypes.POINTER(ctypes.c_ubyte))]
+
+
+class XIGrabModifiers(ctypes.Structure):
+    _fields_ = [("modifiers", _I), ("status", _I)]
+
+
+def libs():
+    x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+    xi = ctypes.cdll.LoadLibrary("libXi.so.6")
+    x11.XOpenDisplay.restype = _P
+    x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x11.XDefaultRootWindow.restype = _L
+    x11.XDefaultRootWindow.argtypes = [_P]
+    x11.XQueryExtension.argtypes = [_P, ctypes.c_char_p] + [ctypes.POINTER(_I)] * 3
+    x11.XNextEvent.argtypes = [_P, ctypes.POINTER(XEvent)]
+    x11.XGetEventData.argtypes = [_P, ctypes.POINTER(XGenericEventCookie)]
+    x11.XFreeEventData.argtypes = [_P, ctypes.POINTER(XGenericEventCookie)]
+    x11.XSync.argtypes = [_P, _I]
+    xi.XIQueryVersion.argtypes = [_P, ctypes.POINTER(_I), ctypes.POINTER(_I)]
+    xi.XIGrabSwipeGestureBegin.restype = _I
+    xi.XIGrabSwipeGestureBegin.argtypes = [_P, _I, _L, _I, _I, _I, ctypes.POINTER(XIEventMask),
+                                           _I, ctypes.POINTER(XIGrabModifiers)]
+    return x11, xi
+
+
+def notify(body):
+    try:
+        subprocess.run(["xm-notify", "-u", "normal", "touchpad", f"{ICON}  Touchpad swipes off", body],
+                       timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    sys.exit(f"xm-gestures: {body}")
+
+
+def grab(x11, xi):
+    """The display, with every swipe over the root window grabbed; XI's opcode."""
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        sys.exit("xm-gestures: cannot open the X display")
+    opcode, event, error = _I(), _I(), _I()
+    if not x11.XQueryExtension(dpy, b"XInputExtension", ctypes.byref(opcode),
+                               ctypes.byref(event), ctypes.byref(error)):
+        notify("The X server has no XInput extension")
+    major, minor = _I(2), _I(4)   # gestures only reach a client that asked for 2.4
+    if xi.XIQueryVersion(dpy, ctypes.byref(major), ctypes.byref(minor)) != 0 or \
+            (major.value, minor.value) < (2, 4):
+        notify(f"The X server has XInput {major.value}.{minor.value}: swipes need 2.4")
+    bits = (ctypes.c_ubyte * MASK_LEN)()
+    for ev in (XI_SWIPE_BEGIN, XI_SWIPE_UPDATE, XI_SWIPE_END):
+        bits[ev >> 3] |= 1 << (ev & 7)
+    mask = XIEventMask(XI_ALL_MASTER_DEVICES, MASK_LEN, bits)
+    mods = XIGrabModifiers(ctypes.c_int(XI_ANY_MODIFIER).value, 0)   # Shift held or not
+    failed = xi.XIGrabSwipeGestureBegin(dpy, XI_ALL_MASTER_DEVICES, x11.XDefaultRootWindow(dpy),
+                                        XI_GRAB_MODE_ASYNC, XI_GRAB_MODE_ASYNC, False,
+                                        ctypes.byref(mask), 1, ctypes.byref(mods))
+    x11.XSync(dpy, 0)
+    if failed:
+        notify("Another program holds the touchpad's swipes")
+    return dpy, opcode.value
+
+
+def press(keys):
+    try:   # --clearmodifiers: Shift held while swiping doesn't turn it into Alt+Ctrl+Shift
+        subprocess.run(["xdotool", "key", "--clearmodifiers", keys], timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def main():
+    lock = open(LOCK, "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return   # one copy runs already
+    x11, xi = libs()
+    dpy, opcode = grab(x11, xi)
+    ev = XEvent()
+    cookie = ctypes.pointer(ev.xcookie)
+    dx = dy = 0.0
+    while True:
+        x11.XNextEvent(dpy, ctypes.byref(ev))   # sleeps until X sends something
+        if ev.type != GENERIC_EVENT or ev.xcookie.extension != opcode:
+            continue
+        if not x11.XGetEventData(dpy, cookie):
+            continue
+        try:
+            kind = ev.xcookie.evtype
+            if kind not in (XI_SWIPE_BEGIN, XI_SWIPE_UPDATE, XI_SWIPE_END):
+                continue
+            e = ctypes.cast(ev.xcookie.data, ctypes.POINTER(XIGestureSwipeEvent)).contents
+            if kind == XI_SWIPE_BEGIN:
+                dx = dy = 0.0
+            dx += e.delta_x
+            dy += e.delta_y
+            if kind == XI_SWIPE_END:
+                keys = decide(e.detail, dx, dy, bool(e.flags & XI_SWIPE_CANCELLED))
+                if keys:
+                    press(keys)
+        finally:
+            x11.XFreeEventData(dpy, cookie)
+
+
+if __name__ == "__main__":
+    main()

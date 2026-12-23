@@ -715,6 +715,97 @@ class ClipboardRestore(ScriptCase):
         wait_for(lambda: len(self.restores()) > 3, 2, what="a try after the next loss")
 
 
+def load_gestures():
+    loader = importlib.machinery.SourceFileLoader("xm_gestures", str(BIN / "xm-gestures"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+class SwipeDecision(unittest.TestCase):
+    """xm-gestures: which finished swipes switch workspace, and which way.
+    Xvfb has no touchpad: real swipes only on the laptop."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.g = load_gestures()
+
+    def test_fingers_left_next_right_previous(self):
+        self.assertEqual(self.g.decide(3, -150, 10, False), "ctrl+alt+Right")
+        self.assertEqual(self.g.decide(3, 150, -10, False), "ctrl+alt+Left")
+
+    def test_the_keys_are_xmonads(self):
+        src = (REPO / "xmonad" / "xmonad.hs").read_text()
+        self.assertIn('("M-C-<Right>",   addName "Previous / next workspace"     (moveTo Next real))', src)
+        self.assertIn('("M-C-<Left>",    addName "Previous / next workspace"     (moveTo Prev real))', src)
+        self.assertIn('spawnOnce "xm-gestures"', src)
+
+    def test_ignored(self):
+        for fingers, dx, dy, cancelled, why in (
+                (3, -60, 0, False, "too short"),
+                (3, -150, -120, False, "too far up or down"),
+                (3, 0, -300, False, "straight up"),
+                (4, -300, 0, False, "four fingers"),
+                (3, -300, 0, True, "cancelled")):
+            with self.subTest(why):
+                self.assertIsNone(self.g.decide(fingers, dx, dy, cancelled))
+
+    def test_event_struct_has_libxis_layout(self):
+        """XIGestureSwipeEvent as libXi 1.8's XInput2.h has it (x86-64):
+        the finger count before the windows, the deltas after the positions."""
+        e = self.g.XIGestureSwipeEvent
+        self.assertEqual((e.detail.offset, e.delta_x.offset, e.delta_y.offset, e.flags.offset),
+                         (56, 120, 128, 152))
+        self.assertEqual(self.g.XGenericEventCookie.data.offset, 48)
+
+
+class Gestures(ScriptCase):
+    """xm-gestures in Xvfb: it holds the swipe grab, one copy at a time, a
+    pop-up when another program holds it, and it ends with the X session."""
+    real = ("xm-gestures",)
+
+    def setUp(self):
+        super().setUp()
+        self.x = Xvfb(self.sb)
+        self.addCleanup(self.x.stop)
+
+    def start(self, **env):
+        proc = subprocess.Popen(["xm-gestures"], env={**self.sb.env, **env}, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait(5)))
+        return proc
+
+    def popups(self):
+        return [c for c in self.sb.calls() if c.startswith("xm-notify")]
+
+    def test_holds_the_swipes(self):
+        first = self.start()
+        time.sleep(0.8)
+        self.assertIsNone(first.poll(), "xm-gestures stopped")
+        self.assertEqual(self.popups(), [])
+        other = Path(self.sb.root) / "other-run"   # its own lock: a second program
+        other.mkdir()
+        second = self.start(XDG_RUNTIME_DIR=str(other))
+        self.assertEqual(second.wait(10), 1)
+        self.assertEqual(self.popups(), ["xm-notify -u normal touchpad \U000F073F  Touchpad swipes off "
+                                         "Another program holds the touchpad's swipes"])
+        self.assertIsNone(first.poll(), "the first copy stopped")
+
+    def test_one_copy(self):
+        first = self.start()
+        time.sleep(0.8)
+        second = self.start()
+        self.assertEqual(second.wait(10), 0)
+        self.assertEqual(self.popups(), [], "the second copy took the grab for another program")
+        self.assertIsNone(first.poll())
+
+    def test_ends_with_the_x_session(self):
+        proc = self.start()
+        time.sleep(0.8)
+        self.x.stop()
+        proc.wait(5)
+
+
 class FakeKeyboard:
     """Stands in for xm-kbd's libX11 calls: three layouts, Super held for a
     number of checks, and a second Super+Space press sent while it is held."""

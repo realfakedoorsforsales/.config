@@ -30,7 +30,7 @@ import qualified Data.Map as M
 import qualified Data.Set as S
 import Control.Monad (filterM, unless, when)
 import Data.Char (toLower, toUpper)
-import Data.List (find, isSuffixOf)
+import Data.List (find, isPrefixOf, isSuffixOf)
 import Data.Maybe (fromMaybe)
 import Data.Monoid (All (..))
 import System.Directory (renameFile)
@@ -205,7 +205,7 @@ showSheet :: String -> [((KeyMask, KeySym), NamedAction)] -> X ()
 showSheet viewer ks = do
   dir <- io $ fromMaybe "/tmp" <$> lookupEnv "XDG_RUNTIME_DIR"
   let file = dir ++ "/xmonad-keys.txt"
-  io $ writeFile file (unlines (map pretty (showKm ks)))
+  io $ writeFile file (unlines (map pretty (sheetLines ks)))
   spawn (viewer ++ " " ++ file)
   where
     -- "M1-S-c   Close window" -> "Alt+Shift+c            Close window"
@@ -219,6 +219,19 @@ showSheet viewer ks = do
     keyName ('S':'-':r)     = "Shift+" ++ keyName r
     keyName ('C':'-':r)     = "Ctrl+"  ++ keyName r
     keyName k               = k
+
+-- The cheat sheet's lines: the keys (showKm), and after the workspace keys
+-- the touchpad's three-finger swipe (xm-gestures), which isn't a key: its
+-- names are drawn by KEYCAPS in xm-keys-hold. Fingers to the right: back.
+sheetLines :: [((KeyMask, KeySym), NamedAction)] -> [String]
+sheetLines = go . showKm
+  where
+    go (h : rest)
+      | "Workspaces:" `isSuffixOf` h = let (ws, more) = break heading rest in h : ws ++ swipes ++ more
+      | otherwise = h : go rest
+    go [] = []
+    heading = isPrefixOf ">>" . dropWhile (== '\n')
+    swipes = [k ++ "  Previous / next, 3 fingers" | k <- ["<SwipeRight>", "<SwipeLeft>"]]
 
 ------------------------------------------------------------------------
 -- Drop-down terminal (Alt+`): a floating Terminator over any workspace.
@@ -423,6 +436,7 @@ myStartupHook = do
   spawnOnce "picom -b --config ~/.config/picom/picom.conf"
   spawnOnce "dunst"
   spawnOnce "xm-events"
+  spawnOnce "xm-gestures"   -- three-finger swipe: previous / next workspace
   -- frosted new windows: on every start and restart (Alt+Q), not once, so a
   -- watcher that died comes back; a second copy sees the first and exits
   spawn "xm-loading"
