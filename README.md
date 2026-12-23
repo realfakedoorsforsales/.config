@@ -152,7 +152,7 @@ python3 tests/shoot_help.py
 - Terminator and Claude ask for fullscreen when they open; here they tile.
   Video and browsers still go fullscreen: the window grows out of its tile to the whole
   screen and shrinks back into it, evenly (0.25 s), showing its old picture until it
-  gets there, then the new one at once. Experimental: frosted meanwhile, like a window
+  gets there, then the new one at once. Frosted meanwhile, like a window
   that opens, clearing by 0.55 s, so the browser redrawing the page in steps (white
   strips round it for ~0.45 s) happens under the frost (picom; other tiles changing
   size don't animate, apart from a layout change's zoom).

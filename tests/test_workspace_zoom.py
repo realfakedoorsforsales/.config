@@ -38,7 +38,7 @@ class Settings(unittest.TestCase):
         self.assertEqual(re.findall(r"triggers = (.*);", block), ['[ "show" ]', '[ "geometry" ]'])
         show, geometry = block.split("}, {", 1)
         self.assertNotRegex(show, r"(?m)^\s*opacity\s*=", "0.90-0.99 is frost: a fade would flash it")
-        # fullscreen's frost (experimental): in the band and out, never below
+        # fullscreen's frost: in the band and out, never below
         # it (see-through) nor at 1 part-way (a flash of the sharp picture)
         self.assertIn('opacity = "var-frost-in + var-frost-out";', geometry)
         self.assertIn('start = "1 - 0.01 * var-old";', geometry)   # 0.99: none
