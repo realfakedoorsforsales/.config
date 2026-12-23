@@ -225,7 +225,12 @@ class ProcessNames(unittest.TestCase):
             "import ctypes, sys; ctypes.CDLL(None).prctl(15, 'приложение'.encode(), 0, 0, 0); "
             "sys.stdout.write('ok\\n'); sys.stdout.flush(); sys.stdin.read()")],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-        self.addCleanup(child.kill)
+        def stop():
+            child.kill()
+            child.wait(5)
+            child.stdin.close()
+            child.stdout.close()
+        self.addCleanup(stop)
         self.assertEqual(child.stdout.readline().strip(), "ok")
         comm = Path(f"/proc/{child.pid}/comm").read_bytes()
         with self.assertRaises(UnicodeDecodeError):   # the trap is really set

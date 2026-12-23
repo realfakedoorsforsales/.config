@@ -6,6 +6,12 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.0.1 — 2026-12-24
+
+- The pre-push hook tests each commit once: a branch and two tags on one
+  commit ran the tests three times (an annotated tag's sha is the tag's own).
+- A test left its child process running (a warning in the output).
+
 ## 1.0.0 — 2026-12-24
 
 The first version: the setup as it stood after its first full review (eight

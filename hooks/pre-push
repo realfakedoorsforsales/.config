@@ -9,10 +9,13 @@ set -euo pipefail
 top=$(git rev-parse --show-toplevel)
 zero=0000000000000000000000000000000000000000
 
-# stdin: <local ref> <local sha> <remote ref> <remote sha>, one line per ref
+# stdin: <local ref> <local sha> <remote ref> <remote sha>, one line per ref.
+# Each commit once: an annotated tag's sha is the tag's own, not its commit's
+# (a branch and two tags on one commit ran the tests three times).
 shas=()
 while read -r _ sha _ _; do
   [[ $sha == "$zero" ]] && continue   # deleting a remote branch: nothing to test
+  sha=$(git rev-parse --verify -q "$sha^{commit}") || continue   # a tag on no commit
   [[ " ${shas[*]} " == *" $sha "* ]] || shas+=("$sha")
 done
 

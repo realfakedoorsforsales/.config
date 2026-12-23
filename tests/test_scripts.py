@@ -161,6 +161,37 @@ class TestRunner(unittest.TestCase):
         self.assertIn("FAILED in test_b_broken (2 tests", r.stderr)   # both good ones ran
 
 
+class PrePush(unittest.TestCase):
+    """hooks/pre-push, in a throwaway repo whose tests/run only logs."""
+
+    def test_each_commit_is_tested_once(self):
+        """A branch and two annotated tags on one commit ran the tests three
+        times (a tag's sha is its own, not its commit's)."""
+        d = Path(tempfile.mkdtemp(prefix="xm-test-push-"))
+        self.addCleanup(shutil.rmtree, d)
+        git = lambda *a: subprocess.run(["git", "-C", str(d), *a], check=True, capture_output=True, text=True).stdout
+        log = d.parent / (d.name + ".log")
+        self.addCleanup(log.unlink, missing_ok=True)
+        (d / "tests").mkdir()
+        run = d / "tests/run"
+        run.write_text(f'#!/bin/sh\ngit -C "$(dirname "$0")" rev-parse HEAD >>"{log}"\n')
+        run.chmod(0o755)
+        git("init", "-q")
+        git("add", ".")
+        git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "one")
+        for tag in ("v1", "review/x"):
+            git("-c", "user.name=t", "-c", "user.email=t@t", "tag", "-a", tag, "-m", tag)
+        head = git("rev-parse", "HEAD").strip()
+        zero = "0" * 40
+        stdin = "".join(f"refs/{r} {git('rev-parse', r).strip()} refs/{r} {zero}\n"
+                        for r in ("heads/" + git("branch", "--show-current").strip(), "tags/v1", "tags/review/x"))
+        env = {**os.environ, "XDG_CACHE_HOME": str(d / "cache")}
+        r = subprocess.run([str(REPO / "hooks/pre-push"), "origin", "url"], cwd=d, input=stdin,
+                           env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(log.read_text().split(), [head])
+
+
 class Bar(ScriptCase):
     """Fullscreen video hides the bar and tray windows without stopping
     them; they come back after (xmonad runs these, see test_xmonad)."""
