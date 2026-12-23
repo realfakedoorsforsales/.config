@@ -38,7 +38,8 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   config/ = other programs' settings, config/system/ = files installed with sudo
   (into /etc, and the net panel's root helper into /usr/local/sbin; GDM's
   login-screen file is linked from /etc/gdm3 into /usr/share/gdm/dconf);
-  tests/; hooks/ (git core.hooksPath). A new file goes in one of these.
+  tests/; hooks/ (git core.hooksPath); .claude/ = Claude's review agents and
+  the adversarial-diff-review skill. A new file goes in one of these.
 
 ## Workflow
 - Edit in this repo, never in ~/.config or ~/.local/bin directly.
