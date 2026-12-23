@@ -11,7 +11,7 @@ field() { sed -n "s/^ *$1: *//p" <<<"$info" | head -1; }
 state=$(field state)
 pct=$(field percentage); pct=${pct%\%}; pct=${pct%%.*}
 rate=$(field energy-rate)
-health=$(field capacity); health=${health%%.*}
+health=$(field capacity); health=${health%\%}; health=${health%%.*}   # "86.96%" or "100%"
 remaining=$(field 'time to empty'); [[ -n $remaining ]] && remaining="$remaining until empty"
 [[ -z $remaining ]] && remaining=$(field 'time to full') && [[ -n $remaining ]] && remaining="$remaining until full"
 

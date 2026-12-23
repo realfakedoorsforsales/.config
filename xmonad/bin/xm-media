@@ -18,18 +18,21 @@ fi
 
 # The player takes a moment to switch tracks and report its new state.
 sleep 0.3
-# dunst reads pop-up text as markup: a title with & or < must be escaped
-# (\& is a literal &: bash 5.2 reads a bare & in the replacement as the match)
+# dunst reads a pop-up's body as markup, so a title with < must be escaped
+# there; the summary (title line) it escapes itself: escaped twice, "&"
+# showed as "&amp;". (\& is a literal &: bash 5.2 reads a bare & in the
+# replacement as the match)
 esc() { local s=${1//&/\&amp;}; s=${s//</\&lt;}; printf '%s' "${s//>/\&gt;}"; }
 status=$(playerctl status 2>/dev/null)
 artist=$(playerctl metadata artist 2>/dev/null)
 title=$(playerctl metadata title 2>/dev/null)
 player=$(playerctl metadata --format '{{playerName}}' 2>/dev/null)
-track=$(esc "${artist:+$artist – }$title")
-player=$(esc "${player^}")   # "firefox" -> "Firefox"
+track="${artist:+$artist – }$title"
+player=$(esc "${player^}")   # "firefox" -> "Firefox"; always the body
 
 case $status in
   Playing) xm-notify media "$play  ${track:-Playing}" "$player" ;;
-  Paused)  xm-notify media "$pause  Paused" "${track:-$player}" ;;
+  Paused)  if [[ -n $track ]]; then xm-notify media "$pause  Paused" "$(esc "$track")"
+           else xm-notify media "$pause  Paused" "$player"; fi ;;
   *)       xm-notify media "$pause  Stopped" "$player" ;;
 esac

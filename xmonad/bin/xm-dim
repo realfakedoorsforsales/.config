@@ -13,8 +13,10 @@ dim_to=10%
 
 # Players that show video: browsers and video players. Music players
 # (Spotify, Rhythmbox...) playing don't keep the screen on: walk away with
-# music on and the laptop still dims and locks.
-video_players='^(firefox|librewolf|chromium|chrome|brave|vivaldi|opera|mpv|vlc|celluloid|totem|smplayer|haruna|kodi)'
+# music on and the laptop still dims and locks. Matched against any dotted
+# part of the MPRIS name: GNOME's Video Player is org.gnome.Showtime (its
+# short name is just "org"), Celluloid io.github.celluloid_player.Celluloid.
+video_players='(^|\.)(firefox|librewolf|chromium|chrome|brave|vivaldi|opera|mpv|vlc|celluloid|totem|showtime|smplayer|haruna|kodi)'
 
 # The window really covers a whole monitor. The fullscreen flag alone isn't
 # enough: Claude and Terminator ask for fullscreen and keep the flag while
@@ -34,7 +36,7 @@ covers_monitor() { # window id
 
 media_active() {
   # Browsers and video players report playback over MPRIS.
-  playerctl -a status -f '{{playerName}} {{status}}' 2>/dev/null |
+  playerctl -a status -f '{{playerInstance}} {{status}}' 2>/dev/null |
     awk -v re="$video_players" '$2 == "Playing" && tolower($1) ~ re { found = 1 } END { exit !found }' &&
     return 0
   # Fullscreen focused window (games, presentations, players without MPRIS).
@@ -60,17 +62,23 @@ fade_to() { # target-percent
 
 case ${1:-} in
   toggle)
+    # One at a time: a second press (or a held key's repeat) during the fade
+    # would restore, then the fade carried on down and the old brightness
+    # was lost.
+    exec 8>"$run/xm-dim.lock"
+    flock -n 8 || exit 0
     touch "$quiet"
     if [[ -f $saved ]]; then
       brightnessctl -q -c backlight set "$(cat "$saved")"
       rm -f "$saved"
       xm-notify dim $'\U000F00DF  Dim off'
     else
-      brightnessctl -c backlight get >"$saved"
+      b=$(brightnessctl -c backlight get)
+      echo "$b" >"$saved"
       fade_to "$dim_to"
       xm-notify dim $'\U000F00DE  Screen dimmed' 'Alt+Z to restore'
     fi
-    (sleep 1.5; rm -f "$quiet") & ;;
+    (sleep 1.5; rm -f "$quiet") 8>&- & ;;
 
   idle)
     if media_active; then

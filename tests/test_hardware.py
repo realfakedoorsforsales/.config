@@ -5,7 +5,10 @@ the clock's calendar. Their programs are stubs, and /sys is a fake tree
 import calendar
 import datetime
 import json
+import os
 import re
+import signal
+import time
 import unittest
 from pathlib import Path
 
@@ -60,7 +63,7 @@ UPOWER = LOG_STUB + """case "$1" in
       echo "    state:               $XM_STATE"
       echo "    energy-rate:         ${XM_RATE:-0 W}"
       echo "    percentage:          $XM_PCT%"
-      echo "    capacity:            91.2345%"
+      echo "    capacity:            ${XM_CAP:-91.2345}%"
       [ -n "$XM_LEFT" ] && echo "    time to empty:       $XM_LEFT"
       [ -n "$XM_FULL" ] && echo "    time to full:        $XM_FULL"
       echo "  History (rate):" ;;
@@ -106,6 +109,11 @@ class Battery(Case):
     def test_no_battery(self):
         log = self.battery(NOBAT="1")
         self.assertIn("No battery found", log)
+
+    def test_a_new_battery_at_full_health(self):
+        # upower prints a whole capacity with no decimals: "100%" became "100%%"
+        log = self.battery(STATE="discharging", PCT="90", CAP="100")
+        self.assertIn("Health: 100% of original capacity", log)
 
 
 BRIGHTNESSCTL = LOG_STUB + """case "$*" in
@@ -367,17 +375,26 @@ class Display(Case):
                 ("External only", "xrandr --output HDMI-1 --auto --primary --output eDP-1 --off --output DP-1 --off"),
                 ("right of", "xrandr --output eDP-1 --auto --primary --output HDMI-1 --auto --right-of eDP-1"),
                 ("left of", "xrandr --output eDP-1 --auto --primary --output HDMI-1 --auto --left-of eDP-1"),
-                ("above", "xrandr --output eDP-1 --auto --primary --output HDMI-1 --auto --above eDP-1"),
-                ("Mirror", "autorandr --load common")):
+                ("above", "xrandr --output eDP-1 --auto --primary --output HDMI-1 --auto --above eDP-1")):
             with self.subTest(choice=choice):
                 self.sb.clear_calls()
                 self.assertEqual(self.pick(choice).returncode, 0)
                 self.assertEqual(self.changes(), [cmd])
-                wait_for(lambda: "postswitch" in self.sb.calls(), what="the postswitch hook")
+                # with the entry, for its pop-up
+                hook = wait_for(lambda: [c for c in self.sb.calls() if c.startswith("postswitch")],
+                                what="the postswitch hook")
+                self.assertIn(choice, hook[0])
 
-    def test_profile(self):
-        self.pick("Profile: home")
-        self.assertEqual(self.changes(), ["autorandr --load home"])   # autorandr runs postswitch itself
+    def test_mirror_and_profiles_leave_postswitch_to_autorandr(self):
+        # it ran twice for Mirror: two bar restarts racing
+        for choice, cmd in (("Mirror", "autorandr --load common"), ("Profile: home", "autorandr --load home")):
+            with self.subTest(choice=choice):
+                self.sb.clear_calls()
+                self.pick(choice)
+                self.assertEqual(self.changes(), [cmd])
+                time.sleep(0.3)
+                self.assertNotIn("postswitch", " ".join(self.sb.calls()))
+
 
     def test_save_a_profile(self):
         self.pick("Save current", XM_NAME="desk")
@@ -389,6 +406,31 @@ class Display(Case):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.changes(), [])
         self.assertIn("Use letters, digits", self.popups()[-1])
+
+
+class Postswitch(Case):
+    """After every layout change: a pop-up saying which (the rule: every
+    change pops up), then the wallpaper, night light, tray and bar."""
+
+    def switch(self, *args, profile=None):
+        if profile:
+            self.sb.env["AUTORANDR_CURRENT_PROFILE"] = profile
+        self.sb.run(Path(__file__).resolve().parent.parent / "config/autorandr/postswitch", *args)
+        return self.popups()
+
+    def test_from_the_menu(self):
+        (p,) = self.switch("Laptop screen only")
+        self.assertIn("Display layout Laptop screen only", p)
+        self.assertIn("xm-wallpaper restore", self.sb.calls())
+        self.assertIn("xmonad --restart", self.sb.calls())
+
+    def test_autorandr_on_plug_in(self):
+        (p,) = self.switch(profile="home")
+        self.assertIn("Profile: home", p)
+
+    def test_mirror(self):
+        (p,) = self.switch(profile="common")
+        self.assertIn("Mirror", p)
 
 
 class Screenshot(Case):
@@ -444,6 +486,15 @@ class UsbDrives(Case):
 
     def drives(self, *disks):
         self.json.write_text(json.dumps({"blockdevices": [NVME, *disks]}))
+
+    def test_an_empty_card_reader_shows_nothing(self):
+        # a USB disk with no filesystem (no card in, a blank disk): the icon
+        # stayed, and its menu had nothing to act on
+        empty = {"name": "/dev/sdc", "tran": "usb", "fstype": None, "size": "0B", "model": "Reader"}
+        self.drives(empty)
+        self.assertEqual(visible(self.sb.run("xm-usb-menu", "bar").stdout), "")
+        self.drives(STICK, empty)
+        self.assertEqual(visible(self.sb.run("xm-usb-menu", "bar").stdout), "\U000F129E  ")
 
     def test_bar(self):
         for disks, shown in (((), ""), ((STICK,), "\U000F129E  "), ((STICK, CARD), "\U000F129E 2  ")):
@@ -533,6 +584,185 @@ class Calendar(Case):
         self.assertEqual(red, weekend)
         shown = [visible(line) for line in log.splitlines()[1:] if not line.startswith("xm-")]
         self.assertEqual(shown, [" ".join(f"{d:2d}" if d else "  " for d in w) for w in weeks])
+
+
+# xm-events' listeners: pactl follows a file the test appends events to,
+# wpctl answers from files, bluetoothctl lists connected devices from a file
+EV_PACTL = LOG_STUB + '[ "$1" = subscribe ] && exec tail -n +1 -f "$XM_TEST_LOG.pactl"\nexit 0\n'
+EV_WPCTL = LOG_STUB + """case "$*" in
+  *SOURCE*) cat "$XM_TEST_LOG.mic" ;;
+  *) cat "$XM_TEST_LOG.sink" ;;
+esac
+"""
+EV_NMCLI = LOG_STUB + 'case "$*" in monitor) exec sleep 1000 ;; esac\nexit 0\n'
+EV_BLUETOOTHCTL = LOG_STUB + 'case "$*" in "devices Connected") cat "$XM_TEST_LOG.bt" 2>/dev/null ;; esac\nexit 0\n'
+
+
+class Events(Case):
+    """xm-events, the listener for changes made elsewhere, on a fake /sys
+    with quick ticks: what it shows for each change, and when it stays quiet."""
+    real = ("xm-events",)
+
+    def setUp(self):
+        super().setUp()
+        self.write("class/backlight/amdgpu_bl1/brightness", 100)
+        self.write("class/leds/asus::kbd_backlight/brightness", 1)
+        self.write("class/power_supply/BAT0/capacity", 80)
+        self.ac = self.write("class/power_supply/AC0/online", 1)
+        self.write("class/hwmon/hwmon3/name", "k10temp")
+        self.write("class/hwmon/hwmon3/temp1_input", 50000)
+        self.write("class/rfkill/rfkill0/type", "bluetooth")
+        self.write("class/rfkill/rfkill0/soft", 0)
+        self.write("class/rfkill/rfkill0/hard", 0)
+        self.write("firmware/acpi/platform_profile", "balanced")
+        self.sb.env["XM_EVENTS_TICK"] = "0.04"
+        self.sb.stub("pactl", EV_PACTL)
+        self.sb.stub("wpctl", EV_WPCTL)
+        self.sb.stub("nmcli", EV_NMCLI)
+        self.sb.stub("bluetoothctl", EV_BLUETOOTHCTL)
+        self.file("pactl", "")
+        self.file("sink", "Volume: 0.40")
+        self.file("mic", "Volume: 1.00")
+
+    def file(self, name, text):
+        Path(f"{self.sb.log}.{name}").write_text(text + "\n" if text else "")
+
+    def nvidia(self, status):
+        self.write("bus/pci/devices/0000:01:00.0/vendor", "0x10de")
+        self.write("bus/pci/devices/0000:01:00.0/class", "0x030200")
+        return self.write("bus/pci/devices/0000:01:00.0/power/runtime_status", status)
+
+    def start(self):
+        proc = self.sb.popen("xm-events", start_new_session=True)
+
+        def stop():
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            proc.wait(5)
+        self.addCleanup(stop)
+        time.sleep(0.6)   # past reading the first values
+        self.assertIsNone(proc.poll(), "xm-events stopped")
+        return proc
+
+    def wait_call(self, text, what=None):
+        return wait_for(lambda: any(text in c for c in self.sb.calls()), what=what or text)
+
+    def calls_with(self, text):
+        return [c for c in self.sb.calls() if text in c]
+
+    def test_charger_out_and_in(self):
+        self.start()
+        self.ac.write_text("0\n")
+        self.wait_call("xm-power charger off")
+        self.assertEqual(self.calls_with("xm-power charger on"), [])
+        self.ac.write_text("1\n")
+        self.wait_call("xm-power charger on")
+
+    def test_battery_low_then_critical_once_each(self):
+        self.ac.write_text("0\n")
+        self.start()
+        self.write("class/power_supply/BAT0/capacity", 14)
+        self.wait_call("Battery low")
+        self.write("class/power_supply/BAT0/capacity", 4)
+        self.wait_call("Battery critical")
+        time.sleep(0.6)
+        self.assertEqual(len(self.calls_with("Battery low")), 1)
+        self.assertEqual(len(self.calls_with("Battery critical")), 1)
+        self.assertTrue(any("-u critical" in c for c in self.calls_with("Battery critical")))
+
+    def test_no_battery_warning_while_charging(self):
+        self.start()
+        self.write("class/power_supply/BAT0/capacity", 4)
+        time.sleep(0.8)
+        self.assertEqual(self.calls_with("Battery"), [])
+
+    def test_brightness_and_keyboard_light(self):
+        self.start()
+        self.write("class/backlight/amdgpu_bl1/brightness", 120)
+        self.wait_call("xm-brightness notify")
+        self.write("class/leds/asus::kbd_backlight/brightness", 2)
+        self.wait_call("xm-kbdlight notify")
+
+    def test_no_brightness_popups_while_dim_fades(self):
+        (self.sb.run_dir / "xm-dim.quiet").touch()
+        self.start()
+        self.write("class/backlight/amdgpu_bl1/brightness", 20)
+        time.sleep(0.5)
+        self.assertEqual(self.calls_with("xm-brightness"), [])
+
+    def test_runs_without_an_nvidia_card(self):
+        # no card on the PCI bus: the loop died on its first check (set -u)
+        self.start()
+        time.sleep(0.5)   # past a few 5-tick checks
+        self.write("class/backlight/amdgpu_bl1/brightness", 70)
+        self.wait_call("xm-brightness notify", "the loop still running")
+
+    def test_nvidia_awake_on_battery_warns_once(self):
+        nv = self.nvidia("suspended")
+        self.ac.write_text("0\n")
+        self.start()
+        nv.write_text("active\n")
+        wait_for(lambda: self.calls_with("NVIDIA card awake"), timeout=8, what="the NVIDIA warning")
+        time.sleep(0.5)
+        self.assertEqual(len(self.calls_with("NVIDIA card awake")), 1)
+
+    def test_cpu_hot(self):
+        self.start()
+        self.write("class/hwmon/hwmon3/temp1_input", 91000)
+        self.wait_call("CPU at 91")
+
+    def test_bluetooth_device_connects_and_goes(self):
+        self.start()
+        self.file("bt", "Device AA:BB:CC:DD:EE:FF My Headset")
+        self.wait_call("Connected My Headset")
+        self.file("bt", "")
+        self.wait_call("Disconnected My Headset")
+
+    def test_bluetooth_switched_off_and_on_elsewhere(self):
+        self.start()
+        self.write("class/rfkill/rfkill0/soft", 1)
+        self.wait_call("xm-bt notify off")
+        self.write("class/rfkill/rfkill0/soft", 0)
+        self.wait_call("xm-bt notify on")
+
+    def test_power_profile_changed_elsewhere(self):
+        self.start()
+        self.write("firmware/acpi/platform_profile", "quiet")
+        self.wait_call("xm-power notify")
+
+    def test_charger_change_has_one_popup_not_two(self):
+        self.start()
+        self.ac.write_text("0\n")
+        self.write("firmware/acpi/platform_profile", "quiet")   # what the charger's profile does
+        self.wait_call("xm-power charger off")
+        time.sleep(0.5)
+        self.assertEqual(self.calls_with("xm-power notify"), [])
+
+    def test_microphone_muted_elsewhere(self):
+        self.start()
+        self.file("mic", "Volume: 1.00 [MUTED]")
+        with open(f"{self.sb.log}.pactl", "a") as f:
+            f.write("Event 'change' on source #52\n")
+        self.wait_call("xm-volume micnotify")
+        self.assertEqual(self.calls_with("xm-volume notify"), [], "the volume didn't change")
+
+    def test_volume_changed_elsewhere(self):
+        self.start()
+        self.file("sink", "Volume: 0.55")
+        with open(f"{self.sb.log}.pactl", "a") as f:
+            f.write("Event 'change' on sink #51\n")
+        self.wait_call("xm-volume notify")
+        self.assertEqual(self.calls_with("micnotify"), [])
+
+    def test_a_stopped_copy_leaves_the_lock_free(self):
+        """Its listeners (pactl here) outlived it and kept the lock: a copy
+        started again quit at once, silently."""
+        first = self.start()
+        os.kill(first.pid, signal.SIGTERM)   # the main process only, as pkill does
+        first.wait(5)
+        self.start()   # asserts it is still running
 
 
 if __name__ == "__main__":

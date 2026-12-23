@@ -22,12 +22,16 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 BIN = REPO / "xmonad" / "bin"
 TESTS = REPO / "tests"
-CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "xm-tests"
+# XM_TEST_CACHE: the pre-push hook's own copy, so a tests/run here at the
+# same time can't rebuild the xmonad it tests with from uncommitted files
+CACHE = Path(os.environ.get("XM_TEST_CACHE")
+             or Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "xm-tests")
 SCREEN = (1920, 1080)
 
 # Never the real thing inside a test.
 ALWAYS_STUBBED = """
     loginctl systemctl systemd-inhibit i3lock xss-lock dunst dunstctl dunstify
+    gnome-screenshot grim spectacle
     notify-send picom xmobar trayer copyq udiskie autorandr setxkbmap xrdb
     pkill pgrep killall nmcli bluetoothctl brightnessctl pactl wpctl playerctl
     gammastep flameshot nsxiv powerprofilesctl prime-select nvidia-smi zenity
@@ -224,7 +228,7 @@ class Xvfb(Screen):
 class Window:
     """A stand-in program window (see xclient.py)."""
 
-    def __init__(self, x, cls="TestWindow", dialog=False, fullscreen_at_map=False,
+    def __init__(self, x, cls="TestWindow", dialog=False, fullscreen_at_map=False, fullscreen_before_map=False,
                  size="400x300", colour="808080", paint_delay=None, argb=False, keep_painting=0,
                  window_type=None, strut_bottom=0):
         args = ["python3", str(TESTS / "xclient.py"), "--class", cls, "--size", size,
@@ -233,6 +237,8 @@ class Window:
             args.append("--dialog")
         if fullscreen_at_map:
             args.append("--fullscreen-at-map")
+        if fullscreen_before_map:
+            args.append("--fullscreen-before-map")
         if paint_delay is not None:
             args += ["--paint-delay", str(paint_delay)]
         if argb:

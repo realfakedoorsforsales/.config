@@ -2,11 +2,14 @@
 session menu, in Xvfb. systemctl, loginctl and pop-ups are stubs: nothing
 here logs you out or powers anything off."""
 import re
+import sys
 import subprocess
 import time
 import unittest
 
-from xmtest import LOG_STUB, SCREEN, Sandbox, Xvfb, wait_for
+from pathlib import Path
+
+from xmtest import BIN, LOG_STUB, SCREEN, Sandbox, Xvfb, wait_for
 
 # a program that stays up under its own name (a script's process is named after it)
 STAYS_UP = "#!/bin/sh\nsleep 30\n"
@@ -134,6 +137,18 @@ class Splash(unittest.TestCase):
         self.sb.env["DISPLAY"] = self.x.display
         self.assertIn("udiskie", self.pending())
 
+    def test_a_finished_test_s_late_programs_do_not_count(self):
+        """A test's X server stops, its "sleep 2; copyq" starts later, and
+        the next test's X server got the same display number: copyq
+        counted as started (it failed now and then)."""
+        self.sb.stub("udiskie", STAYS_UP)
+        other = self.sb.root / "other-run"
+        other.mkdir()
+        self.start("udiskie", XDG_RUNTIME_DIR=str(other))
+        time.sleep(0.2)
+        self.sb.env["XDG_RUNTIME_DIR"] = str(self.sb.run_dir)
+        self.assertIn("udiskie", self.pending())
+
     # --- goodbye ---
 
     def test_goodbye_shows_then_does_it(self):
@@ -190,6 +205,32 @@ class Splash(unittest.TestCase):
                 r = self.sb.run("xm-session")
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(self.sb.calls(), [call])
+
+
+class ProcessNames(unittest.TestCase):
+    """What the welcome screen waits for is found by process name."""
+
+    def test_a_name_cut_mid_character_is_no_error(self):
+        # The kernel keeps 15 bytes of a name: a long Cyrillic one ends
+        # mid-character. Reading it as text raised, the splash's timer died
+        # with it, and the splash stayed over the whole session.
+        import ctypes
+        import importlib.machinery
+        import importlib.util
+        import subprocess
+        loader = importlib.machinery.SourceFileLoader("xm_splash", str(BIN / "xm-splash"))
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_splash", loader))
+        loader.exec_module(mod)
+        child = subprocess.Popen([sys.executable, "-c", (
+            "import ctypes, sys; ctypes.CDLL(None).prctl(15, 'приложение'.encode(), 0, 0, 0); "
+            "sys.stdout.write('ok\\n'); sys.stdout.flush(); sys.stdin.read()")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline().strip(), "ok")
+        comm = Path(f"/proc/{child.pid}/comm").read_bytes()
+        with self.assertRaises(UnicodeDecodeError):   # the trap is really set
+            comm.decode()
+        self.assertEqual(mod.running({"no-such-program"}), set())
 
 
 if __name__ == "__main__":

@@ -1,7 +1,13 @@
 #!/bin/bash
-# Runs after every monitor layout change (autorandr, or xm-display).
-# A layout change resets the wallpaper and the night light colour, and the
-# bar and tray need to move to the new screen size.
+# Runs after every monitor layout change (autorandr, or xm-display with the
+# menu entry chosen as $1). A layout change resets the wallpaper and the
+# night light colour, and the bar and tray need to move to the new screen size.
+case ${AUTORANDR_CURRENT_PROFILE:-} in
+  common) what="Mirror" ;;   # xm-display's "Mirror laptop on ..."
+  '') what=${1:-Changed} ;;
+  *) what="Profile: $AUTORANDR_CURRENT_PROFILE" ;;
+esac
+xm-notify display $'\U000F0379  Display layout' "$what"
 xm-wallpaper restore
 xm-nightlight restore
 xm-tray restart &

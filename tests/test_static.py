@@ -349,6 +349,19 @@ class ChosenSettings(unittest.TestCase):
             with self.subTest(colour=i, value=colour):
                 self.assertGreaterEqual(contrast(colour, bg), need, "too pale on the background")
 
+    def test_idle_goes_through_the_video_check_before_it_locks(self):
+        """The one line that keeps a video from being dimmed or locked:
+        xss-lock asks xm-dim idle (which skips during video) at 5 min, and
+        locks 60 s later only if nothing reset the timer. Dropping -n there
+        passed every test."""
+        line = next(l for l in xmonad_source().splitlines() if "xss-lock" in l and "spawn" in l)
+        self.assertIn("xset s 300 60", line)
+        self.assertRegex(line, r"xss-lock -n 'xm-dim idle' .*-- xm-lock")
+        self.assertIn("--transfer-sleep-lock", line)
+        dim = text("xmonad/bin/xm-dim")
+        self.assertIn("xset s reset", dim)
+        self.assertRegex(dim, r"trap restore [^\n]*TERM")   # xss-lock ends it with TERM on activity
+
     def test_claude_popups_stay_30_seconds(self):
         conf = text("config/dunst/dunstrc")
         rule = re.search(r"^\[claude\]\n((?:[ \t]+.*\n?)+)", conf, re.M)

@@ -2,6 +2,7 @@
 # Volume through PipeWire (wpctl).
 #   xm-volume up|down|mute|mic   change it and show a pop-up
 #   xm-volume notify             show a pop-up only
+#   xm-volume micnotify          the microphone's pop-up only (xm-events: muted elsewhere)
 #   xm-volume bar                print the xmobar segment
 #   xm-volume micbar             the microphone's segment: grey mic, red when muted
 #   xm-volume refresh            re-read both into the cache (xm-events, on a change)
@@ -59,15 +60,18 @@ notify() {
   fi
 }
 
+micnotify() {
+  read_volume "$source"
+  if ((muted)); then xm-notify mic $'\U000F036D  Microphone muted'
+  else xm-notify mic $'\U000F036C  Microphone on'; fi
+}
+
 case ${1:-notify} in
   up)   wpctl set-mute "$sink" 0; wpctl set-volume -l 1.0 "$sink" "$step+"; notify ;;
   down) wpctl set-volume "$sink" "$step-"; notify ;;
   mute) wpctl set-mute "$sink" toggle; notify ;;
-  mic)
-    wpctl set-mute "$source" toggle
-    read_volume "$source"
-    if ((muted)); then xm-notify mic $'\U000F036D  Microphone muted'
-    else xm-notify mic $'\U000F036C  Microphone on'; fi ;;
+  mic) wpctl set-mute "$source" toggle; micnotify ;;
+  micnotify) micnotify ;;
   notify) notify ;;
   refresh) read_volume "$sink" || true; read_volume "$source" || true ;;
   bar)
@@ -80,5 +84,5 @@ case ${1:-notify} in
     cached_volume "$source" || { echo "<fn=1><fc=#555555>"$'\U000F036D'"</fc></fn>"; exit 0; }
     if ((muted)); then echo "<fn=1><fc=#ff7b72>"$'\U000F036D'"</fc></fn>"
     else echo "<fn=1><fc=#555555>"$'\U000F036C'"</fc></fn>"; fi ;;
-  *) echo "usage: xm-volume up|down|mute|mic|notify|bar|micbar|refresh" >&2; exit 2 ;;
+  *) echo "usage: xm-volume up|down|mute|mic|notify|micnotify|bar|micbar|refresh" >&2; exit 2 ;;
 esac

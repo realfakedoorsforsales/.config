@@ -7,7 +7,7 @@ laptop=$(xrandr --query | awk '/^eDP[^ ]* connected/ { print $1; exit }')
 external=$(xrandr --query | awk '/ connected/ && $1 !~ /^eDP/ { print $1; exit }')
 others=$(xrandr --query | awk '/ (dis)?connected/ && $1 !~ /^eDP/ { print $1 }')
 
-after() { "$HOME/.config/autorandr/postswitch" >/dev/null 2>&1 & }
+after() { "$HOME/.config/autorandr/postswitch" "$choice" >/dev/null 2>&1 & }   # with the pop-up's text
 
 off_others() { # outputs to switch off, except $1
   local args=() o
@@ -44,7 +44,8 @@ case $choice in
   "Extend: "*" above laptop")
     xrandr --output "$laptop" --auto --primary --output "$external" --auto --above "$laptop" ;;
   "Mirror laptop on"*)
-    autorandr --load common ;;   # both at the largest resolution they share
+    autorandr --load common      # both at the largest resolution they share
+    exit 0 ;;                    # autorandr runs postswitch itself (twice, with after)
   "Profile: "*)
     autorandr --load "${choice#Profile: }"
     exit 0 ;;                    # autorandr runs postswitch itself

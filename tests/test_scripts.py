@@ -85,20 +85,80 @@ class Launchers(ScriptCase):
 
 
 class Build(unittest.TestCase):
+    """xmonad/build, run at every login and by xmonad --recompile."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix="xm-test-build-"))
+        self.addCleanup(shutil.rmtree, self.d)
+        shutil.copy2(REPO / "xmonad/build", self.d)
+        (self.d / "xmonad.hs").write_text("main :: IO ()\nmain = pure ()\n")
+        self.binary = self.d / "xmonad-x86_64-linux"
+        self.binary.write_text("old binary")
+        self.later = time.time() + 5
+        os.utime(self.binary, (self.later, self.later))
+        os.utime(self.d / "build", (self.later - 10, self.later - 10))
+        self.path = self.d / "path"
+        self.path.mkdir()
+
+    def build(self):
+        env = {"PATH": f"{self.path}:/usr/bin:/bin", "HOME": str(self.d)}
+        return subprocess.run(["/bin/sh", "./build", str(self.binary)], cwd=self.d, env=env,
+                              capture_output=True, text=True, timeout=300)
+
+    def rebuilt(self):
+        return self.binary.read_bytes() != b"old binary"
+
     def test_skips_ghc_when_nothing_changed(self):
-        """xmonad runs the build script at every login: no 2 s rebuild then."""
-        d = Path(tempfile.mkdtemp(prefix="xm-test-build-"))
-        self.addCleanup(shutil.rmtree, d)
-        shutil.copy2(REPO / "xmonad/build", d)
-        (d / "xmonad.hs").write_text("main = pure ()\n")
-        binary = d / "xmonad-x86_64-linux"
-        binary.write_text("old binary")
-        later = time.time() + 5
-        os.utime(binary, (later, later))
-        env = {"PATH": "/nonexistent", "HOME": str(d)}   # ghc would not be found
-        r = subprocess.run(["/bin/sh", "./build", str(binary)], cwd=d, env=env, capture_output=True)
+        """No 2 s rebuild at every login."""
+        r = self.build()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(binary.read_text(), "old binary")
+        self.assertFalse(self.rebuilt())
+
+    def test_rebuilds_after_the_build_script_changed(self):
+        os.utime(self.d / "build", (self.later + 5, self.later + 5))
+        r = self.build()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.rebuilt(), "a changed ghc command line was never used")
+
+    def test_rebuilds_a_binary_that_cannot_start(self):
+        """A release upgrade replaced a library it links: every login
+        failed, and xmonad --recompile said all was well."""
+        ldd = self.path / "ldd"
+        ldd.write_text("#!/bin/sh\necho '\tlibffi.so.7 => not found'\n")
+        ldd.chmod(0o755)
+        r = self.build()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.rebuilt())
+
+
+class TestRunner(unittest.TestCase):
+    """tests/run itself: a test file that breaks fails the run (it said
+    "OK, 0 tests" and the pre-push hook let the push through)."""
+
+    def run_with(self, broken):
+        d = Path(tempfile.mkdtemp(prefix="xm-test-run-"))
+        self.addCleanup(shutil.rmtree, d)
+        shutil.copy2(REPO / "tests/run", d)
+        (d / "test_a_good.py").write_text("import unittest\nclass A(unittest.TestCase):\n"
+                                          "    def test_ok(self):\n        pass\n")
+        (d / "test_b_broken.py").write_text(broken)
+        (d / "test_c_good.py").write_text((d / "test_a_good.py").read_text())
+        env = {**os.environ, "XDG_CACHE_HOME": str(d / "cache")}
+        env.pop("XM_TEST_CACHE", None)
+        return subprocess.run([str(d / "run")], env=env, capture_output=True, text=True, timeout=120)
+
+    def test_a_syntax_error_fails_the_run(self):
+        r = self.run_with("def broken(:\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("FAILED", r.stderr)
+
+    def test_an_error_at_import_fails_the_run(self):
+        r = self.run_with("raise RuntimeError('boom')\n")
+        self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_the_other_files_still_run(self):
+        r = self.run_with("raise RuntimeError('boom')\n")
+        self.assertIn("FAILED in test_b_broken (2 tests", r.stderr)   # both good ones ran
 
 
 class Bar(ScriptCase):
@@ -232,10 +292,81 @@ class FixedWidth(ScriptCase):
         self.assertIn("#555555", on)    # grey while on
         self.assertIn("#ff7b72", muted)  # red while muted
 
+    def test_net_speeds_fit_their_slot(self):
+        """8 characters at any speed: "100.0MB/s" (gigabit) was 9 and moved
+        everything to its left."""
+        human = re.search(r"^human\(\).*?^\}", (BIN / "xm-net").read_text(), re.M | re.S).group(0)
+        speeds = [0, 999, 1023, 1024, 500_000, 1048575, 1048576, 99 * 1048576 + 999_999,
+                  100 * 1048576, 999 * 1048576 + 999_999, 1023 * 1048576, 1024 * 1048576, 9 * 1024 ** 3]
+        script = human + "\nfor b in " + " ".join(map(str, speeds)) + '; do human v "$b"; echo "$v"; done'
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.split()
+        self.assertEqual(len(out), len(speeds))
+        for v in out:
+            self.assertLessEqual(len(v), 8, out)
+        self.assertIn("100MB/s", out)
+        self.assertIn("1.0GB/s", out)
+
     def test_do_not_disturb_bell(self):
         self.sb.stub("dunstctl", DUNSTCTL)
         out = self.widths(("xm-dnd", "bar"), {"off": {}, "on": {"XM_PAUSE": "50"}})
         self.assertNotEqual(out["off"], out["on"])
+
+
+POWERPROFILESCTL = LOG_STUB + """case "$1" in
+  list) printf '  performance:\\n* balanced:\\n  power-saver:\\n' ;;
+  get) echo "${XM_PROFILE:-balanced}" ;;
+esac
+exit 0
+"""
+
+
+class Popups(ScriptCase):
+    """Every change shows a pop-up (CLAUDE.md): one test per key or click
+    that changes something. Removing any of these pop-ups passed before."""
+    real = ("xm-nightlight", "xm-volume", "xm-power", "xm-wifi", "xm-bt", "xm-dnd")
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("wpctl", WPCTL)
+        self.sb.stub("nmcli", NMCLI)
+        self.sb.stub("bluetoothctl", BLUETOOTHCTL)
+        self.sb.stub("powerprofilesctl", POWERPROFILESCTL)
+        self.sb.stub("dunstctl", DUNSTCTL)
+
+    def popup(self, *cmd, **env):
+        self.sb.env.update(env)
+        self.sb.clear_calls()
+        r = self.sb.run(*cmd)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        notes = [c for c in self.sb.calls() if c.startswith("xm-notify")]
+        self.assertEqual(len(notes), 1, f"{cmd}: {notes}")
+        for k in env:
+            self.sb.env.pop(k)
+        return notes[0]
+
+    def test_night_light(self):
+        self.assertIn("Night light on", self.popup("xm-nightlight", "on"))
+        self.assertIn("Night light off", self.popup("xm-nightlight", "off"))
+        self.assertIn("Night light on", self.popup("xm-nightlight", "toggle"))
+
+    def test_volume_keys(self):
+        self.assertIn("Volume 45%", self.popup("xm-volume", "up"))
+        self.assertIn("Volume 45%", self.popup("xm-volume", "down"))
+        self.assertIn("Muted", self.popup("xm-volume", "mute", XM_MUTED="1"))
+        self.assertIn("Microphone muted", self.popup("xm-volume", "mic", XM_MUTED="1"))
+        self.assertIn("Microphone on", self.popup("xm-volume", "micnotify"))
+
+    def test_power_profile(self):
+        self.assertIn("Performance", self.popup("xm-power", "cycle"))
+        self.assertIn("Power saver", self.popup("xm-power", "notify", XM_PROFILE="power-saver"))
+
+    def test_wifi_and_bluetooth_switches(self):
+        self.assertIn("Wi-Fi off", self.popup("xm-wifi", "toggle"))
+        self.assertIn("Wi-Fi on", self.popup("xm-wifi", "toggle", XM_RADIO="disabled"))
+        self.assertIn("Bluetooth off", self.popup("xm-bt", "toggle"))
+        self.assertIn("Bluetooth on", self.popup("xm-bt", "toggle", XM_BT_POWER="no"))
+        self.assertIn("Bluetooth off", self.popup("xm-bt", "notify", "off"))
+        self.assertIn("Bluetooth on", self.popup("xm-bt", "notify", "on"))
 
 
 class PowerProfile(ScriptCase):
@@ -368,6 +499,48 @@ esac
 """
 
 
+# brightnessctl that keeps a level (percent, raw = 2 x percent) and is slow to set
+BRIGHTNESS_STATE = LOG_STUB + r"""f="$XM_TEST_LOG.b"; [ -f "$f" ] || echo 100 >"$f"
+for v; do :; done
+case "$*" in
+  *-m*) p=$(cat "$f"); echo "amdgpu_bl1,backlight,$((p * 2)),$p%,200" ;;
+  *get*) echo $(($(cat "$f") * 2)) ;;
+  *set*) case $v in *%) echo "${v%\%}" >"$f" ;; *) echo $((v / 2)) >"$f" ;; esac; sleep 0.05 ;;
+esac
+exit 0
+"""
+
+
+class DimToggle(ScriptCase):
+    """Alt+Z: dims and restores; a second press during the fade (double
+    press, held key) is ignored instead of losing the old brightness."""
+    real = ("xm-dim",)
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("brightnessctl", BRIGHTNESS_STATE)
+        self.level = Path(str(self.sb.log) + ".b")
+        self.level.write_text("80\n")
+
+    def test_dims_then_restores_with_popups(self):
+        self.sb.run("xm-dim", "toggle", check=True)
+        self.assertEqual(self.level.read_text().strip(), "10")
+        self.sb.run("xm-dim", "toggle", check=True)
+        self.assertEqual(self.level.read_text().strip(), "80")
+        notes = [c for c in self.sb.calls() if c.startswith("xm-notify dim")]
+        self.assertEqual(len(notes), 2, notes)
+
+    def test_second_press_during_the_fade_is_ignored(self):
+        first = self.sb.popen("xm-dim", "toggle")
+        time.sleep(0.15)   # mid-fade (8 steps of 0.05 s + 0.04 s)
+        second = self.sb.run("xm-dim", "toggle")
+        self.assertEqual(second.returncode, 0)
+        first.wait(10)
+        self.assertEqual(self.level.read_text().strip(), "10")
+        self.sb.run("xm-dim", "toggle", check=True)
+        self.assertEqual(self.level.read_text().strip(), "80", "the old brightness was lost")
+
+
 class Media(ScriptCase):
     """Media keys show what they did (the rule: every change pops up)."""
     real = ("xm-media",)
@@ -380,20 +553,50 @@ class Media(ScriptCase):
         self.assertEqual(self.sb.run("xm-media", *args).returncode, 0)
         return [c for c in self.sb.calls() if c.startswith("xm-notify media")]
 
-    def test_playing_shows_the_track_escaped_for_dunst(self):
+    def test_playing_shows_the_track_as_the_title_unescaped(self):
+        # dunst escapes the title line itself: escaped here too, "&" showed as "&amp;"
         (line,) = self.popup("play-pause")
-        self.assertIn("Simon &amp; Garfunkel – &lt;Mrs Robinson&gt;", line)
+        self.assertIn("Simon & Garfunkel – <Mrs Robinson>", line)
+        self.assertNotIn("&amp;", line)
         self.assertIn("Firefox", line)
 
-    def test_paused(self):
+    def test_paused_shows_the_track_in_the_body_escaped(self):
+        # the body is markup to dunst: escaped there
         self.sb.env["XM_STATUS"] = "Paused"
         (line,) = self.popup("next")
         self.assertIn("Paused", line)
+        self.assertIn("Simon &amp; Garfunkel – &lt;Mrs Robinson&gt;", line)
 
     def test_no_player(self):
         self.sb.env["XM_NO_PLAYER"] = "1"
         (line,) = self.popup("previous")
         self.assertIn("No media player", line)
+
+
+class ToggleWhileLoading(ScriptCase):
+    """The help window and net panel: a second start while the first is
+    still loading GTK (a key repeat on a slow start) passes its press on by
+    a signal. Before the handlers were set, that signal killed the first."""
+    real = ("xm-keys-hold", "xm-netwatch")
+
+    def test_the_loading_window_survives(self):
+        x = Xvfb(self.sb)
+        self.addCleanup(x.stop)
+        sheet = self.sb.root / "keys.txt"
+        sheet.write_text(">> Help\nAlt+/                   These shortcuts\n")
+        for cmd, cls in ((["xm-keys-hold", "--key", sheet], "xm-keys"), (["xm-netwatch", "--key"], "xm-netwatch")):
+            with self.subTest(cls=cls):
+                first = self.sb.popen(*cmd, start_new_session=True)
+                self.addCleanup(lambda p=first: (p.poll() is None and p.kill(), p.wait()))
+                time.sleep(0.05)   # still importing GTK
+                self.sb.run(*cmd, timeout=10)
+                time.sleep(0.3)
+                self.assertIsNone(first.poll(), f"{cls} killed by the second start")
+                wait_for(lambda: x._run("xdotool", "search", "--onlyvisible", "--classname",
+                                        f"^{cls}$").stdout.split(), 10, what=f"{cls} shown")
+                first.kill()
+                first.wait(5)
+                time.sleep(0.3)
 
 
 class CapsLockPopup(ScriptCase):

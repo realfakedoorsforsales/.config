@@ -36,11 +36,13 @@ current() {
 # Hold this while picking the next image, so quick presses each move one on
 select_lock() { exec 9>"$run/select.lock"; flock 9; }
 
-set_wallpaper() {
+set_wallpaper() { # file [quiet]
   # The fade ends with feh --bg-fill, which writes ~/.fehbg (run by `restore`)
   printf '%s\n' "$1" >"$run/target.new" && mv "$run/target.new" "$run/target"
   exec 9>&-
   xm-wallpaper-fade
+  # its name (quick presses replace one pop-up); not at login
+  [[ ${2:-} == quiet ]] || xm-notify wallpaper $'\U000F0E09  Wallpaper' "${1##*/}"
   login_image
 }
 
@@ -84,10 +86,12 @@ case ${1:-pick} in
   restore)
     rm -f "$run/target"
     xm-wallpaper-fade --warm >/dev/null 2>&1 &   # screen-sized copies, for quick fades
-    if [[ -x $HOME/.fehbg ]]; then
-      "$HOME/.fehbg"
+    # ~/.fehbg names an image that was deleted or moved: feh fails, and the
+    # desktop stayed black at every login; the folder's first one instead
+    if [[ -x $HOME/.fehbg ]] && "$HOME/.fehbg" 2>/dev/null; then
+      :
     elif first=$(images | head -1) && [[ -n $first ]]; then
-      set_wallpaper "$first"
+      set_wallpaper "$first" quiet
     else
       xsetroot -solid '#000000'
     fi

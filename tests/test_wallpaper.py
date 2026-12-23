@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from xmtest import SCREEN, Sandbox, Xvfb, wait_for
+from xmtest import LOG_STUB, SCREEN, Sandbox, Xvfb, wait_for
 
 RED, GREEN, BLUE = (220, 30, 30), (30, 220, 30), (30, 30, 220)
 
@@ -109,6 +109,27 @@ class Stepping(WallpaperCase):
         wait_for(lambda: "xm-wallpaper-fade --warm" in self.sb.calls(), what="--warm")
         self.assertIn(f"feh --no-fehbg --bg-fill {self.a}", self.sb.calls())
         self.assertIsNone(self.target(), "restore keeps an old target")
+
+    def test_a_change_pops_up_with_its_name_but_login_does_not(self):
+        self.set_fehbg(self.a)
+        self.wallpaper("next")
+        notes = [c for c in self.sb.calls() if c.startswith("xm-notify wallpaper")]
+        self.assertEqual(len(notes), 1, notes)
+        self.assertIn("b.jpg", notes[0])
+        self.sb.clear_calls()
+        self.sb.stub("feh")
+        self.wallpaper("restore")
+        self.assertEqual([c for c in self.sb.calls() if c.startswith("xm-notify")], [])
+
+    def test_restore_with_the_wallpaper_gone_falls_back_to_the_first(self):
+        # feh fails on a deleted image: the desktop stayed black at every login
+        self.set_fehbg(self.dir / "deleted.png")
+        self.sb.stub("feh", LOG_STUB + "exit 1\n")
+        r = self.wallpaper("restore")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.target(), self.a)
+        self.assertIn("xm-wallpaper-fade", self.sb.calls())
+        self.assertEqual([c for c in self.sb.calls() if c.startswith("xm-notify")], [])
 
 
 class EmptyFolder(WallpaperCase):

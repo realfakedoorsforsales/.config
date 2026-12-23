@@ -134,6 +134,7 @@ def main():
     ap.add_argument("--dialog", action="store_true")
     ap.add_argument("--type", default=None)
     ap.add_argument("--fullscreen-at-map", action="store_true")
+    ap.add_argument("--fullscreen-before-map", action="store_true")   # the state set, then mapped
     ap.add_argument("--size", default="400x300")
     ap.add_argument("--colour", default="808080")
     ap.add_argument("--paint-delay", type=float, default=None)
@@ -190,6 +191,8 @@ def main():
         x.XSendEvent(dpy, root, 0, SUBSTRUCTURE_NOTIFY | SUBSTRUCTURE_REDIRECT, ctypes.byref(ev))
         x.XSync(dpy, 0)
 
+    if a.fullscreen_before_map:
+        set_atoms("_NET_WM_STATE", ["_NET_WM_STATE_FULLSCREEN"])
     x.XMapWindow(dpy, win)
     x.XSync(dpy, 0)
     if a.fullscreen_at_map:

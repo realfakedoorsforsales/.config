@@ -267,18 +267,24 @@ def display(value):
 
 def running(wanted):
     """Which of these run as you on this display (a script's process name
-    is its file name). Not another session's: a second login, the tests'."""
+    is its file name). Not another session's: a second login, the tests'
+    (each test has its own runtime folder: a display number is reused once
+    a test's X server stops, and a program it left started late)."""
     uid, mine, found = os.getuid(), display(os.environ.get("DISPLAY", "")), set()
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
     for pid in os.listdir("/proc"):
         if not pid.isdigit():
             continue
         try:
             if os.stat(f"/proc/{pid}").st_uid != uid:
                 continue
-            name = Path(f"/proc/{pid}/comm").read_text().strip()
+            # bytes: the kernel cuts a name at 15 bytes, mid-character for
+            # a long non-Latin one, and that raised out of the scan
+            name = Path(f"/proc/{pid}/comm").read_bytes().decode(errors="replace").strip()
             if name in wanted and name not in found:
                 env = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace").split("\0")
-                if any(e.startswith("DISPLAY=") and display(e[8:]) == mine for e in env):
+                if (any(e.startswith("DISPLAY=") and display(e[8:]) == mine for e in env)
+                        and (not runtime or f"XDG_RUNTIME_DIR={runtime}" in env)):
                     found.add(name)
         except OSError:
             pass
@@ -561,7 +567,12 @@ def welcome():
     def check():
         nonlocal ready, given_back
         now = time.monotonic()
-        if pending(x):
+        try:
+            busy = pending(x)
+        except Exception as e:   # an error here ended this timer: the splash stayed over the session
+            print(f"xm-splash: {e!r}", file=sys.stderr)
+            busy = True          # MAX_S still ends it
+        if busy:
             ready = None
         elif ready is None:
             ready = now

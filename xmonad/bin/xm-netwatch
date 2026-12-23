@@ -50,6 +50,11 @@ LINGER_MS = 400    # closed: the lock is kept this long after the keys come up
 FADE_MS = 200      # closing: the window fades out (picom fades the blur behind with it)
 FADE_TOP = 0.89    # from here: 0.90-0.99 is frost.glsl's frost band
 KEY = "--key" in sys.argv[1:]   # started by xmonad's key, not by a click
+# Until Toggle's handlers exist (GTK takes ~0.2 s to load), a press passed on
+# by a later start is a repeat of the one starting this one: ignored. By
+# default the signal killed the window still loading.
+signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+signal.signal(signal.SIGUSR2, signal.SIG_IGN)
 
 
 def take_lock():
@@ -122,7 +127,16 @@ class Toggle:
     def marked(self, _w, e):
         if e.atom.name() == "_XM_TOGGLE":
             self.press(True)
+        elif e.atom.name() == "_XM_BROUGHT":   # brought from another workspace
+            self.disarm()
         return False
+
+    def disarm(self):
+        """The keys that brought it are held: their repeats aren't a new press
+        (the first one closed it again) until they come up."""
+        if not self.closing:
+            self.armed = False
+            GLib.timeout_add(POLL_MS, self.poll)
 
     def passed(self, key):
         self.press(key)

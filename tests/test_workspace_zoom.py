@@ -178,20 +178,32 @@ class GrowIntoFullscreen(ThroughPicom):
         between = [w for w in seen if tile + 20 < w < 1900]
         self.assertTrue(between, f"jumped back: {sorted(set(seen))}")
 
+    # Five points across the window's middle, in the tile and in the
+    # fullscreen window alike.
+    POINTS = (200, 350, 500, 650, 800)
+
     def opacities(self, seen):
-        """The window's opacity in each grab of one of its pixels, magenta
-        over the black root: xrender here draws the frost band as see-through."""
-        return [round(im.convert("RGB").getpixel((0, 0))[0] / 255, 2) for im in seen]
+        """The window's opacity in each grab, magenta over the black root
+        (xrender here draws the frost band as see-through): the middle value
+        of the five points. One point alone failed now and then on a 3 px
+        purple line at 0.7 (the border's red, 0xC6, under 0.9 frost): busy,
+        picom took both of xmonad's steps out of fullscreen (border back,
+        then the tile) as one, and stretched the picture already tiled, its
+        right border inside the window, for one frame. A thin line, not the
+        window see-through; a see-through frame still has all five low."""
+        x0 = self.POINTS[0]
+        return [sorted(round(row[x - x0, 0][0] / 255, 2) for x in self.POINTS)[len(self.POINTS) // 2]
+                for row in (im.convert("RGB").load() for im in seen)]
 
     def test_frosted_while_it_changes_then_sharp(self):
         self.window(cls="librewolf", colour="ffffff")
         video = self.window(cls="librewolf", colour="ff00ff")
-        inside = (500, 540, 501, 541)   # in the tile and in the fullscreen window
+        inside = (self.POINTS[0], 540, self.POINTS[-1] + 1, 541)
         for on in (True, False):
             seen = self.opacities(self.frames(lambda: video.fullscreen(on), inside, 0.9))
             frosted = [o for o in seen if o < 1]
             self.assertTrue(frosted, f"never frosted: {seen}")
-            self.assertGreaterEqual(min(frosted), 0.89, "see-through, below the frost band")
+            self.assertGreaterEqual(min(frosted), 0.89, f"see-through, below the frost band: {seen}")
             self.assertLessEqual(min(frosted), 0.91, "never full frost")
             self.assertEqual(seen[-1], 1, "still frosted")
             first, last = seen.index(min(frosted)), len(seen) - 1 - seen[::-1].index(min(frosted))

@@ -4,6 +4,8 @@
 #   xm-bt menu     connect/disconnect a paired device (left click)
 #   xm-bt toggle   power on or off                    (right click)
 #   xm-bt refresh  work the bar segment out again (xm-events, on a change)
+#   xm-bt notify on|off  pop-up and refresh (xm-events: the radio was switched
+#                  elsewhere, Settings or rfkill)
 set -euo pipefail
 
 colour='#79c0ff'
@@ -73,6 +75,10 @@ case ${1:-bar} in
   refresh) refresh >/dev/null ;;
 
   toggle) if powered; then power off; else power on; fi ;;
+  notify)
+    if [[ ${2:-} == on ]]; then xm-notify bluetooth "$g_on  Bluetooth on"
+    else xm-notify bluetooth "$g_off  Bluetooth off"; fi
+    refresh >/dev/null ;;
 
   menu)
     if ! powered; then
@@ -107,5 +113,5 @@ case ${1:-bar} in
         xm-notify -u critical bluetooth "$g_off  Could not connect" "$name"
     fi ;;
 
-  *) echo "usage: xm-bt bar|menu|toggle|refresh" >&2; exit 2 ;;
+  *) echo "usage: xm-bt bar|menu|toggle|refresh|notify on|off" >&2; exit 2 ;;
 esac

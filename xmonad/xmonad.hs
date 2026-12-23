@@ -5,10 +5,10 @@
 -- Every shortcut: hold Alt+/.
 
 import XMonad
-import XMonad.Actions.CycleWS (nextWS, prevWS, shiftToNext, shiftToPrev)
-import XMonad.Hooks.EwmhDesktops (ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
+import XMonad.Actions.CycleWS (Direction1D (Next, Prev), WSType, ignoringWSs, moveTo, shiftTo)
+import XMonad.Hooks.EwmhDesktops (addEwmhWorkspaceSort, ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
 import XMonad.Hooks.ManageDocks (avoidStruts, checkDock, docks)
-import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog)
+import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog, isFullscreen)
 import XMonad.Hooks.StatusBar (statusBarProp, withSB)
 import XMonad.Hooks.StatusBar.PP
 import XMonad.Layout.LayoutModifier (LayoutModifier (..), ModifiedLayout (..))
@@ -21,6 +21,7 @@ import XMonad.Util.EZConfig (mkNamedKeymap)
 import XMonad.Util.Hacks (trayerAboveXmobarEventHook, trayerPaddingXmobarEventHook)
 import XMonad.Util.NamedActions
 import XMonad.Util.NamedScratchpad
+import XMonad.Util.WorkspaceCompare (filterOutWs)
 import XMonad.Util.SpawnOnce (spawnOnce)
 
 import qualified XMonad.StackSet as W
@@ -34,7 +35,6 @@ import Data.Maybe (fromMaybe)
 import Data.Monoid (All (..))
 import System.Directory (renameFile)
 import System.Environment (lookupEnv)
-import System.Exit (exitSuccess)
 
 ------------------------------------------------------------------------
 -- Theme: black, white and the Haskell logo purples
@@ -90,9 +90,11 @@ myKeys c = keymap
         , ("M-p",   run "Run a program"            "xm-dmenu run")
         , ("M-S-<Return>", run "Terminal" myTerminal)
         , ("M-S-c", addName "Close window"         kill)
-        , ("M-q",   run "Restart / quit xmonad"
+        , ("M-q",   run "Restart xmonad / log out"
                       "xmonad --recompile && xmonad --restart || xm-notify -u critical xmonad 'Recompile failed' 'Run xmonad --recompile in a terminal'")
-        , ("M-S-q", addName "Restart / quit xmonad" (io exitSuccess))
+        -- the session menu's log out: ending only xmonad left xm-events and
+        -- the Wi-Fi agent running, and their locks kept the next login's out
+        , ("M-S-q", run "Restart xmonad / log out" "xm-splash goodbye logout")
         ]
 
       ^++^ section "Tools"
@@ -128,10 +130,10 @@ myKeys c = keymap
         ]
 
       ^++^ section "Workspaces"
-        [ ("M-C-<Left>",    addName "Previous / next workspace"     prevWS)
-        , ("M-C-<Right>",   addName "Previous / next workspace"     nextWS)
-        , ("M-C-S-<Left>",  addName "Same, taking the window"      (shiftToPrev >> prevWS))
-        , ("M-C-S-<Right>", addName "Same, taking the window"      (shiftToNext >> nextWS))
+        [ ("M-C-<Left>",    addName "Previous / next workspace"     (moveTo Prev real))
+        , ("M-C-<Right>",   addName "Previous / next workspace"     (moveTo Next real))
+        , ("M-C-S-<Left>",  addName "Same, taking the window"      (shiftTo Prev real >> moveTo Prev real))
+        , ("M-C-S-<Right>", addName "Same, taking the window"      (shiftTo Next real >> moveTo Next real))
         ]
 
       ^++^ section "Monitors"
@@ -158,6 +160,9 @@ myKeys c = keymap
         ]
 
     screenKeys = zip ["w", "e", "r"] [0 :: Int ..]
+    -- 1..9, not "NSP": the drop-down terminal hides there once Alt+` puts it
+    -- away, and stepping onto it showed the terminal tiled (Shift: lost a window)
+    real = ignoringWSs [scratchpadWorkspaceTag] :: WSType
     onScreen i f = screenWorkspace (S i) >>= flip whenJust (windows . f)
 
 -- The help window: Alt+/ opens it, Alt+/ again closes it (Ctrl+Shift+/
@@ -183,8 +188,16 @@ toggleWindow res start = do
       | w `elem` W.index ws -> withDisplay $ \d -> do
           mark <- getAtom "_XM_TOGGLE"
           io $ changeProperty32 d w mark cARDINAL propModeReplace [1]
-      | otherwise -> do
-          markWindow True w   -- hidden till redrawn, then faded in (xm-loading)
+      | otherwise -> withDisplay $ \d -> do
+          -- hidden till redrawn, then faded in (xm-loading); not when it
+          -- was in view on another monitor: drawn already, it stays mapped,
+          -- and nothing would fade it in (it stayed invisible)
+          let inView = w `elem` concatMap (W.integrate' . W.stack . W.workspace) (W.visible ws)
+          unless inView (markWindow True w)
+          -- holding the keys that brought it: their repeats aren't a new
+          -- press to close it (the window disarms till the keys come up)
+          brought <- getAtom "_XM_BROUGHT"
+          io $ changeProperty32 d w brought cARDINAL propModeReplace [1]
           windows (W.focusWindow w . W.shiftWin (W.currentTag ws) w)
 
 -- Writes the cheat sheet to a file and opens it with the given viewer.
@@ -315,8 +328,16 @@ markLoading = do
   w <- ask
   dock <- checkDock
   glass <- resource =? "xm-keys" <||> resource =? "xm-netwatch"
-  liftX $ if dock then firstShow w (markWindow False w) else markWindow glass w
+  shown <- liftX (alreadyShown w)
+  liftX $ unless shown $ if dock then firstShow w (markWindow False w) else markWindow glass w
   idHook
+
+-- Mapped before xmonad managed it: opened while xmonad restarted (Alt+Q),
+-- drawn already. xm-loading saw it map with no mark and won't watch it, so
+-- a mark now stayed for good (frosted, or a glass window invisible).
+alreadyShown :: Window -> X Bool
+alreadyShown w = withDisplay $ \d ->
+  catchX (io $ (== waIsViewable) . wa_map_state <$> getWindowAttributes d w) (pure False)
 
 -- Runs the action the first time a window is shown, marking it _XM_SHOWN.
 firstShow :: Window -> X () -> X ()
@@ -349,6 +370,10 @@ myManageHook = composeAll
   , className =? "Nsxiv"     --> doCenterFloat
   , className =? "flameshot" --> doFullFloat
   , className =? "copyq"     --> doCenterFloat
+    -- asked for fullscreen before it opened (games, players started
+    -- fullscreen): ewmhFullscreen only sees requests made after mapping, so
+    -- it was tiled with the flag set, and its own fullscreen key did nothing
+  , isFullscreen             --> fullscreenHook
   ] <> namedScratchpadManageHook scratchpads
 
 -- Apps that ask for fullscreen on their own when they open (Terminator's
@@ -403,7 +428,9 @@ myStartupHook = do
   spawn "xm-loading"
   -- dim after 5 min idle, lock 60 s later; screen off after 10 min
   spawnOnce "xset s 300 60; xset dpms 600 600 600; xss-lock -n 'xm-dim idle' --transfer-sleep-lock -- xm-lock"
-  spawnOnce "xm-tray"
+  -- every start and restart: Alt+Q brings the bar back (withSB), so the tray
+  -- too, even after Alt+B took both away; xm-tray exits if one is running
+  spawn "xm-tray"
   spawnOnce "xm-charge restore"      -- battery charge limit you last chose
   spawnOnce "xm-wifi-agent"          -- asks for Wi-Fi passwords (no icon)
   -- the power key opens the session menu instead of powering off right away
@@ -550,6 +577,9 @@ closingSlot UnmapEvent { ev_window = w, ev_send_event = synthetic } = do
     else do
       p <- standIn
       windows (W.mapWorkspace (\wk -> wk { W.stack = holdPlace w p <$> W.stack wk }))
+      -- windows gave it a client's event mask; with EnterWindow in it, the
+      -- pointer resting in the slot as the puff went gave it the focus
+      withDisplay $ \d -> io (selectInput d p propertyChangeMask)
       spawn ("sleep " ++ puffSeconds ++ "; xprop -id " ++ show p ++ " -f _XM_FREE 32c -set _XM_FREE 1")
       pure (All False)
 closingSlot PropertyEvent { ev_window = p, ev_atom = a } = do
@@ -591,7 +621,8 @@ markFirst :: XConfig l -> XConfig l
 markFirst c = c { manageHook = markLoading <> manageHook c }
 
 -- The whole config; also loaded by tests/haskell/KeyDump.hs.
-myConfig = markFirst . noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink . ewmh
+myConfig = markFirst . noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink
+     . addEwmhWorkspaceSort (pure (filterOutWs [scratchpadWorkspaceTag])) . ewmh
      . docks          -- keeps windows off the bar and tray
      . withSB mySB
        -- addDescrKeys' is the one way to turn myKeys into key bindings; the

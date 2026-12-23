@@ -26,11 +26,13 @@ pdev='' pnow='' prx='' ptx=''
 [[ -r $state ]] && read -r pdev pnow prx ptx <"$state"
 echo "$dev $now $rx $tx" >"$state"
 
-human() { # variable bytes-per-second
-  local b=$2
+human() { # variable bytes-per-second; never more than 8 characters
+  local b=$2 m=1048576
   if ((b < 1024)); then printf -v "$1" '%dB/s' "$b"
-  elif ((b < 1024 * 1024)); then printf -v "$1" '%dKB/s' $((b / 1024))
-  else printf -v "$1" '%d.%dMB/s' $((b / 1048576)) $((b * 10 / 1048576 % 10)); fi
+  elif ((b < m)); then printf -v "$1" '%dKB/s' $((b / 1024))
+  elif ((b < 100 * m)); then printf -v "$1" '%d.%dMB/s' $((b / m)) $((b * 10 / m % 10))
+  elif ((b < 1024 * m)); then printf -v "$1" '%dMB/s' $((b / m))   # "100.0MB/s" was 9
+  else printf -v "$1" '%d.%dGB/s' $((b / (1024 * m))) $((b * 10 / (1024 * m) % 10)); fi
 }
 
 centre() { # variable text

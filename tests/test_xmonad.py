@@ -108,6 +108,27 @@ class Tiling(XmonadCase):
         self.assertEqual(self.x.current_ws(), 1)
         self.assertTrue(w.mapped())
 
+    def test_workspace_keys_skip_the_drop_down_terminals_workspace(self):
+        """Alt+` hides the drop-down terminal on a hidden workspace (NSP):
+        Ctrl+Alt+Left from the first stepped onto it (the terminal tiled
+        there), and the Shift one lost a window there."""
+        term = self.window(cls="Terminator")
+        self.x._run("xprop", "-id", str(term.id), "-f", "WM_WINDOW_ROLE", "8s",
+                    "-set", "WM_WINDOW_ROLE", "scratchpad")
+        other = self.window(cls="Other")
+        self.x.key("alt+grave")   # puts the terminal away
+        wait_for(lambda: not term.mapped(), what="the terminal put away")
+        self.assertNotIn("NSP", self.x.root_prop("_NET_DESKTOP_NAMES") or "")
+        self.x._run("xdotool", "windowfocus", str(other.id))
+        time.sleep(0.2)
+        self.x.key("ctrl+alt+shift+Left")
+        wait_for(lambda: self.x.current_ws() == 8, what="the ninth workspace, not NSP")
+        self.assertEqual(self.x.desktop_of(other.id), 8)
+        self.assertTrue(other.mapped())
+        self.assertFalse(term.mapped(), "the hidden terminal shown")
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 0, what="back round to the first")
+
     def test_programs_cannot_choose_their_workspace(self):
         """Firefox's session restore asked to go to the 9th workspace and
         went there: a window stays where it opened."""
@@ -408,6 +429,36 @@ class ToggledWindows(XmonadCase):
         self.assertEqual(rising, sorted(rising), "it dimmed during the fade in")
         self.assertGreaterEqual(took, 0.3, "shown before it redrew")
         self.assertIsNone(self.x.prop(w, "_XM_LOADING"), "left marked")
+
+    def test_in_view_on_the_other_monitor_it_stays_visible(self):
+        """Brought over from a workspace shown on another monitor: drawn
+        already, it stayed mapped and was left at opacity 0, invisible."""
+        sb = Sandbox()
+        self.addCleanup(sb.cleanup)
+        x = Xvfb(sb, size=(2 * SCREEN[0], SCREEN[1]))
+        self.addCleanup(x.stop)
+        x._run("xrandr", "--setmonitor", "A", f"{SCREEN[0]}/500x{SCREEN[1]}/300+0+0", "screen")
+        x._run("xrandr", "--setmonitor", "B", f"{SCREEN[0]}/500x{SCREEN[1]}/300+{SCREEN[0]}+0", "none")
+        xm = Xmonad(x)
+        self.addCleanup(xm.stop)
+        time.sleep(1)
+        loading = sb.popen(str(BIN / "xm-loading"))
+        self.addCleanup(loading.wait, 5)
+        self.addCleanup(loading.terminate)
+        time.sleep(0.5)
+        sb.stub("xm-netwatch", LOG_STUB + f'sleep 10 | exec python3 {TESTS}/xclient.py'
+                ' --class xm-netwatch --paint-delay 300 >/dev/null\n')
+        x.key("ctrl+alt+slash")
+        found = lambda: x._run("xdotool", "search", "--classname", "^xm-netwatch$").stdout.split()
+        w = int(wait_for(found, what="the panel")[0])
+        wait_for(lambda: x.prop(w, "_XM_LOADING") is None, 3, what="the first fade in")
+        x.key("alt+e")   # the other monitor: the panel's workspace stays in view on the first
+        wait_for(lambda: x.current_ws() != x.desktop_of(w), what="the other monitor")
+        x.key("ctrl+alt+slash")
+        wait_for(lambda: x.desktop_of(w) == x.current_ws(), 2, what="brought over")
+        time.sleep(1)
+        self.assertIsNone(x.prop(w, "_XM_LOADING"), "left marked")
+        self.assertNotEqual(x.prop(w, "_NET_WM_WINDOW_OPACITY"), "0", "left invisible")
 
     def test_they_float_in_the_middle(self):
         for xkey, prog, cls in self.KEYS:
@@ -825,6 +876,50 @@ exit 0
 PLAYERCTL_STATUS = LOG_STUB + '[ -n "$XM_PLAYERS" ] && printf "%s\\n" "$XM_PLAYERS"\nexit 0\n'
 
 
+class HeldToggle(XmonadCase):
+    """The real help window: brought over from another workspace by a press
+    still held, the key's repeats closed it again at once."""
+    real = ("xm-keys-hold",)
+
+    def visible(self):
+        return self.x._run("xdotool", "search", "--onlyvisible", "--classname", "^xm-keys$").stdout.split()
+
+    def test_holding_the_keys_that_brought_it(self):
+        self.x.key("alt+slash")
+        w = int(wait_for(self.visible, 10, what="the help window")[0])
+        time.sleep(0.5)   # keys up: the next press would close it
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="the next workspace")
+        time.sleep(0.3)
+        self.x._run("xdotool", "keydown", "alt+slash")
+        try:
+            wait_for(lambda: self.x.desktop_of(w) == 1, 2, what="brought here")
+            time.sleep(1.5)   # held past X's repeat delay: Xvfb repeats the press itself
+            self.assertTrue(self.visible(), "closed by the held key's repeats")
+        finally:
+            self.x._run("xdotool", "keyup", "alt+slash")
+        time.sleep(0.6)
+        self.assertTrue(self.visible(), "gone when the keys came up")
+        self.x.key("alt+slash")   # a new press still closes it
+        wait_for(lambda: not self.visible(), 3, what="closed by a new press")
+
+
+class OpenedFullscreen(XmonadCase):
+    """A program that asks for fullscreen before its window opens (a game, a
+    player started fullscreen): it was tiled with the flag set, and its own
+    fullscreen key then did nothing."""
+
+    def test_goes_fullscreen(self):
+        w = self.window(cls="mpv", fullscreen_before_map=True)
+        wait_for(lambda: self.is_fullscreen(w), what="fullscreen")
+
+    def test_claude_and_terminator_still_tile(self):
+        w = self.window(cls="com.anthropic.Claude", fullscreen_before_map=True)
+        time.sleep(0.3)
+        self.assertFalse(self.is_fullscreen(w))
+        self.assertEqual(w.info()["border"], 3)
+
+
 class IdleDim(XmonadCase):
     """xm-dim idle (xss-lock, after 5 min idle): dims, unless a video plays
     or a window covers the screen. Never dims or locks during video; does
@@ -867,9 +962,29 @@ class IdleDim(XmonadCase):
         self.window()
         self.assertEqual(self.idle("librewolf Playing"), "skipped")
 
+    def test_activity_puts_the_brightness_back(self):
+        """xss-lock kills it (TERM) on activity: the brightness from before."""
+        self.window()
+        self.sb.clear_calls()
+        proc = self.sb.popen("xm-dim", "idle")
+        wait_for(lambda: "brightnessctl -q -c backlight set 10%" in self.sb.calls(), what="dimmed")
+        proc.terminate()
+        proc.wait(5)
+        self.assertIn("brightnessctl -q -c backlight set 100", self.sb.calls())
+
     def test_music_alone_does(self):
         self.window()
         self.assertEqual(self.idle("spotify Playing\nfirefox Paused"), "dimmed")
+
+    def test_video_player_in_a_window_does_not(self):
+        # GNOME's Video Player and Celluloid: MPRIS names whose short form
+        # ("org", "io") says nothing; the full name is matched.
+        self.window()
+        for player in ("org.gnome.Showtime Playing", "io.github.celluloid_player.Celluloid Playing",
+                       "firefox.instance_1_42 Playing"):
+            with self.subTest(player=player):
+                self.assertEqual(self.idle(player), "skipped")
+        self.assertEqual(self.idle("org.gnome.Showtime Paused"), "dimmed")
 
 
 if __name__ == "__main__":

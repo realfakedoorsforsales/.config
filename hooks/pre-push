@@ -18,7 +18,16 @@ done
 
 tree=
 cleanup() { [[ -n $tree ]] && git -C "$top" worktree remove --force "$tree" 2>/dev/null; tree=; }
-trap cleanup EXIT
+# Its own copy of the tests' xmonad build: a tests/run in this folder meanwhile
+# rebuilt the shared one from uncommitted files. Copied: a build from
+# nothing takes a minute.
+shared=${XDG_CACHE_HOME:-$HOME/.cache}/xm-tests
+export XM_TEST_CACHE
+XM_TEST_CACHE=$(mktemp -d "${TMPDIR:-/tmp}/xm-pre-push-cache.XXXXXX")
+for d in xmonad-config xmonad-cache build-cache xmonad-data keydump; do
+  if [[ -d $shared/$d ]]; then cp -a "$shared/$d" "$XM_TEST_CACHE/"; fi
+done
+trap 'cleanup; rm -rf "$XM_TEST_CACHE"' EXIT
 
 for sha in "${shas[@]}"; do
   tree=$(mktemp -d "${TMPDIR:-/tmp}/xm-pre-push.XXXXXX")

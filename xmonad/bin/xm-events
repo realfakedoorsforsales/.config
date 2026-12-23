@@ -1,37 +1,57 @@
 #!/bin/bash
 # Background listener: shows a pop-up for changes that did not come from our
 # keys (another app, a headset, the firmware, plugging the charger...).
-#   volume / mute       pactl subscribe     (event stream; also keeps the bar's
-#                                            volume and mic cache current)
+#   volume / mute,      pactl subscribe     (event stream; also keeps the bar's
+#   microphone mute                          volume and mic cache current)
 #   Wi-Fi               nmcli monitor       (event stream; also keeps the bar's
 #                                            Wi-Fi cache current)
 #   brightness, kbd     sysfs, every 1 s    (backlight changes send no events)
 #   battery, charger    sysfs, every 5 s (plugging in or out also switches the
 #                       power profile: balanced / power saver, see xm-power)
 #   Bluetooth devices   bluetoothctl, every 5 s (and the bar's Bluetooth cache)
+#   Bluetooth on / off  rfkill in sysfs, every 5 s (Settings, rfkill)
+#   power profile       sysfs platform_profile, every 5 s (Settings)
 #   CPU temperature     sysfs, every 5 s: warns at 90 °C (the bar's colour
 #                       can't be seen while fullscreen video hides it)
 #   NVIDIA card         sysfs, every 5 s: warns when it stays awake on battery
 #                       for a minute, naming the programs that keep it awake
 #   keyboard layout,    xm-xwatch (also keeps the clipboard alive)
 #   Caps Lock
-# Started once by xmonad; a lock file keeps it to a single copy.
+# Started once by xmonad; a lock file keeps it to a single copy, held by
+# this process alone: its parts start without the lock's fd (9>&-). Their
+# listeners and sleeps outlived a stopped copy, held the lock, and a copy
+# started again quit at once.
+# XM_SYS and XM_EVENTS_TICK (seconds) are for the tests: a fake /sys, quick ticks.
 set -u
 
 run=${XDG_RUNTIME_DIR:-/tmp}
+sys=${XM_SYS:-/sys}
+tick_s=${XM_EVENTS_TICK:-1}
 exec 9>"$run/xm-events.lock"
 flock -n 9 || exit 0
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 trap 'exit 0' TERM INT
 
+# "muted" or "on": the microphone, as its pop-up tells it
+mic_state() { [[ $(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null) == *MUTED* ]] && echo muted || echo on; }
+
 watch_volume() {
-  local last cur
+  local last cur mic_last mic
   while true; do
     last=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null)
+    mic_last=$(mic_state)
     xm-volume refresh   # the bar reads volume and mic from this cache
     while read -r line; do
       [[ $line == *"on sink "* || $line == *"on source "* || $line == *"on server"* ]] || continue
       xm-volume refresh
+      if [[ $line != *"on sink "* ]]; then   # a source (or the default one) changed
+        mic=$(mic_state)
+        if [[ $mic != "$mic_last" ]]; then
+          mic_last=$mic
+          xm-volume micnotify
+        fi
+      fi
+      [[ $line == *"on source "* ]] && continue
       cur=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || continue
       [[ $cur == "$last" ]] && continue
       last=$cur
@@ -70,21 +90,33 @@ nvidia_users() {
     grep -vx Xorg | sort -u | paste -sd, | sed 's/,/, /g'
 }
 
+# Bluetooth radios' rfkill state ("0 0 0 0": soft and hard block of each):
+# Settings' Bluetooth switch and rfkill go through it
+bt_radio() {
+  local r out='' t
+  for r in "$sys"/class/rfkill/rfkill*; do
+    read -r t <"$r/type" 2>/dev/null && [[ $t == bluetooth ]] || continue
+    read -r t <"$r/soft" 2>/dev/null; out+="$t "
+    read -r t <"$r/hard" 2>/dev/null; out+="$t "
+  done
+  REPLY=$out
+}
+
 poll() {
-  local bl kbd bat ac temp nv dev
-  bl=$(ls -d /sys/class/backlight/* 2>/dev/null | head -1)
-  kbd=$(ls -d /sys/class/leds/*kbd_backlight* 2>/dev/null | head -1)
-  bat=$(ls -d /sys/class/power_supply/BAT* 2>/dev/null | head -1)
-  ac=$(ls -d /sys/class/power_supply/{AC,ADP}* 2>/dev/null | head -1)
-  temp=$(grep -lx k10temp /sys/class/hwmon/hwmon*/name 2>/dev/null | head -1)
+  local bl kbd bat ac temp nv='' dev profile=$sys/firmware/acpi/platform_profile
+  bl=$(ls -d "$sys"/class/backlight/* 2>/dev/null | head -1)
+  kbd=$(ls -d "$sys"/class/leds/*kbd_backlight* 2>/dev/null | head -1)
+  bat=$(ls -d "$sys"/class/power_supply/BAT* 2>/dev/null | head -1)
+  ac=$(ls -d "$sys"/class/power_supply/{AC,ADP}* 2>/dev/null | head -1)
+  temp=$(grep -lx k10temp "$sys"/class/hwmon/hwmon*/name 2>/dev/null | head -1)
   temp=${temp:+${temp%/name}/temp1_input}
-  for dev in /sys/bus/pci/devices/*; do
+  for dev in "$sys"/bus/pci/devices/*; do
     [[ $(cat "$dev/vendor" 2>/dev/null) == 0x10de && $(cat "$dev/class" 2>/dev/null) == 0x03* ]] &&
       { nv=$dev/power/runtime_status; break; }
   done
 
   local bl_last='' kbd_last='' ac_last='' warned=100 bt_last='' tick=0 v cap online bt line
-  local hot=0 nv_awake=0 nv_warned=0 users
+  local hot=0 nv_awake=0 nv_warned=0 users radio_last pp_last
 
   # A sysfs value, read by bash itself: a `cat` per read, twice a second,
   # was most of this loop's CPU use.
@@ -98,6 +130,8 @@ poll() {
   read_file "$kbd/brightness"; kbd_last=$REPLY
   read_file "$ac/online"; ac_last=$REPLY
   bt_last=$(bluetoothctl devices Connected 2>/dev/null)
+  bt_radio; radio_last=$REPLY
+  read_file "$profile"; pp_last=$REPLY
 
   while true; do
     # brightness: skip pop-ups while xm-dim is fading
@@ -121,6 +155,14 @@ poll() {
         if ((online)); then xm-power charger on; else xm-power charger off; fi
         ac_last=$online
         warned=100
+        read_file "$profile"; pp_last=$REPLY   # that change has its pop-up
+      fi
+      # power profile changed elsewhere (Settings); Alt+Shift+P's own pop-up
+      # is replaced by the same one
+      read_file "$profile"
+      if [[ -n $REPLY && $REPLY != "$pp_last" ]]; then
+        pp_last=$REPLY
+        xm-power notify
       fi
       # low battery: warn once at 15%, again at 5%
       read_file "$bat/capacity"; cap=$REPLY
@@ -149,6 +191,13 @@ poll() {
         bt_last=$bt
         xm-bt refresh   # the bar reads Bluetooth from this cache
       fi
+      # Bluetooth turned on or off elsewhere (Settings, rfkill)
+      bt_radio
+      if [[ $REPLY != "$radio_last" ]]; then
+        radio_last=$REPLY
+        # blocked: off; unblocked, bluez powers it back on
+        if [[ " $REPLY" == *" 1 "* ]]; then xm-bt notify off; else xm-bt notify on; fi
+      fi
       # CPU temperature: warn at 90 °C, again only after it was below 80 °C
       read_file "$temp"; v=$((${REPLY:-0} / 1000))
       if ((v >= 90 && !hot)); then
@@ -173,12 +222,12 @@ poll() {
     fi
 
     tick=$((tick + 1))
-    read -rt 1 -u "$sleep_fd" || true   # sleep 1 s without starting a process
+    read -rt "$tick_s" -u "$sleep_fd" || true   # sleep 1 s without starting a process
   done
 }
 
-watch_volume &
-watch_network &
-poll &
-xm-xwatch &   # keyboard layout and Caps Lock pop-ups, clipboard kept after the source app closes
+watch_volume 9>&- &
+watch_network 9>&- &
+poll 9>&- &
+xm-xwatch 9>&- &   # keyboard layout and Caps Lock pop-ups, clipboard kept after the source app closes
 wait

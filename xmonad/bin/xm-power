@@ -2,6 +2,7 @@
 # Power profile (power-profiles-daemon): power-saver / balanced / performance.
 #   xm-power bar     print the xmobar segment
 #   xm-power cycle   switch to the next profile (bar click, Alt+Shift+P)
+#   xm-power notify  the profile's pop-up only (xm-events: changed elsewhere)
 #   xm-power charger on|off
 #                    the charger was plugged in / out (xm-events): balanced on
 #                    the charger, power saver on battery, with one pop-up.
@@ -27,6 +28,14 @@ current() {
   else powerprofilesctl get 2>/dev/null || echo unknown; fi
 }
 
+popup() { # profile
+  case $1 in
+    power-saver) xm-notify power $'\U000F032A  Power saver' ;;
+    balanced)    xm-notify power $'\U000F05D1  Balanced' ;;
+    performance) xm-notify power $'\U000F14DE  Performance' ;;
+  esac
+}
+
 case ${1:-bar} in
   bar)
     glyph "$(current)"
@@ -43,11 +52,8 @@ case ${1:-bar} in
       [[ ${order[i]} == "$cur" ]] && next=${order[(i + 1) % ${#order[@]}]}
     done
     powerprofilesctl set "$next"
-    case $next in
-      power-saver) xm-notify power $'\U000F032A  Power saver' ;;
-      balanced)    xm-notify power $'\U000F05D1  Balanced' ;;
-      performance) xm-notify power $'\U000F14DE  Performance' ;;
-    esac ;;
+    popup "$next" ;;
+  notify) popup "$(current)" ;;
   charger)
     case ${2:-} in
       on)  want=balanced    title=$'\U000F0084  Charging' ;;
@@ -59,5 +65,5 @@ case ${1:-bar} in
     else
       xm-notify power "$title"
     fi ;;
-  *) echo "usage: xm-power bar|cycle|charger on|off" >&2; exit 2 ;;
+  *) echo "usage: xm-power bar|cycle|notify|charger on|off" >&2; exit 2 ;;
 esac

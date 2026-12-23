@@ -26,7 +26,8 @@ def drives():
         if disk.get("tran") != "usb":
             continue
         parts = [p for p in [disk] + disk.get("children", []) if p.get("fstype")]
-        result.append((disk, parts))
+        if parts:   # an empty card reader, a blank disk: nothing to open or eject
+            result.append((disk, parts))
     return result
 
 

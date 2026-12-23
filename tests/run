@@ -42,9 +42,13 @@ if [[ ${1:-} == --live ]]; then
   echo "  - open a Terminator and a slow window (frosted while it loads) for a few seconds" >&2
   echo "  - measure the CPU the bar and background scripts use (~1 min; the bar is hidden for 10 s)" >&2
   echo "then return you to this workspace. Don't touch the keyboard or mouse meanwhile." >&2
-  if [[ -t 0 ]]; then
-    read -r -p "Press Enter to start, Ctrl+C to cancel. " _
+  # asks first, always: with no terminal to ask in (a script, an agent's
+  # shell) it took over the screen unasked
+  if [[ ! -t 0 ]]; then
+    echo "tests/run --live: needs a terminal to ask in first (none on stdin); run it from yours" >&2
+    exit 2
   fi
+  read -r -p "Press Enter to start, Ctrl+C to cancel. " _
   python3 -m unittest discover -s . -p 'live_*.py' "$@" 2>&1 | tee "$log"
   exit "${PIPESTATUS[0]}"
 fi
@@ -62,7 +66,9 @@ fi
 start=$SECONDS
 out=$(mktemp -d "${TMPDIR:-/tmp}/xm-tests.XXXXXX")
 trap 'rm -rf "$out"' EXIT
-mapfile -t units < <(python3 - "${files[@]}" <<'EOF'
+# Listed to a file, not through <( ): its failure went unseen there, and
+# "OK, 0 tests" let a push through.
+python3 - "${files[@]}" >"$out/units" <<'EOF' || { echo "tests/run: could not list the tests" >&2; exit 1; }
 import sys
 import unittest
 PER_TEST = {"test_wallpaper.Fade"}
@@ -73,7 +79,12 @@ def tests(suite):
 
 for f in sys.argv[1:]:
     mod, units = f[:-3], []
-    for t in tests(unittest.defaultTestLoader.loadTestsFromName(mod)):
+    try:
+        found = list(tests(unittest.defaultTestLoader.loadTestsFromName(mod)))
+    except Exception:   # a syntax error, an error at import: runs whole, so it fails
+        print(mod)
+        continue
+    for t in found:
         cls = type(t)
         # a file that doesn't import runs whole, so its error shows
         unit = (mod if cls.__module__ != mod else
@@ -82,11 +93,11 @@ for f in sys.argv[1:]:
             units.append(unit)
     print("\n".join(units))
 EOF
-)
+mapfile -t units <"$out/units"
 
 # xmonad.hs is built once first (0.1 s when unchanged): several builds at
 # once would share one cache folder.
-if grep -q 'Xmonad(' "${files[@]}"; then
+if grep -qE '\bXmonad(Case)?\b' "${files[@]}"; then   # Xmonad( or XmonadCase (test_workspace_zoom)
   if ! python3 -c 'import xmtest; xmtest.Xmonad.build()' >"$out/build.log" 2>&1; then
     cat "$out/build.log" >&2
     echo "tests/run: xmonad.hs failed to build" >&2

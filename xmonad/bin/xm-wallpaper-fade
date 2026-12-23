@@ -80,14 +80,15 @@ def monitors():
             re.findall(r"\s(\d+)/\d+x(\d+)/\d+\+(\d+)\+(\d+)", out)]
 
 
-def screen_copy(path, size):
-    """The image filled and cropped to size, like feh --bg-fill."""
+def screen_copy(path, size, load=True):
+    """The image filled and cropped to size, like feh --bg-fill. load=False
+    (warm): only made if missing, not read back."""
     w, h = size
     st = Path(path).stat()
     key = hashlib.sha1(f"{path}|{st.st_mtime}|{st.st_size}".encode()).hexdigest()[:16]
     out = cache / f"{w}x{h}-{key}.jpg"
     if out.exists():
-        return Image.open(out).convert("RGB")
+        return Image.open(out).convert("RGB") if load else None
     img = Image.open(path)
     img.draft("RGB", (w, h))   # JPEG: decode at a smaller scale, much faster
     img = ImageOps.fit(ImageOps.exif_transpose(img).convert("RGB"), (w, h), Image.LANCZOS)
@@ -311,7 +312,7 @@ def warm():
         if p.suffix.lower() in (".jpg", ".jpeg", ".png", ".webp") and p.is_file():
             for size in sizes:
                 try:
-                    screen_copy(str(p), size)
+                    screen_copy(str(p), size, load=False)
                 except OSError:
                     pass
 

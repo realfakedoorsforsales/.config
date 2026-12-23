@@ -31,12 +31,14 @@ cfg=$src/config
 stamp=$(date +%Y%m%d-%H%M%S)
 
 packages=(
+  xmonad libghc-xmonad-contrib-dev    # the window manager, and the GHC + libraries xmonad.hs builds with
   xserver-xorg-input-libinput         # keyboard + touchpad in X11 (Ubuntu ships Wayland-only)
   xmobar trayer dunst libnotify-bin   # bar, tray, pop-ups
   feh nsxiv flameshot                 # wallpaper (set, pick), screenshots
   xss-lock i3lock                     # idle dim/lock
   brightnessctl playerctl pulseaudio-utils x11-xserver-utils x11-utils xdotool
   btop
+  suckless-tools terminator           # dmenu (launcher and every menu), the terminal (also python3-gi-cairo for the glass windows)
   nethogs                             # net panel (Alt+Ctrl+/): speed per program
   picom autorandr gammastep copyq     # no tearing, monitors, night light, clipboard
   udiskie                             # USB drives: auto-mount, eject from the tray
@@ -101,7 +103,11 @@ if [[ ${1:-} != --no-apt ]]; then
   if ! cmp -s "$f" "$dest"; then
     sudo install -D -m 644 "$f" "$dest"
     echo "   $f -> $dest (rebuilding the initramfs of every installed kernel)"
-    sudo update-initramfs -u -k all
+    if ! sudo update-initramfs -u -k all; then
+      sudo rm -f "$dest"   # so the next run tries again (it skipped a file already in place)
+      echo "!! the initramfs rebuild failed (is /boot full?); run ./install.sh again" >&2
+      exit 1
+    fi
   fi
 
   # Login screen: the wallpaper, blurred and darkened. GDM builds its
@@ -219,7 +225,12 @@ mkdir -p ~/Pictures/Screenshots ~/Pictures/Wallpapers
 ~/.local/bin/xm-login-image || echo "!! the login screen's image could not be made"
 
 echo ":: compiling xmonad"
-xmonad --recompile && echo "   ok"
+if xmonad --recompile; then
+  echo "   ok"
+else
+  echo "!! xmonad.hs did not build (or xmonad is not installed): fix it before logging in" >&2
+  exit 1
+fi
 
 if git -C "$src" rev-parse --git-dir >/dev/null 2>&1; then
   echo ":: git hooks"
