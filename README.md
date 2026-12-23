@@ -144,12 +144,18 @@ python3 tests/shoot_help.py
   close with a puff the same way. The help window and the net panel fade
   out instead (0.2 s), blur and all. Switching workspaces has no frost or puff: the
   windows of the workspace you come to grow from 96% to full size (0.15 s).
+  Changing or resetting the layout (Alt+Space, Alt+Shift+Space) zooms the same way:
+  each window grows where it lands, frosted while it redraws at its new size (browsers
+  take ~0.1 s), then sharp again by 0.2 s.
 - Every window has a 3 px border, bright purple when focused and dark grey otherwise;
   a 6 px gap separates windows and the screen edge, even when a window is alone.
 - Terminator and Claude ask for fullscreen when they open; here they tile.
   Video and browsers still go fullscreen: the window grows out of its tile to the whole
   screen and shrinks back into it, evenly (0.25 s), showing its old picture until it
-  gets there, then the new one at once (picom; other tiles changing size don't animate).
+  gets there, then the new one at once. Experimental: frosted meanwhile, like a window
+  that opens, clearing by 0.55 s, so the browser redrawing the page in steps (white
+  strips round it for ~0.45 s) happens under the frost (picom; other tiles changing
+  size don't animate, apart from a layout change's zoom).
 - Copy and paste: Ctrl+C / Ctrl+V in apps, Ctrl+Shift+C / Ctrl+Shift+V in Terminator
   (Ctrl+C there stops the running command). The clipboard survives closing the app
   you copied from (CopyQ puts the last item back).
@@ -235,7 +241,7 @@ replaced by a stub that only records what would have run.
 | `test_splash.py` | the welcome screen covering the screen, override-redirect, gone after 15 s at most, what it waits for (only what is set up: wallpaper, night light; only programs on its own display); the goodbye screen reading the screen first, then running the action, staying, a failed action leaving with one pop-up, the screenshot removed; the session menu going through it for log out, reboot, shut down only |
 | `test_lock.py` | Alt+L with and without xss-lock, the screenshot taken first and removed after unlocking, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, layout reset to gb, the sleep lock released before suspend |
 | `test_scripts.py` | `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script's skip, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the volume, Wi-Fi and Bluetooth caches, power profile on charger changes, do not disturb, media pop-ups, the Caps Lock pop-up (on and off, none at start), the keyboard layout stack (taps, Super held, a layout set elsewhere), `install.sh` into an empty home (every file in place, scripts gone from the repo removed) |
-| `test_workspace_zoom.py` | through a real picom in Xvfb: coming back to a workspace zooms its windows in, a new window doesn't; a fullscreen video grows out of its tile and shrinks back, a tile changing size jumps at once |
+| `test_workspace_zoom.py` | through a real picom in Xvfb: coming back to a workspace zooms its windows in, a new window doesn't; changing and resetting the layout zoom too, and the mark that asks for it goes after; a fullscreen video grows out of its tile and shrinks back, frosted meanwhile (never see-through, sharp again after), a tile changing size jumps at once, sharp |
 | `test_perf.py` | CPU budgets: the help window and net panel, the real ones (key repeats cheap and ignored, the next press closes without a flash, closing (key, Escape, click) fades them out in even steps below the frost band, a bar click closes the net panel and stops the root half, the open net panel under 4% with a busy fake feed), `xm-events` and `xm-xwatch` under 1% of a core, `xm-loading` idle, the bar scripts' own cost, nothing on the bar polling the NVIDIA card |
 
 </details>

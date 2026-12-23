@@ -251,10 +251,12 @@ class ChosenSettings(unittest.TestCase):
         self.assertEqual(setting("unredir-if-possible"), "false")   # smooth fullscreen video
         self.assertEqual(setting("no-ewmh-fullscreen"), "true")     # Claude/Terminator keep shadows
         self.assertEqual(setting("vsync"), "true")
-        excluded = re.search(r"shadow-exclude\s*=\s*\[(.*?)\]", conf, re.S).group(1)
-        self.assertIn("argb && (window_type = 'popup_menu'", excluded)   # menus' own shadow only
-        self.assertIn("window_type = 'dock'", excluded)              # no shadow under the bar
-        self.assertIn('"fullscreen"', excluded)
+        no_shadow = re.findall(r'\{ match = "(.*?)"; shadow = false; \}', conf)
+        self.assertTrue(any(m.startswith("argb && (window_type = 'popup_menu'") for m in no_shadow))   # menus' own shadow only
+        self.assertIn("window_type = 'dock'", no_shadow)              # no shadow under the bar
+        self.assertIn("fullscreen", no_shadow)
+        # picom ignores these once there are rules: they belong in rules
+        self.assertNotRegex(conf, r"(?m)^(shadow-exclude|blur-background-exclude|opacity-rule|inactive-opacity|wintypes)\b")
 
     def test_bar_and_tray_match(self):
         bar, tray = text("xmonad/xmobar/xmobarrc"), text("xmonad/bin/xm-tray")
@@ -290,10 +292,15 @@ class ChosenSettings(unittest.TestCase):
         top = float(re.search(r"^GLASS_TOP = ([\d.]+)", watcher, re.M).group(1))
         self.assertLess(top, full - 0.005)
         self.assertRegex(conf, r'(?m)^window-shader-fg = "frost.glsl";')
-        self.assertNotRegex(conf, r"(?m)^opacity-rule", "picom reads rules once: it would stick")
+        # a rule's opacity overrides _NET_WM_WINDOW_OPACITY: nothing would frost
+        self.assertNotRegex(conf, r"(?m)^opacity-rule")
+        # (an animation's opacity is fine: it lasts the animation, and the
+        # fullscreen one keeps it in the frost band on purpose)
+        rules = re.search(r"(?ms)^rules = \(.*?^\);", conf).group(0)
+        self.assertNotRegex(rules, r'(?m)^ {0,4}(\{ match = .*; )?opacity\s*=', "a rule sets opacity")
         # blur only behind the closing puff (by its class, fixed at its creation)
         # and the two glass windows (NetPanel checks those)
-        self.assertRegex(conf, r'(?m)^blur-background-exclude = \[ "class_g != \'xm-puff\' && ')
+        self.assertRegex(conf, r'(?m)^  \{ match = "class_g != \'xm-puff\' && .*"; blur-background = false; \},$')
         self.assertNotRegex(conf, r"(?m)^blur-background-fixed", "the puff's blur must fade with it")
         self.assertIn("\"class_g = 'xm-puff'\"", conf)   # no shadow
         puff_start = float(re.search(r"PUFF_START = ([\d.]+)", watcher).group(1))
@@ -474,7 +481,7 @@ class NetPanel(unittest.TestCase):
 
     def test_both_windows_are_glass(self):
         conf = text("config/picom/picom.conf")
-        exclude = re.search(r"^blur-background-exclude = \[(.*)\];", conf, re.M).group(1)
+        exclude = re.search(r'\{ match = "(.*?)"; blur-background = false; \}', conf).group(1)
         for script in ("xm-keys-hold", "xm-netwatch"):
             with self.subTest(script=script):
                 src = text(f"xmonad/bin/{script}")

@@ -115,8 +115,8 @@ myKeys c = keymap
         ]
 
       ^++^ section "Layout"
-        [ ("M-<Space>",   addName "Next layout / reset"       (sendMessage NextLayout))
-        , ("M-S-<Space>", addName "Next layout / reset"       (setLayout (layoutHook c)))
+        [ ("M-<Space>",   addName "Next layout / reset"       (layoutZoom (sendMessage NextLayout)))
+        , ("M-S-<Space>", addName "Next layout / reset"       (layoutZoom (setLayout (layoutHook c))))
         , ("M-[",         addName "Main area narrower / wider" (sendMessage Shrink))
         , ("M-]",         addName "Main area narrower / wider" (sendMessage Expand))
         , ("M-;",         addName "Window shorter / taller"   (sendMessage MirrorShrink))
@@ -233,6 +233,29 @@ myLayout = avoidStruts . lessBorders OnlyScreenFloat . hideBehindFullscreen . ga
     tall  = renamed [Replace "[]="] tiled
     wide  = renamed [Replace "TTT"] (Mirror tiled)
     full  = renamed [Replace "[ ]"] Full
+
+-- Changing or resetting the layout zooms like a workspace switch: the tiled
+-- windows here are marked _XM_LAYOUT just before the layout moves them, and
+-- picom grows a marked window from 96% to full size where it lands, frosted
+-- till it has redrawn (picom.conf, rules). The mark goes once that 0.2 s is
+-- over: a tile changing size later (a window opening, Alt+[ ]) jumps at
+-- once, as always.
+-- Marked in the same stream of X requests as the moves, so picom sees the
+-- mark first.
+layoutZoom :: X () -> X ()
+layoutZoom change = do
+  ws <- gets windowset
+  let tiled = filter (`M.notMember` W.floating ws) (W.index ws)
+  unless (null tiled) $ withDisplay $ \d -> do
+    mark <- getAtom "_XM_LAYOUT"
+    io $ mapM_ (\w -> changeProperty32 d w mark cARDINAL propModeReplace [1]) tiled
+  change
+  unless (null tiled) $
+    spawn ("sleep " ++ layoutZoomSeconds ++ "; for w in " ++ unwords (map show tiled)
+           ++ "; do xprop -id \"$w\" -remove _XM_LAYOUT; done 2>/dev/null")
+
+layoutZoomSeconds :: String
+layoutZoomSeconds = "0.4"   -- the zoom and frost (0.2 s) and room for picom's next frame
 
 -- While a workspace has a fullscreen window (video), its tiled windows are
 -- hidden instead of lying under it (floating windows always stay above tiled
