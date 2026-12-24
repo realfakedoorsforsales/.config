@@ -157,6 +157,7 @@ python3 tests/shoot_help.py
   they stay hidden until GTK has drawn them, then fade in (0.2 s), blur and all.
 - Menus and tooltips that draw their own rounded shadow (the Claude app's) get none from
   picom, which drew a second, square border around them; opaque menus keep it.
+- Pop-ups stay above windows that open or close meanwhile.
 - Closing a window: a frost puff where it was, blurring what is there and fading out
   (0.25 s); then the other windows move in. The bar and tray (Alt+B) close with
   a puff the same way, and open with that puff played backwards (0.25 s), once they

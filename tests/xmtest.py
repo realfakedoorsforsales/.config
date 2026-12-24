@@ -250,7 +250,7 @@ class Window:
     def __init__(self, x, cls="TestWindow", dialog=False, fullscreen_at_map=False, fullscreen_before_map=False,
                  size="400x300", colour="808080", paint_delay=None, argb=False, keep_painting=0,
                  window_type=None, strut_bottom=0, first_paint=None, whole_after=None,
-                 program_after=None, program_size=None, role=None, popup=False):
+                 program_after=None, program_size=None, role=None, popup=False, map_raised=False):
         args = ["python3", str(TESTS / "xclient.py"), "--class", cls, "--size", size,
                 "--colour", colour]
         if dialog:
@@ -278,6 +278,8 @@ class Window:
                 args += [name, str(value)]
         if popup:
             args.append("--popup")
+        if map_raised:
+            args.append("--map-raised")
         self.x = x
         self.proc = subprocess.Popen(args, env={**x.env, "DISPLAY": x.display},
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

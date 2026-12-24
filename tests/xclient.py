@@ -38,6 +38,7 @@ Options:
                             has painted its whole empty window before
     --program-size WxH      how much of it (default: all the rest)
     --role NAME             WM_WINDOW_ROLE
+    --map-raised            raise itself as it is shown, as some programs do
     --popup                 a pop-up like dunst's: xmonad leaves it alone
     --clipboard             own the CLIPBOARD selection, like a program you
                             copied from (for xm-xwatch's restore)
@@ -76,6 +77,7 @@ for name, res, args in [
     ("XInternAtom", L, [P, ctypes.c_char_p, I]),
     ("XChangeProperty", I, [P, L, L, L, I, I, P, I]),
     ("XMapWindow", I, [P, L]),
+    ("XMapRaised", I, [P, L]),
     ("XSendEvent", I, [P, L, I, ctypes.c_long, ctypes.POINTER(XEvent)]),
     ("XSync", I, [P, I]),
     ("XDestroyWindow", I, [P, L]),
@@ -163,6 +165,7 @@ def main():
     ap.add_argument("--program-size", default="10000x10000")
     ap.add_argument("--role", default=None)
     ap.add_argument("--popup", action="store_true")
+    ap.add_argument("--map-raised", action="store_true")
     ap.add_argument("--clipboard", action="store_true")
     a = ap.parse_args()
 
@@ -231,7 +234,7 @@ def main():
 
     if a.fullscreen_before_map:
         set_atoms("_NET_WM_STATE", ["_NET_WM_STATE_FULLSCREEN"])
-    x.XMapWindow(dpy, win)
+    (x.XMapRaised if a.map_raised else x.XMapWindow)(dpy, win)
     x.XSync(dpy, 0)
     if a.fullscreen_at_map:
         ask_fullscreen(True)

@@ -154,6 +154,60 @@ class Tiling(XmonadCase):
         self.assertAlmostEqual(i["y"] + 150, SCREEN[1] / 2, delta=4)
 
 
+def top_first(x):
+    """Every top-level window, the topmost first."""
+    out = x._run("xwininfo", "-root", "-children").stdout
+    return [int(i, 16) for i in re.findall(r"(?m)^\s+(0x[0-9a-f]+) ", out)]
+
+
+class PopUpsStayOnTop(XmonadCase):
+    """A pop-up already up stays in view when a window opens: X puts a new
+    window above everything, pop-ups too."""
+
+    def above(self, popup, w):
+        order = top_first(self.x)
+        return order.index(popup) < order.index(w.id)
+
+    def test_new_windows_open_under_a_pop_up(self):
+        self.window(cls="Before")
+        popup = Window(self.x, cls="Dunst", size="300x100", popup=True, window_type="notification")
+        self.addCleanup(popup.close)
+        for kw in ({"cls": "Tiled"}, {"cls": "Dialog", "dialog": True}, {"cls": "Second"},
+                   {"cls": "mpv", "fullscreen_at_map": True}):
+            with self.subTest(**kw):
+                self.assertTrue(self.above(popup.id, self.window(**kw)), "it covers the pop-up")
+
+    def test_the_real_dunst(self):
+        """Its own window and marks, on a message bus of its own. It goes back
+        on top when a window is created, but not when that window is raised
+        again as it is shown, as some programs do."""
+        self.sb.unstub("dunst")
+        self.sb.unstub("notify-send")
+        bus = self.sb.popen("dbus-run-session", "--", "sh", "-c",
+                            "dunst -conf /dev/null & sleep 0.7; notify-send -t 0 title body; sleep 30",
+                            start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(bus.wait, 5)
+        self.addCleanup(lambda: os.killpg(bus.pid, signal.SIGTERM))
+        find = lambda: self.x._run("xdotool", "search", "--onlyvisible", "--class", "^dunst$").stdout.split()
+        popup = int(wait_for(find, 8, what="dunst's pop-up")[0])
+        self.assertTrue(self.above(popup, self.window(cls="New", map_raised=True)), "it covers the pop-up")
+
+    def test_a_closing_window_s_puff_goes_under_it(self):
+        loading = self.sb.popen(str(BIN / "xm-loading"))
+        self.addCleanup(loading.wait, 5)
+        self.addCleanup(loading.terminate)
+        time.sleep(0.5)
+        w = self.window(cls="Closes")
+        wait_for(lambda: self.x.prop(w.id, "_XM_LOADING") is None, 3, what="it to open")
+        popup = Window(self.x, cls="Dunst", size="300x100", popup=True, window_type="notification")
+        self.addCleanup(popup.close)
+        w.close(hide_first=True)
+        puff = int(wait_for(lambda: self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout.split(),
+                            1, 0.005, what="the puff")[0])
+        order = top_first(self.x)
+        self.assertLess(order.index(popup.id), order.index(puff), "it blurred the pop-up")
+
+
 class Fullscreen(XmonadCase):
     """Video in a browser: fullscreen covers the screen, hides the bar, and the
     windows tiled behind it are hidden (the flash of the normal LibreWolf

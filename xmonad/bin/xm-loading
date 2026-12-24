@@ -118,6 +118,7 @@ P, L, I, U = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
 CREATE_NOTIFY, DESTROY_NOTIFY, UNMAP_NOTIFY, MAP_NOTIFY, CONFIGURE_NOTIFY = 16, 17, 18, 19, 22
 PROPERTY_NOTIFY, PROPERTY_NEW_VALUE = 28, 0
 WM_STATE_ICONIC = 3   # what xmonad sets on a window it hides (workspace, fullscreen)
+IS_VIEWABLE = 2
 TRUE_COLOR, CW_BACK_PIXEL, CW_BORDER_PIXEL, CW_OVERRIDE_REDIRECT, CW_COLORMAP = 4, 1 << 1, 1 << 3, 1 << 9, 1 << 13
 SUBSTRUCTURE_NOTIFY, PROPERTY_CHANGE = 1 << 19, 1 << 22
 XA_CARDINAL = 6
@@ -217,7 +218,7 @@ for lib, name, res, args in [
     (x11, "XCreateColormap", L, [P, L, P, I]),
     (x11, "XCreateWindow", L, [P, L, I, I, U, U, U, I, U, P, ctypes.c_ulong, P]),
     (x11, "XDestroyWindow", I, [P, L]),
-    (x11, "XMapRaised", I, [P, L]),
+    (x11, "XMapWindow", I, [P, L]),
     (x11, "XRestackWindows", I, [P, ctypes.POINTER(L), I]),
     (x11, "XSetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
     (x11, "XGetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
@@ -264,6 +265,7 @@ class Watcher:
         self.wm_type = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE", 0)
         self.closing = x11.XInternAtom(dpy, b"_XM_CLOSING", 0)
         self.type_dock = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_DOCK", 0)
+        self.type_popup = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_NOTIFICATION", 0)
         self.argb = XVisualInfo()
         if not x11.XMatchVisualInfo(dpy, x11.XDefaultScreen(dpy), 32, TRUE_COLOR, ctypes.byref(self.argb)):
             self.argb = None   # no see-through windows: no puffs
@@ -296,12 +298,26 @@ class Watcher:
             x11.XFree(data)
         return value
 
-    def is_dock(self, w):
-        """_NET_WM_WINDOW_TYPE_DOCK: the bar or the tray."""
+    def lowest_popup(self):
+        """Of dunst's pop-ups on screen (None: none): panes go under it."""
+        root, parent, kids, n, found = L(), L(), P(), U(), None
+        if x11.XQueryTree(self.dpy, self.root, ctypes.byref(root), ctypes.byref(parent),
+                          ctypes.byref(kids), ctypes.byref(n)) and kids:
+            a = XWindowAttributes()
+            for w in ctypes.cast(kids, ctypes.POINTER(L))[:n.value]:   # bottom to top
+                if (x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)) and a.override_redirect
+                        and a.map_state == IS_VIEWABLE and self.is_dock(w, self.type_popup)):
+                    found = w
+                    break
+            x11.XFree(kids)
+        return found
+
+    def is_dock(self, w, kind=None):
+        """_NET_WM_WINDOW_TYPE_DOCK (or kind): the bar or the tray."""
         typ, fmt, n, after, data = L(), I(), L(), L(), P()
         ok = x11.XGetWindowProperty(self.dpy, w, self.wm_type, 0, 8, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
                                     ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
-        found = ok == 0 and bool(data) and self.type_dock in ctypes.cast(data, ctypes.POINTER(L))[:n.value]
+        found = ok == 0 and bool(data) and (kind or self.type_dock) in ctypes.cast(data, ctypes.POINTER(L))[:n.value]
         if data:
             x11.XFree(data)
         return found
@@ -385,7 +401,10 @@ class Watcher:
         hint = XClassHint(b"xm-puff", b"xm-puff")
         x11.XSetClassHint(self.dpy, win, ctypes.byref(hint))
         self.set_opacity(win, 0 if opening else PUFF_START)
-        x11.XMapRaised(self.dpy, win)
+        popup = self.lowest_popup()
+        if popup:   # else it is on top already, as a new window
+            x11.XRestackWindows(self.dpy, (L * 2)(popup, win), 2)
+        x11.XMapWindow(self.dpy, win)
         x11.XFlush(self.dpy)
         self.puffs[win] = geometry
         if not opening:

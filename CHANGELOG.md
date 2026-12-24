@@ -6,6 +6,12 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.5.1 — 2026-12-24
+
+- A pop-up stays in view when a window opens: a program that raises its window
+  as it shows it covered the pop-up. The frost puff of a closing window goes
+  under it too.
+
 ## 1.5.0 — 2026-12-24
 
 - The lock screen shows the keyboard layout, Caps Lock and Num Lock, and

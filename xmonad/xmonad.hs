@@ -31,7 +31,7 @@ import qualified Data.Set as S
 import Control.Monad (filterM, forM_, unless, when)
 import Data.Char (toLower, toUpper)
 import Data.List (find, isPrefixOf, isSuffixOf)
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Monoid (All (..))
 import System.Directory (renameFile)
 import System.Environment (lookupEnv)
@@ -451,6 +451,26 @@ alreadyShown :: Window -> X Bool
 alreadyShown w = withDisplay $ \d ->
   catchX (io $ (== waIsViewable) . wa_map_state <$> getWindowAttributes d w) (pure False)
 
+-- A new window goes under the pop-ups already up, before it is shown. dunst
+-- goes back on top when a window is created, but some programs raise theirs
+-- again as they show it, and it covered the pop-up. xmonad leaves the topmost
+-- window where it is and stacks the others under it, so they stay below.
+underPopUps :: ManageHook
+underPopUps = do
+  w <- ask
+  liftX $ withDisplay $ \d -> do
+    kind <- getAtom "_NET_WM_WINDOW_TYPE"
+    popUp <- getAtom "_NET_WM_WINDOW_TYPE_NOTIFICATION"
+    root <- asks theRoot
+    (_, _, bottomUp) <- io (queryTree d root)
+    let up p = catchX (io $ do
+          a <- getWindowAttributes d p
+          if not (wa_override_redirect a) || wa_map_state a /= waIsViewable then pure False else
+            maybe False (fromIntegral popUp `elem`) <$> getWindowProperty32 d kind p) (pure False)
+    popUps <- filterM up (filter (/= w) bottomUp)
+    whenJust (listToMaybe popUps) $ \p -> io (restackWindows d [p, w])   -- under the lowest
+  idHook
+
 -- Runs the action the first time a window is shown, marking it _XM_SHOWN.
 firstShow :: Window -> X () -> X ()
 firstShow w act = withDisplay $ \d -> do
@@ -770,7 +790,7 @@ holdPlace w p (W.Stack t ls rs)
 -- docks' part shows the bar and tray at once (they aren't managed), and a
 -- mark that came after was missed by xm-loading, frosted for good.
 markFirst :: XConfig l -> XConfig l
-markFirst c = c { manageHook = markLoading <> manageHook c }
+markFirst c = c { manageHook = markLoading <> manageHook c <> underPopUps }
 
 -- The whole config; also loaded by tests/haskell/KeyDump.hs.
 myConfig = markFirst . zoomJumps . noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink
