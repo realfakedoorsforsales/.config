@@ -37,6 +37,9 @@ Options:
                             was shown: how btop draws in its terminal, which
                             has painted its whole empty window before
     --program-size WxH      how much of it (default: all the rest)
+    --page-after MS         paint something like a page (lines of many shades)
+                            MS after it was shown: Claude's window, empty at
+                            first
     --role NAME             WM_WINDOW_ROLE
     --map-raised            raise itself as it is shown, as some programs do
     --popup                 a pop-up like dunst's: xmonad leaves it alone
@@ -163,6 +166,7 @@ def main():
     ap.add_argument("--whole-after", type=float, default=None)
     ap.add_argument("--program-after", type=float, default=None)
     ap.add_argument("--program-size", default="10000x10000")
+    ap.add_argument("--page-after", type=float, default=None)
     ap.add_argument("--role", default=None)
     ap.add_argument("--popup", action="store_true")
     ap.add_argument("--map-raised", action="store_true")
@@ -252,8 +256,9 @@ def main():
     xfd, pending, ev = x.XConnectionNumber(dpy), b"", XEvent()
     if a.program_after is not None:
         program = [shown + a.program_after / 1000 + 0.18 * i for i in range(3)]
+    page_at = None if a.page_after is None else shown + a.page_after / 1000
     while True:
-        nexts = program[:1] + ([] if paint_at is None else [paint_at])
+        nexts = program[:1] + [t for t in (paint_at, page_at) if t is not None]
         wait = max(0.0, min(nexts) - time.monotonic()) if nexts else None
         ready, _, _ = select.select([0, xfd], [], [], wait)
         while x.XPending(dpy):
@@ -274,6 +279,12 @@ def main():
             program.pop(0)
             x.XSetForeground(dpy, gc, 0xFF202020)
             x.XFillRectangle(dpy, win, gc, 0, 26, *map(int, a.program_size.split("x")))
+            x.XFlush(dpy)
+        if page_at is not None and time.monotonic() >= page_at:
+            page_at = None
+            for i in range(100, 1000, 7):   # upright lines, 16 shades
+                x.XSetForeground(dpy, gc, 0xFF000000 | (i // 7 % 16) * 0x0F0F0F)
+                x.XFillRectangle(dpy, win, gc, i, 100, 5, 600)
             x.XFlush(dpy)
         if 0 not in ready:
             continue

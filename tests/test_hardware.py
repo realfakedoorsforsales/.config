@@ -829,6 +829,33 @@ class Events(Case):
         self.ac.write_text("1\n")
         self.wait_call("xm-power charger on")
 
+    def test_charger_pulled_out_while_the_laptop_was_off(self):
+        """The profile daemon brings the last profile back at boot: balanced,
+        on battery. The charger's last state is kept over a reboot."""
+        kept = self.sb.home / ".local/state/xm-charger"
+        kept.parent.mkdir(parents=True)
+        kept.write_text("1\n")
+        self.ac.write_text("0\n")
+        self.start()
+        self.wait_call("xm-power charger off")
+        self.assertEqual(kept.read_text(), "0\n")
+        time.sleep(0.3)
+        self.assertEqual(len(self.calls_with("xm-power charger")), 1)
+
+    def test_same_charger_state_at_login_keeps_the_profile_you_picked(self):
+        kept = self.sb.home / ".local/state/xm-charger"
+        kept.parent.mkdir(parents=True)
+        for state in "0", "1":
+            with self.subTest(online=state):
+                self.sb.clear_calls()
+                kept.write_text(state + "\n")
+                self.ac.write_text(state + "\n")
+                proc = self.start()
+                time.sleep(0.3)
+                self.assertEqual(self.calls_with("xm-power charger"), [])
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(5)
+
     def test_battery_low_then_critical_once_each(self):
         self.ac.write_text("0\n")
         self.start()

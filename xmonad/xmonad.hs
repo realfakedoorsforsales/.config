@@ -9,7 +9,7 @@ import XMonad
 import XMonad.Actions.CycleWS (Direction1D (Next, Prev), WSType, ignoringWSs, moveTo, shiftTo, toggleWS')
 import XMonad.Hooks.EwmhDesktops (addEwmhWorkspaceSort, ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
 import XMonad.Hooks.ManageDocks (avoidStruts, checkDock, docks)
-import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog, isFullscreen)
+import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog, isFullscreen, isInProperty)
 import XMonad.Hooks.StatusBar (statusBarProp, withSB)
 import XMonad.Hooks.StatusBar.PP
 import XMonad.Layout.LayoutModifier (LayoutModifier (..), ModifiedLayout (..))
@@ -481,9 +481,13 @@ markLoading = do
   glass <- resource =? "xm-keys" <||> resource =? "xm-netwatch" <||> resource =? "xm-overview"
   shown <- liftX (alreadyShown w)
   program <- role =? "btop"
+  page <- className =? "com.anthropic.Claude" <&&> not <$> (isDialog <||> skipsTaskbar)
   liftX $ unless shown $ if dock then firstShow w (markWindow Bar w) else
-    markWindow (if glass then Glass else if program then Program else Cover) w
+    markWindow (if glass then Glass else if program then Program else if page then Page else Cover) w
   idHook
+  where
+    -- its small helper windows have no page to wait for
+    skipsTaskbar = isInProperty "_NET_WM_STATE" "_NET_WM_STATE_SKIP_TASKBAR"
 
 -- Mapped before xmonad managed it: opened while xmonad restarted (Alt+Q),
 -- drawn already. xm-loading saw it map with no mark and won't watch it, so
@@ -527,7 +531,8 @@ firstShow w act = withDisplay $ \d -> do
 -- Program: a terminal opened for one program (the bar's btop, by its role):
 -- the terminal draws itself empty at once, and btop up to 1.7 s later (it
 -- wakes the NVIDIA card), so the frost waits for the program's own drawing.
-data Veil = Bar | Glass | Cover | Program
+-- Page: Claude, whose window is empty for seconds before its page comes.
+data Veil = Bar | Glass | Cover | Program | Page
 
 markWindow :: Veil -> Window -> X ()
 markWindow veil w = withDisplay $ \d -> do
@@ -546,6 +551,7 @@ markWindow veil w = withDisplay $ \d -> do
       Glass -> (2, 0)
       Cover -> (3, 3848290696)
       Program -> (4, 3848290696)
+      Page -> (5, 3848290696)
 
 myManageHook :: ManageHook
 myManageHook = composeAll

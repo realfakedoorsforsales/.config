@@ -1013,6 +1013,53 @@ class FrostedPlaceholder(XmonadCase):
         wait_for(lambda: self.marks(w) == (None, None), 2, what="the stale mark cleared on start")
 
 
+class ClaudeOpens(XmonadCase):
+    """Claude's window is empty for seconds: X fills it with its background,
+    then it draws its shell, and every drawing reports the whole window. The
+    frost took that for the program and was gone before the page came."""
+    CLAUDE = "com.anthropic.Claude"
+    marks, start_watcher = FrostedPlaceholder.marks, FrostedPlaceholder.start_watcher
+
+    def log(self):
+        f = self.sb.home / ".local/state/xm-loading.log"
+        return f.read_text().splitlines() if f.exists() else []
+
+    def test_plain_frost_until_its_page_is_there(self):
+        self.start_watcher()
+        start = time.monotonic()
+        w = self.window(cls=self.CLAUDE, page_after=2600)   # past the 2 s every other window gets
+        while time.monotonic() < start + 2.3:
+            self.assertEqual(self.marks(w), ("5", COVER), f"after {time.monotonic() - start:.2f} s")
+            time.sleep(0.1)
+        wait_for(lambda: self.marks(w) == (None, None), 3, what="the frost to go")
+        self.assertGreater(time.monotonic() - start, 2.6)
+        self.assertLess(time.monotonic() - start, 4.2, "long after its page")
+        line = wait_for(self.log, 5, what="the log's line")[0]
+        self.assertRegex(line, r"com\.anthropic\.Claude .* page \d+, drawn \d+; detail \d+ then \d+$")
+
+    def test_without_a_page_it_unfrosts_after_10s(self):
+        self.start_watcher()
+        start = time.monotonic()
+        w = self.window(cls=self.CLAUDE, paint_delay=0, keep_painting=12000)
+        time.sleep(8.5)
+        self.assertEqual(self.marks(w), ("5", COVER))
+        wait_for(lambda: self.marks(w) == (None, None), 4, what="the frost to go")
+        self.assertGreater(time.monotonic() - start, 9.9)
+
+    def test_its_dialogs_open_as_any_window(self):
+        self.start_watcher()
+        w = self.window(cls=self.CLAUDE, dialog=True, paint_delay=0)
+        self.assertEqual(self.marks(w)[0], "3")
+        wait_for(lambda: self.marks(w) == (None, None), 2, what="the frost to go")
+
+    def test_the_log_tells_a_frost_that_went_too_early(self):
+        """Another program that opens like Claude: found after the next boot."""
+        self.start_watcher()
+        self.window(cls="Slowpage", page_after=1200)
+        line = wait_for(self.log, 6, what="the log's line")[0]
+        self.assertRegex(line, r"up \d+ min, Slowpage .*; detail 0 then \d+ EARLY$")
+
+
 class ClosePuff(XmonadCase):
     """Where a program closes its window, a frost puff (xm-loading) shows and
     fades out; a window xmonad hides (workspace, behind fullscreen) has none."""

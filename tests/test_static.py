@@ -341,6 +341,7 @@ class ChosenSettings(unittest.TestCase):
         self.assertIn("Bar -> (1, 0)", hs)   # hidden: its pane shows instead
         self.assertIn(f"Cover -> (3, {int(cover * 0xffffffff)})", hs)
         self.assertIn(f"Program -> (4, {int(cover * 0xffffffff)})", hs)
+        self.assertIn(f"Page -> (5, {int(cover * 0xffffffff)})", hs)
         self.assertGreater(cover, full - 0.005, "below the band frost.glsl draws")
         # the glass windows' fade in stays below the frost band, or they'd frost
         top = float(re.search(r"^GLASS_TOP = ([\d.]+)", watcher, re.M).group(1))

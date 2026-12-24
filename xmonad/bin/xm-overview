@@ -358,7 +358,6 @@ def step(selected, key):
 
 CSS = b"""
 window  { background: rgba(0, 0, 0, 0.65); border: 2px solid #5e5086; }   /* glass: picom blurs behind */
-label   { font-family: "JetBrainsMono Nerd Font"; color: #999999; font-size: 10pt; }
 """
 WHITE, GREY, PURPLE, FOCUS = (1, 1, 1), (0.4, 0.4, 0.4), (0.37, 0.31, 0.53), (0.78, 0.47, 0.87)
 GAP, NUMBER = 22, 26   # pixels between two tiles; the number's line above each
@@ -541,11 +540,9 @@ def main():
     win.connect("focus-out-event", unfocused)
     win.connect("delete-event", close)      # Alt+Shift+C
     win.connect("unmap-event", Gtk.main_quit)
-    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-    box.pack_start(area, False, False, 8)
-    box.pack_start(Gtk.Label(label="← → ↑ ↓ pick   ·   Enter or a click: go there   ·   Esc or Super: stay here"),
-                   False, False, 6)
-    win.add(box)
+    area.set_margin_top(8)
+    area.set_margin_bottom(8)
+    win.add(area)
     win.show_all()
     Gtk.main()
 

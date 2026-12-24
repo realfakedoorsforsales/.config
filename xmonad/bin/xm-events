@@ -13,7 +13,9 @@
 #   power profile       sysfs platform_profile, every 1 s (Settings; also the
 #                       bar's icon, xm-power)
 #   charger             sysfs, every 1 s (plugging in or out also switches the
-#                       power profile: balanced / power saver, see xm-power)
+#                       power profile: balanced / power saver, see xm-power);
+#                       also when that happened while the laptop was off: the
+#                       last state is kept in ~/.local/state/xm-charger
 #   battery             sysfs, every 5 s: warns at 15% and 5%, shuts down at 2%
 #                       after a minute's countdown (xm-battery last-minute)
 #   Bluetooth on / off  rfkill in sysfs, every 5 s (Settings, rfkill)
@@ -199,7 +201,14 @@ poll() {
 
   read_file "$bl/brightness"; bl_last=$REPLY
   read_file "$kbd/brightness"; kbd_last=$REPLY
-  read_file "$ac/online"; ac_last=$REPLY
+  # The charger as it was last: unplugged while the laptop was off, the
+  # profile daemon brought "balanced" back on battery. No change since: the
+  # profile you picked stays. Never kept yet: power saver if on battery.
+  local ac_file=${XDG_STATE_HOME:-$HOME/.local/state}/xm-charger
+  mkdir -p "${ac_file%/*}"
+  read_file "$ac/online"; online=$REPLY
+  read_file "$ac_file"; ac_last=${REPLY:-1}
+  [[ -n $online && $online == "$ac_last" ]] && echo "$online" >"$ac_file"
   bt_radio; radio_last=$REPLY
   read_file "$profile"; pp_last=$REPLY
   xm-power refresh   # the bar's power profile icon
@@ -225,6 +234,7 @@ poll() {
     if [[ -n $online && $online != "$ac_last" ]]; then
       if ((online)); then xm-power charger on; else xm-power charger off; fi
       ac_last=$online
+      echo "$online" >"$ac_file"
       warned=100
       read_file "$profile"; pp_last=$REPLY   # that change has its pop-up
     fi

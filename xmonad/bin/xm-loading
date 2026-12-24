@@ -35,6 +35,24 @@ program's drawing counts: large, but not the whole window (the terminal
 paints that itself; its title bar and scrollbar aren't the program's), up
 to PROGRAM_CAP. btop draws in three parts up to 0.14 s apart: PROGRAM_QUIET.
 
+Claude (mark 5) opens a window that is empty for seconds: X fills it with its
+background as it is shown, 0.45 s later it draws itself at the size it had
+last time in a corner, then at its tile's, with only the window buttons, and
+its page comes 1.2-5.5 s after the window (53 starts in its own log; the slow
+ones mostly the first after a boot; offline, 10 s and more). The background
+passed for the whole drawing: the frost went at 0.3 s, over all of that. And
+every drawing it reports is the whole window, so Damage can't tell the page
+from the shell. So there the window's picture is looked at after it drew
+(every PAGE_LOOK at most, ~10 ms): the page is there once PAGE_CELLS cells of
+CELL pixels hold text or pictures (PAGE_SHADES colours in a line of one)
+below the title bar. Plain frost till then, PAGE_CAP at most.
+
+A log of every opening, ~/.local/state/xm-loading.log (the last LOG_LINES;
+no window titles): what drew when, why the frost went, and the detail in the
+window as it went and AFTER seconds later. "EARLY" at the end: much more came
+later, so the frost went too soon. For artifacts seen now and then, as at the
+first start after a boot.
+
 Closing: picom can't animate a closed window (every program here hides its
 window before destroying it, and to picom that is the same as xmonad hiding
 it for a workspace switch). xmonad tells them apart: after a window it
@@ -104,6 +122,12 @@ COVER_FADE = 0.1    # seconds from there to FULL, the program showing blurred
 WHOLE_CAP = 1.0     # seconds to wait for the program to draw its whole window
 PROGRAM_CAP = 4.0     # btop's terminal: seconds it may stay frosted...
 PROGRAM_QUIET = 0.25  # ...and without drawing that mean "drawn"
+PAGE_CAP = 10.0     # Claude: seconds it may stay frosted without its page
+PAGE_LOOK = 0.2     # seconds between two looks for it
+PAGE_SETTLE = 0.5   # seconds it may go on drawing once the page is there
+CELL, PAGE_CELLS, PAGE_SHADES = 80, 6, 6
+AFTER = 2.0         # seconds after the frost went, for the log's second look
+LOG_LINES = 300
 PUFF = 0.25   # seconds the frost puff of a closed window takes to fade out
 BAR_IN = 0.3        # seconds an opening bar or tray then takes to fade in over it
 PUFF_START = 0.88   # its opacity at first: below frost.glsl's 0.90-0.99 band
@@ -119,6 +143,7 @@ CREATE_NOTIFY, DESTROY_NOTIFY, UNMAP_NOTIFY, MAP_NOTIFY, CONFIGURE_NOTIFY = 16, 
 PROPERTY_NOTIFY, PROPERTY_NEW_VALUE = 28, 0
 WM_STATE_ICONIC = 3   # what xmonad sets on a window it hides (workspace, fullscreen)
 IS_VIEWABLE = 2
+Z_PIXMAP = 2
 TRUE_COLOR, CW_BACK_PIXEL, CW_BORDER_PIXEL, CW_OVERRIDE_REDIRECT, CW_COLORMAP = 4, 1 << 1, 1 << 3, 1 << 9, 1 << 13
 SUBSTRUCTURE_NOTIFY, PROPERTY_CHANGE = 1 << 19, 1 << 22
 XA_CARDINAL = 6
@@ -172,6 +197,12 @@ class XClassHint(ctypes.Structure):
     _fields_ = [("res_name", ctypes.c_char_p), ("res_class", ctypes.c_char_p)]
 
 
+class XImage(ctypes.Structure):   # as far as it is read here
+    _fields_ = [("width", I), ("height", I), ("xoffset", I), ("format", I), ("data", P),
+                ("byte_order", I), ("bitmap_unit", I), ("bitmap_bit_order", I), ("bitmap_pad", I),
+                ("depth", I), ("bytes_per_line", I), ("bits_per_pixel", I)]
+
+
 class XRectangle(ctypes.Structure):
     _fields_ = [("x", ctypes.c_short), ("y", ctypes.c_short),
                 ("width", ctypes.c_ushort), ("height", ctypes.c_ushort)]
@@ -191,6 +222,7 @@ class XEvent(ctypes.Union):
 
 x11 = ctypes.CDLL("libX11.so.6")
 xdamage = ctypes.CDLL("libXdamage.so.1")
+xcomposite = ctypes.CDLL("libXcomposite.so.1")
 for lib, name, res, args in [
     (x11, "XOpenDisplay", P, [ctypes.c_char_p]),
     (x11, "XDefaultRootWindow", L, [P]),
@@ -223,6 +255,10 @@ for lib, name, res, args in [
     (x11, "XSetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
     (x11, "XGetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
     (x11, "XGetWindowAttributes", I, [P, L, ctypes.POINTER(XWindowAttributes)]),
+    (x11, "XGetImage", ctypes.POINTER(XImage), [P, L, I, I, U, U, L, I]),
+    (x11, "XDestroyImage", I, [ctypes.POINTER(XImage)]),
+    (x11, "XFreePixmap", I, [P, L]),
+    (xcomposite, "XCompositeNameWindowPixmap", L, [P, L]),
     (xdamage, "XDamageQueryExtension", I, [P, ctypes.POINTER(I), ctypes.POINTER(I)]),
     (xdamage, "XDamageCreate", L, [P, L, I]),
     (xdamage, "XDamageDestroy", None, [P, L]),
@@ -231,7 +267,8 @@ for lib, name, res, args in [
     getattr(lib, name).argtypes = args
 
 # windows vanish between an event and our request: X errors are expected, not fatal
-ERROR_HANDLER = ctypes.CFUNCTYPE(I, P, P)(lambda _d, _e: 0)
+failed = []   # one for each, since the last loop or detail()
+ERROR_HANDLER = ctypes.CFUNCTYPE(I, P, P)(lambda _d, _e: failed.append(1) or 0)
 x11.XSetErrorHandler(ctypes.cast(ERROR_HANDLER, P))
 
 T0 = time.monotonic()
@@ -240,6 +277,67 @@ T0 = time.monotonic()
 def log(*a):
     if DEBUG:
         print(f"{(time.monotonic() - T0) * 1000:8.1f} ms", *a, file=sys.stderr, flush=True)
+
+
+def cells(data, width, height, stride, enough=None):
+    """How many CELL-sized parts of a picture hold text or pictures: a line of
+    one with PAGE_SHADES colours (a plain edge or a grey bar has fewer).
+    Without the top row, the title bar's buttons. Stops at `enough`."""
+    pixels, line, seen = memoryview(data).cast("I"), stride // 4, set()
+    for y in range(CELL, height, 14):   # a line of text is about that high
+        row = pixels[y * line:y * line + width]
+        for c in range(width // CELL):
+            cell = (c, y // CELL)
+            if cell not in seen and len(set(row[c * CELL:(c + 1) * CELL])) >= PAGE_SHADES:
+                seen.add(cell)
+                if len(seen) == enough:
+                    return enough
+    return len(seen)
+
+
+def log_file():
+    return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "xm-loading.log")
+
+
+class Opening:
+    """One line of the log: how a window opened."""
+
+    def __init__(self, name, size):
+        self.start, self.name, self.last = time.monotonic(), name, None
+        self.parts, self.detail = [], None
+        self.size = size
+
+    def ms(self):
+        return round((time.monotonic() - self.start) * 1000)
+
+    def add(self, what):
+        self.parts.append(f"{what} {self.ms()}")
+
+    def drew(self, w, h):
+        """Only a drawing of another size than the one before."""
+        if (w, h) != self.last and len(self.parts) < 12:
+            self.add(f"{w}x{h}")
+        self.last = w, h
+
+    def write(self, later):
+        early = self.detail is not None and later is not None and later > 2 * self.detail + 10
+        try:
+            with open("/proc/uptime") as f:
+                up = float(f.read().split()[0]) / 60
+            path = log_file()
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            try:
+                with open(path) as f:
+                    old = f.readlines()[-(LOG_LINES - 1):]
+            except FileNotFoundError:
+                old = []
+            old.append(f"{time.strftime('%F %T')} up {up:.0f} min, {self.name} {self.size[0]}x{self.size[1]}: "
+                       + ", ".join(self.parts) + f"; detail {self.detail} then {later}{' EARLY' if early else ''}\n")
+            with open(path + ".new", "w") as f:
+                f.writelines(old)
+            os.replace(path + ".new", path)
+        except (OSError, ValueError) as e:   # a full disk is no reason to stop
+            log(f"no log: {e}")
 
 
 class Watcher:
@@ -253,6 +351,10 @@ class Watcher:
         self.covered = {}     # window under plain frost -> [drawn so far (left, top, right, bottom)
                               # or None, when it was all drawn and the cover began to go, or None]
         self.programs = set() # of those, terminals whose program is still to draw (mark 4)
+        self.pages = {}       # of those, Claude's without its page yet (mark 5) -> [drew since, last look]
+        self.paged = {}       # then -> when it came
+        self.log = {}         # window opening -> its Opening
+        self.later = {}       # opened window -> when to look at it again for the log
         self.fading = {}      # window -> (when its fade started, glass, opacity it started at)
         self.managed = {}     # shown window xmonad manages -> (x, y, width, height) with border
         self.docks = set()    # of those, the bar and the tray
@@ -287,7 +389,7 @@ class Watcher:
 
     def marked(self, w):
         """_XM_LOADING: 1 bar or tray (a pane, then fades in), 2 glass (fades in), 3 plain frost first,
-        4 the same till the terminal's program has drawn, None."""
+        4 the same till the terminal's program has drawn, 5 till Claude's page is there, None."""
         typ, fmt, n, after, data = L(), I(), L(), L(), P()
         ok = x11.XGetWindowProperty(self.dpy, w, self.mark, 0, 1, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
                                     ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
@@ -297,6 +399,56 @@ class Watcher:
         if data:
             x11.XFree(data)
         return value
+
+    def detail(self, w, enough=None):
+        """cells() of what the window shows now; None if it can't be read."""
+        a = XWindowAttributes()
+        if (not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)) or a.map_state != IS_VIEWABLE
+                or a.depth not in (24, 32)):
+            return None
+        # the pixmap picom draws it from; none (no picom): the window itself,
+        # which X only gives while all of it is on the screen
+        failed.clear()
+        pixmap = xcomposite.XCompositeNameWindowPixmap(self.dpy, w)
+        x11.XSync(self.dpy, 0)
+        b = 0 if failed else a.border_width
+        im = x11.XGetImage(self.dpy, w if failed else pixmap, b, b, a.width, a.height, 0xffffffff, Z_PIXMAP)
+        if not failed:
+            x11.XFreePixmap(self.dpy, pixmap)
+        if not im:
+            return None
+        i = im.contents
+        data = ctypes.string_at(i.data, i.bytes_per_line * i.height) if i.bits_per_pixel == 32 else None
+        size = i.width, i.height, i.bytes_per_line
+        x11.XDestroyImage(im)
+        return cells(data, *size, enough) if data else None
+
+    def page_step(self, w, now):
+        """Has Claude's page come?"""
+        page = self.pages[w]
+        if not page[0] or now < page[1] + PAGE_LOOK:
+            return
+        page[:] = False, now
+        if (self.detail(w, PAGE_CELLS) or 0) >= PAGE_CELLS:
+            del self.pages[w]
+            self.covered[w][1] = self.paged[w] = time.monotonic()
+            if w in self.log:
+                self.log[w].add("page")
+            log(f"  page {w:#x}")
+
+    def name(self, w):
+        hint = XClassHint()
+        if not x11.XGetClassHint(self.dpy, w, ctypes.byref(hint)):
+            return "?"
+        name = (hint.res_class or b"?").decode(errors="replace")
+        return name.replace("\n", " ")[:40]
+
+    def end_log(self, w, look):
+        """The opening's line: after the second look, or cut short."""
+        self.later.pop(w, None)
+        opening = self.log.pop(w, None)
+        if opening:
+            opening.write(self.detail(w) if look else None)
 
     def lowest_popup(self):
         """Of dunst's pop-ups on screen (None: none): panes go under it."""
@@ -473,6 +625,15 @@ class Watcher:
         start = self.cover(w, time.monotonic())
         self.covered.pop(w, None)
         self.programs.discard(w)
+        self.pages.pop(w, None)
+        self.paged.pop(w, None)
+        if w in self.log:
+            self.log[w].add(why.split(",")[0])
+            if fade:
+                self.log[w].detail = self.detail(w)
+                self.later[w] = time.monotonic() + AFTER
+            else:
+                self.end_log(w, look=False)
         bar = w in self.bars
         self.bars.discard(w)
         self.forget(w)
@@ -488,6 +649,9 @@ class Watcher:
         """The program drew here: once its drawings reach every edge of the
         window, the cover goes."""
         seen = self.covered.get(w)
+        if w in self.pages:
+            self.pages[w][0] = True   # page_step looks at it
+            return
         if not seen or seen[1]:
             return
         a, g = d.area, d.geometry   # the window as it is now
@@ -585,8 +749,14 @@ class Watcher:
                     self.frosted[w] = [time.monotonic(), None, mark in (1, 2)]
                     if mark == 1:
                         self.bars.add(w)
-                    if mark in (3, 4):
+                    if mark in (3, 4, 5):
                         self.covered[w] = [None, None]
+                        a = XWindowAttributes()
+                        x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a))
+                        self.later.pop(w, None)
+                        self.log[w] = Opening(self.name(w), (a.width, a.height))
+                    if mark == 5:
+                        self.pages[w] = [False, 0]
                     if mark == 4:
                         self.programs.add(w)
                     log(f"{'hidden' if mark in (1, 2) else 'frosted'} {w:#x}")
@@ -600,6 +770,8 @@ class Watcher:
             if w in self.frosted and a.x >= 0 and a.y >= 0:   # inside: the program drew
                 self.frosted[w][1] = time.monotonic()
                 self.drew(w, d)
+                if w in self.log:
+                    self.log[w].drew(a.width, a.height)
                 log(f"  paint {w:#x}: {a.width}x{a.height} at {a.x},{a.y}")
             elif w in self.frosted:
                 log(f"  skip {w:#x}: {a.width}x{a.height} at {a.x},{a.y} (shown, with the border)")
@@ -618,6 +790,8 @@ class Watcher:
             elif t == DESTROY_NOTIFY and (w in self.managed or w in self.unmapped):   # gone while shown: closed too
                 self.docks.discard(w)
                 self.puff(self.managed.pop(w, None) or self.unmapped.pop(w))
+            if w in self.later or (t == DESTROY_NOTIFY and w in self.log):
+                self.end_log(w, look=False)   # gone before the second look
             if t == UNMAP_NOTIFY and w in self.frosted:
                 # hidden before it painted (another workspace): no mark left
                 # to come back frosted with nobody watching it
@@ -629,6 +803,8 @@ class Watcher:
                 self.frosted.pop(w, None)
                 self.covered.pop(w, None)
                 self.programs.discard(w)
+                self.pages.pop(w, None)
+                self.paged.pop(w, None)
                 self.bars.discard(w)
                 self.fading.pop(w, None)
                 self.forget(w)
@@ -648,9 +824,12 @@ class Watcher:
             while x11.XPending(self.dpy):
                 x11.XNextEvent(self.dpy, ctypes.byref(ev))
                 self.handle(ev)
+            failed.clear()
             now = time.monotonic()
             for w in list(self.fading):
                 self.fade_step(w, now)
+            for w in list(self.pages):
+                self.page_step(w, now)
             for w in [w for w, (_, gone) in self.covered.items() if gone]:
                 self.cover_step(w, now)
             for w in list(self.opening):
@@ -660,10 +839,14 @@ class Watcher:
             for w, due in list(self.due().items()):
                 if now >= due:
                     shown, last, _ = self.frosted[w]
-                    cap = PROGRAM_CAP if w in self.programs else CAP
+                    cap = (PROGRAM_CAP if w in self.programs else PAGE_CAP if w in self.pages
+                           else 2 * PAGE_CAP if w in self.paged else CAP)   # its page came: never capped
                     self.unfrost(w, f"drawn, quiet since {(last - shown) * 1000:.0f} ms" if last
                                  and now < shown + cap else f"cap: {cap:g} s")
-            wait = min(self.due().values(), default=now + 3600) - now
+            for w in [w for w, at in self.later.items() if now >= at]:
+                self.end_log(w, look=True)
+            looks = [last + PAGE_LOOK for drew, last in self.pages.values() if drew]
+            wait = min([*self.due().values(), *looks, *self.later.values()], default=now + 3600) - now
             if self.fading or self.puffed or self.opening or any(gone for _, gone in self.covered.values()):
                 wait = min(wait, FRAME)
             select.select([fd], [], [], max(0.0, wait))
@@ -673,8 +856,13 @@ class Watcher:
         shown and QUIET after its last paint, not before it is all drawn
         (WHOLE_CAP at most); CAP after shown at the latest.
         A glass window: GLASS_QUIET after its last paint (hidden, it can't blink).
-        btop's terminal: PROGRAM_QUIET, once btop has drawn; PROGRAM_CAP at the latest."""
+        btop's terminal: PROGRAM_QUIET, once btop has drawn; PROGRAM_CAP at the latest.
+        Claude: once its page is there and quiet, or PAGE_SETTLE later; PAGE_CAP at the latest."""
         def due(w, shown, last, glass):
+            if w in self.pages:
+                return shown + PAGE_CAP
+            if w in self.paged:
+                return max(shown + MIN, min(last + QUIET, self.paged[w] + PAGE_SETTLE))
             if w in self.programs:
                 drawn = w not in self.covered or self.covered[w][1]
                 return min(shown + PROGRAM_CAP, max(shown + MIN, last + PROGRAM_QUIET) if drawn else shown + PROGRAM_CAP)

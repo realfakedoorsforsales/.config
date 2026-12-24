@@ -275,7 +275,7 @@ class Window:
     def __init__(self, x, cls="TestWindow", dialog=False, fullscreen_at_map=False, fullscreen_before_map=False,
                  size="400x300", colour="808080", paint_delay=None, argb=False, keep_painting=0,
                  window_type=None, strut_bottom=0, first_paint=None, whole_after=None,
-                 program_after=None, program_size=None, role=None, popup=False, map_raised=False):
+                 program_after=None, program_size=None, role=None, popup=False, map_raised=False, page_after=None):
         args = ["python3", str(TESTS / "xclient.py"), "--class", cls, "--size", size,
                 "--colour", colour]
         if dialog:
@@ -298,7 +298,8 @@ class Window:
             args += ["--first-paint", first_paint]
         if whole_after is not None:
             args += ["--whole-after", str(whole_after)]
-        for name, value in (("--program-after", program_after), ("--program-size", program_size), ("--role", role)):
+        for name, value in (("--program-after", program_after), ("--program-size", program_size), ("--role", role),
+                            ("--page-after", page_after)):
             if value is not None:
                 args += [name, str(value)]
         if popup:

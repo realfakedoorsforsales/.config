@@ -6,6 +6,18 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.7.1 — 2026-12-25
+
+- Claude stays frosted until its page is there (10 s at most). Its window is
+  empty for 1.2-5.5 s, longest at the first start after a boot, and the frost
+  went at 0.3 s: over a blank window, then its old size drawn in a corner.
+- Every window's opening is logged in `~/.local/state/xm-loading.log` (what
+  drew when, no titles); "EARLY" marks a frost that went before the program
+  was there. For artifacts seen now and then.
+- The charger pulled out (or put in) while the laptop was off switches the
+  power profile at login: the old one came back, balanced on battery.
+- The workspaces overview has no line of key hints under it.
+
 ## 1.7.0 — 2026-12-24
 
 - Super on its own (a tap) shows all nine workspaces in small, as they looked
