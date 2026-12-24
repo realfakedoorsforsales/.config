@@ -77,7 +77,7 @@ Config
   , template =
       " <action=`xm-dmenu run`><fn=2><fc=#8f4e8b></fc></fn></action>  %UnsafeXMonadLog%\
       \ }{\
-      \<action=`terminator -x btop`>%cpu%%temp%</action>  %gpu%  <action=`terminator -x btop`>%memory%</action>  <action=`xm-netwatch`>%net%</action>\
+      \<action=`terminator -u -r btop -x btop`>%cpu%%temp%</action>  %gpu%  <action=`terminator -u -r btop -x btop`>%memory%</action>  <action=`xm-netwatch`>%net%</action>\
       \  <fc=#453a62>|</fc>  \
       \<action=`xm-ip copy`>%ip%</action>  \
       \<action=`xm-wifi menu` button=1><action=`xm-wifi toggle` button=3>%wifi%</action></action>  \

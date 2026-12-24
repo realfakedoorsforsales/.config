@@ -1,0 +1,258 @@
+#!/usr/bin/python3
+"""The keyboard on the lock screen: which layout you type in (GB BY RU), and
+whether Caps Lock and Num Lock are on. i3lock shows none of it until you type,
+and never says what Super+Space does. Started by xm-lock, for one lock.
+
+A strip on every monitor, below i3lock's ring. Each is a child of i3lock's own
+window: it can't cover or take anything from the lock (i3lock raises itself
+over any window above it, but doesn't count its own children), takes no keys,
+and X removes it with i3lock's window. If this fails, the screen is still
+locked, just without the strip.
+
+Sleeps until X reports a layout or lock change (XKB state events): no polling
+once i3lock's window is there.
+"""
+import ctypes
+import subprocess
+import sys
+import time
+
+from PIL import Image, ImageDraw, ImageFont
+
+WAIT_S = 10          # for i3lock's window
+BELOW = 170          # px from a monitor's middle to the strip's (the ring reaches 90)
+FONT = "JetBrainsMono Nerd Font"
+SIZE = 17
+PAD_X, PAD_Y, GAP = 12, 9, 6
+BLACK, WHITE, GREY = (0, 0, 0), (255, 255, 255), (0x77, 0x77, 0x77)
+PURPLE, FRAME, RED = (0x8F, 0x4E, 0x8B), (0x5E, 0x50, 0x86), (0xFF, 0x7B, 0x72)
+HINT = "Super+Space"
+CAPS_MASK, NUM_LOCK = 0x02, 0xFF7F
+
+P, L, I, U = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
+CORE_KBD = 0x0100
+STATE_NOTIFY, MOD_LOCK, GROUP_STATE = 2, 1 << 3, 1 << 4
+STRUCTURE_NOTIFY, DESTROY_NOTIFY, CONFIGURE_NOTIFY = 1 << 17, 17, 22
+VIEWABLE, ZPIXMAP = 2, 2
+
+
+class XkbStateRec(ctypes.Structure):
+    _fields_ = [
+        ("group", ctypes.c_ubyte), ("locked_group", ctypes.c_ubyte),
+        ("base_group", ctypes.c_ushort), ("latched_group", ctypes.c_ushort),
+        ("mods", ctypes.c_ubyte), ("base_mods", ctypes.c_ubyte),
+        ("latched_mods", ctypes.c_ubyte), ("locked_mods", ctypes.c_ubyte),
+        ("compat_state", ctypes.c_ubyte), ("grab_mods", ctypes.c_ubyte),
+        ("compat_grab_mods", ctypes.c_ubyte), ("lookup_mods", ctypes.c_ubyte),
+        ("compat_lookup_mods", ctypes.c_ubyte), ("ptr_buttons", ctypes.c_ushort),
+    ]
+
+
+class XClassHint(ctypes.Structure):
+    _fields_ = [("res_name", ctypes.c_char_p), ("res_class", ctypes.c_char_p)]
+
+
+class XWindowAttributes(ctypes.Structure):
+    _fields_ = [("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I), ("depth", I),
+                ("visual", P), ("root", L), ("c_class", I), ("bit_gravity", I), ("win_gravity", I),
+                ("backing_store", I), ("backing_planes", L), ("backing_pixel", L), ("save_under", I),
+                ("colormap", L), ("map_installed", I), ("map_state", I), ("all_event_masks", ctypes.c_long),
+                ("your_event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+                ("override_redirect", I), ("screen", P)]
+
+
+class XRRMonitorInfo(ctypes.Structure):
+    _fields_ = [("name", L), ("primary", I), ("automatic", I), ("noutput", I), ("x", I), ("y", I),
+                ("width", I), ("height", I), ("mwidth", I), ("mheight", I), ("outputs", P)]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [("type", I), ("pad", ctypes.c_long * 24)]
+
+
+x11 = ctypes.CDLL("libX11.so.6")
+xrandr = ctypes.CDLL("libXrandr.so.2")
+for lib, name, res, args in [
+    (x11, "XOpenDisplay", P, [ctypes.c_char_p]),
+    (x11, "XDefaultRootWindow", L, [P]),
+    (x11, "XDefaultScreen", I, [P]),
+    (x11, "XDefaultGC", P, [P, I]),
+    (x11, "XQueryTree", I, [P, L, ctypes.POINTER(L), ctypes.POINTER(L),
+                            ctypes.POINTER(ctypes.POINTER(L)), ctypes.POINTER(U)]),
+    (x11, "XGetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
+    (x11, "XGetWindowAttributes", I, [P, L, ctypes.POINTER(XWindowAttributes)]),
+    (x11, "XCreateSimpleWindow", L, [P, L, I, I, U, U, U, L, L]),
+    (x11, "XSelectInput", I, [P, L, ctypes.c_long]),
+    (x11, "XMoveWindow", I, [P, L, I, I]),
+    (x11, "XMapWindow", I, [P, L]),
+    (x11, "XDestroyWindow", I, [P, L]),
+    (x11, "XCreatePixmap", L, [P, L, U, U, U]),
+    (x11, "XFreePixmap", I, [P, L]),
+    (x11, "XCreateImage", P, [P, P, U, I, I, P, U, U, I, I]),
+    (x11, "XPutImage", I, [P, L, P, P, I, I, I, I, U, U]),
+    (x11, "XSetWindowBackgroundPixmap", I, [P, L, L]),
+    (x11, "XClearWindow", I, [P, L]),
+    (x11, "XFree", I, [P]),
+    (x11, "XSync", I, [P, I]),
+    (x11, "XPending", I, [P]),
+    (x11, "XNextEvent", I, [P, ctypes.POINTER(XEvent)]),
+    (x11, "XSetErrorHandler", P, [P]),
+    (x11, "XkbQueryExtension", I, [P] + [ctypes.POINTER(I)] * 5),
+    (x11, "XkbGetState", I, [P, U, ctypes.POINTER(XkbStateRec)]),
+    (x11, "XkbKeysymToModifiers", U, [P, L]),
+    (x11, "XkbSelectEventDetails", I, [P, U, U, L, L]),
+    (xrandr, "XRRGetMonitors", ctypes.POINTER(XRRMonitorInfo), [P, L, I, ctypes.POINTER(I)]),
+    (xrandr, "XRRFreeMonitors", None, [ctypes.POINTER(XRRMonitorInfo)]),
+]:
+    getattr(lib, name).restype = res
+    getattr(lib, name).argtypes = args
+
+# i3lock's window can go at any moment (unlocked): not an error
+ERROR_HANDLER = ctypes.CFUNCTYPE(I, P, P)(lambda _d, _e: 0)
+
+
+def layouts():
+    out = subprocess.run(["setxkbmap", "-query"], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        if line.startswith("layout:"):
+            return [name.upper() for name in line.split()[1].split(",")]
+    return []
+
+
+def font():
+    path = subprocess.run(["fc-match", "-f", "%{file}", FONT], capture_output=True, text=True).stdout
+    return ImageFont.truetype(path, SIZE)
+
+
+def draw(names, group, caps, num, face):
+    """The strip: the layouts as the bar shows workspaces (the one in use on
+    purple), then the two locks, lit while on. Its size never changes."""
+    cells = [(name, WHITE if i == group else GREY, PURPLE if i == group else BLACK)
+             for i, name in enumerate(names)] if len(names) > 1 else []
+    locks = [("Caps Lock", BLACK if caps else GREY, RED if caps else BLACK),
+             ("Num Lock", WHITE if num else GREY, BLACK)]
+    hint = [(HINT, GREY, BLACK)] if cells else []
+    row = [*hint, *cells, None, *locks] if cells else locks
+    wide = [2 * PAD_X if c is None else round(face.getlength(c[0])) + 2 * PAD_X for c in row]
+    ascent, descent = face.getmetrics()
+    tall = ascent + descent + 2 * PAD_Y
+    img = Image.new("RGB", (sum(wide) + 2 * GAP, tall + 2 * GAP), BLACK)
+    pen = ImageDraw.Draw(img)
+    pen.rectangle((0, 0, img.width - 1, img.height - 1), outline=FRAME)
+    x = GAP
+    for cell, w in zip(row, wide):
+        if cell is None:
+            pen.line((x + w // 2, GAP + 4, x + w // 2, img.height - GAP - 5), fill=FRAME)
+        else:
+            text, colour, back = cell
+            pen.rectangle((x, GAP, x + w - 1, GAP + tall - 1), fill=back)
+            pen.text((x + PAD_X, GAP + PAD_Y), text, font=face, fill=colour)
+        x += w
+    return img
+
+
+class Strip:
+    def __init__(self, dpy, lock):
+        self.dpy, self.lock, self.wins, self.size = dpy, lock, [], (0, 0)
+        attrs = XWindowAttributes()
+        x11.XGetWindowAttributes(dpy, lock, ctypes.byref(attrs))
+        self.depth, self.visual = attrs.depth, attrs.visual
+        if self.depth != 24:
+            sys.exit(f"xm-lock-keys: a {self.depth}-bit screen")
+        self.gc = x11.XDefaultGC(dpy, x11.XDefaultScreen(dpy))
+
+    def places(self):
+        """The strip's corner on each monitor."""
+        n = I()
+        ms = xrandr.XRRGetMonitors(self.dpy, x11.XDefaultRootWindow(self.dpy), 1, ctypes.byref(n))
+        w, h = self.size
+        try:
+            return [(m.x + (m.width - w) // 2, m.y + m.height // 2 + BELOW - h // 2)
+                    for m in (ms[i] for i in range(n.value))]
+        finally:
+            if ms:
+                xrandr.XRRFreeMonitors(ms)
+
+    def place(self):
+        """One strip per monitor; again when i3lock's window changes size (a
+        monitor plugged in or out)."""
+        places = self.places()
+        while len(self.wins) > len(places):
+            x11.XDestroyWindow(self.dpy, self.wins.pop())
+        while len(self.wins) < len(places):
+            self.wins.append(x11.XCreateSimpleWindow(self.dpy, self.lock, 0, 0, *self.size, 0, 0, 0))
+        for win, (x, y) in zip(self.wins, places):
+            x11.XMoveWindow(self.dpy, win, x, y)
+
+    def show(self, img):
+        if img.size != self.size:   # the first time only: the size is fixed
+            self.size = img.size
+            self.place()
+        self.pixels = ctypes.create_string_buffer(img.tobytes("raw", "BGRX"))
+        w, h = img.size
+        pixmap = x11.XCreatePixmap(self.dpy, self.lock, w, h, self.depth)
+        image = x11.XCreateImage(self.dpy, self.visual, self.depth, ZPIXMAP, 0,
+                                 ctypes.cast(self.pixels, P), w, h, 32, 0)
+        x11.XPutImage(self.dpy, pixmap, self.gc, image, 0, 0, 0, 0, w, h)
+        x11.XFree(image)   # the struct only: the pixels are ours
+        for win in self.wins:   # as the background: X redraws it by itself
+            x11.XSetWindowBackgroundPixmap(self.dpy, win, pixmap)
+            x11.XMapWindow(self.dpy, win)
+            x11.XClearWindow(self.dpy, win)
+        x11.XFreePixmap(self.dpy, pixmap)
+        x11.XSync(self.dpy, 0)
+
+
+def lock_window(dpy):
+    """i3lock's window, once it is on screen."""
+    root, r, parent, kids, n = x11.XDefaultRootWindow(dpy), L(), L(), ctypes.POINTER(L)(), U()
+    if not x11.XQueryTree(dpy, root, ctypes.byref(r), ctypes.byref(parent), ctypes.byref(kids), ctypes.byref(n)):
+        return None
+    try:
+        for i in range(n.value):
+            hint, attrs = XClassHint(), XWindowAttributes()
+            if (x11.XGetClassHint(dpy, kids[i], ctypes.byref(hint)) and hint.res_class == b"i3lock"
+                    and x11.XGetWindowAttributes(dpy, kids[i], ctypes.byref(attrs))
+                    and attrs.map_state == VIEWABLE):
+                return kids[i]
+    finally:
+        if kids:
+            x11.XFree(kids)
+    return None
+
+
+def main():
+    dpy = x11.XOpenDisplay(None)
+    if not dpy:
+        sys.exit("xm-lock-keys: cannot open the X display")
+    x11.XSetErrorHandler(ctypes.cast(ERROR_HANDLER, P))
+    ints = [I() for _ in range(3)] + [I(1), I(0)]
+    if not x11.XkbQueryExtension(dpy, *map(ctypes.byref, ints)):
+        sys.exit("xm-lock-keys: the X server has no XKB extension")
+    names, face, num_mask = layouts(), font(), x11.XkbKeysymToModifiers(dpy, NUM_LOCK)
+    end = time.monotonic() + WAIT_S
+    while not (lock := lock_window(dpy)):
+        if time.monotonic() > end:
+            sys.exit("xm-lock-keys: no i3lock window")
+        time.sleep(0.03)
+    x11.XSelectInput(dpy, lock, STRUCTURE_NOTIFY)
+    x11.XkbSelectEventDetails(dpy, CORE_KBD, STATE_NOTIFY, MOD_LOCK | GROUP_STATE, MOD_LOCK | GROUP_STATE)
+    if lock_window(dpy) != lock:   # unlocked before its end could be reported
+        return
+    strip, shown, state, ev = Strip(dpy, lock), None, XkbStateRec(), XEvent()
+    while True:
+        x11.XkbGetState(dpy, CORE_KBD, ctypes.byref(state))
+        now = (state.group, bool(state.locked_mods & CAPS_MASK), bool(state.locked_mods & num_mask))
+        if now != shown:
+            shown = now
+            strip.show(draw(names, *now, face))
+        x11.XNextEvent(dpy, ctypes.byref(ev))   # sleeps here
+        if ev.type == DESTROY_NOTIFY:
+            return   # unlocked
+        if ev.type == CONFIGURE_NOTIFY:
+            strip.place()
+            shown = None
+
+
+if __name__ == "__main__":
+    main()

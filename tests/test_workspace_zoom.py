@@ -2,7 +2,8 @@
 workspace, its windows grow from 96% to full size; a new window opens at
 full size at once (it has the frost instead). Changing or resetting the
 layout zooms the same way (xmonad marks the windows _XM_LAYOUT for picom's
-rule). Fullscreen video grows out of its tile and shrinks back into it;
+rule), and so does the window you jump to from a pop-up, from 85%
+(_XM_JUMP). Fullscreen video grows out of its tile and shrinks back into it;
 other tile changes stay instant. Through a real picom on the hidden X
 server, with only picom.conf's animations and rules (frost.glsl needs glx)."""
 import re
@@ -16,7 +17,7 @@ from pathlib import Path
 from PIL import ImageGrab
 
 from test_xmonad import XmonadCase
-from xmtest import wait_for
+from xmtest import BIN, wait_for
 
 CONF = (Path(__file__).resolve().parent.parent / "config/picom/picom.conf").read_text()
 ANIMATIONS = re.search(r"(?ms)^animations = \(\{.*?^\}\);", CONF)
@@ -66,7 +67,9 @@ class ThroughPicom(XmonadCase):
         super().setUp()
         conf = tempfile.NamedTemporaryFile("w", suffix=".conf", delete=False)
         self.addCleanup(Path(conf.name).unlink)
-        conf.write('backend = "xrender";\nshadow = false;\n' + ANIMATIONS.group(0) + "\n" + RULES.group(0) + "\n")
+        # opacity followed as in picom.conf: a jump in view starts by it
+        self.assertRegex(CONF, r"(?m)^detect-client-opacity = true;")
+        conf.write('backend = "xrender";\nshadow = false;\ndetect-client-opacity = true;\n' + ANIMATIONS.group(0) + "\n" + RULES.group(0) + "\n")
         conf.close()
         picom = subprocess.Popen(["/usr/bin/picom", "--config", conf.name], env=self.sb.env,
                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -145,6 +148,138 @@ class ZoomThroughPicom(ThroughPicom):
                 wait_for(lambda: self.x.prop(main.id, "_XM_LAYOUT") is None, 2,
                          what="the mark to go")
         self.assertEqual((main.info()["x"], main.info()["y"]), (i["x"], i["y"]))
+
+
+class JumpZoom(ZoomThroughPicom):
+    """Going to a window from a pop-up (its program asks for the focus) or
+    with Alt+A: it grows from 85%, on another workspace and in view alike."""
+    real = ("xm-popjump",)
+    # only this class's tests, not the ones it inherits
+    test_coming_back_zooms_and_a_new_window_does_not = None
+    test_changing_and_resetting_the_layout_zoom = None
+
+    def strip(self, w):
+        i = w.info()
+        y = i["y"] + i["height"] // 2
+        return (i["x"] + i["border"], y, i["x"] + i["border"] + 200, y + 1)
+
+    def zoomed(self, w, act):
+        """How far in from its edge the window was drawn at most, in pixels."""
+        seen = self.frames(act, self.strip(w), 0.6)
+        self.assertGreaterEqual(len(seen), 10, "screen grabs too slow to see the zoom")
+        edges = [next((x for x in range(im.width) if near(im.getpixel((x, 0)), MAGENTA)), None) for im in seen]
+        self.assertEqual(edges[-1], 0, "never reached full size")
+        self.assertEqual(self.x.window_id_prop("_NET_ACTIVE_WINDOW"), w.id, "not gone to")
+        wait_for(lambda: self.x.prop(w.id, "_XM_JUMP") is None and
+                 self.x.prop(w.id, "_NET_WM_WINDOW_OPACITY") is None, 2, what="the marks to go")
+        # once: smaller, then only growing
+        inside = [e for e in edges if e]
+        self.assertEqual(inside, sorted(inside, reverse=True), f"zoomed twice: {edges}")
+        return max(inside, default=0)
+
+    def ask(self, w):
+        """What a program does when its pop-up is clicked: _NET_ACTIVE_WINDOW."""
+        return lambda: w.activate()
+
+    def notes(self, w):
+        (self.sb.run_dir / "xm-popups").write_text("7\tTelegram Desktop\t\n")
+        return lambda: self.x.key("alt+a")
+
+    def test_in_view(self):
+        for how in (self.ask, self.notes):
+            with self.subTest(how=how.__name__):
+                w = self.window(cls="TelegramDesktop", colour="ff00ff")
+                other = self.window(cls="Other", colour="00ff00")
+                self.assertGreater(self.zoomed(w, how(w)), 20, "didn't grow")
+                other.close()
+                w.close()
+                time.sleep(0.2)
+
+    def test_on_another_workspace(self):
+        w = self.window(cls="TelegramDesktop", colour="ff00ff")
+        for how in (self.ask, self.notes):
+            with self.subTest(how=how.__name__):
+                box = self.strip(w)
+                self.x.key("ctrl+alt+Right")
+                wait_for(lambda: self.x.current_ws() == 1)
+                time.sleep(0.4)
+                self.strip = lambda _w, box=box: box   # hidden: its place is the same
+                grew = self.zoomed(w, how(w))
+                del self.strip
+                self.assertGreater(grew, 40, "only the workspace's own zoom (96%)")
+                self.assertEqual(self.x.current_ws(), 0)
+
+    def test_a_window_still_opening_keeps_its_frost(self):
+        """Its opacity is the frost: gone to at once, unmarked."""
+        loading = self.sb.popen(str(BIN / "xm-loading"))
+        self.addCleanup(loading.wait, 5)
+        self.addCleanup(loading.terminate)
+        time.sleep(0.5)
+        w = self.window(cls="Slow", colour="ff00ff", paint_delay=5000)
+        self.window(cls="Other", colour="00ff00")
+        w.activate()
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == w.id, 1, what="the focus there")
+        self.assertIsNone(self.x.prop(w.id, "_XM_JUMP"))
+        self.assertEqual(self.x.prop(w.id, "_XM_LOADING"), "3")
+
+    def test_the_window_you_are_in_stays_still(self):
+        w = self.window(cls="TelegramDesktop", colour="ff00ff")
+        for how in (self.ask, self.notes):
+            with self.subTest(how=how.__name__):
+                self.assertEqual(self.zoomed(w, how(w)), 0)
+
+
+class OverFullscreen(ThroughPicom):
+    """Alt+Tab during a fullscreen video: the window grows over it from 85%,
+    and shrinks away over it on the way back (_XM_JUMP 1 and 2)."""
+
+    def setUp(self):
+        super().setUp()
+        self.tiled = self.window(cls="Notes", colour="ff00ff")
+        i = self.tiled.info()
+        self.video = self.window(cls="mpv", colour="00ff00")
+        self.video.fullscreen(True)
+        wait_for(lambda: self.is_fullscreen(self.video), what="fullscreen")
+        time.sleep(0.8)   # grown
+        y = i["y"] + i["height"] // 2
+        self.edge = (i["x"] + i["border"], y, i["x"] + i["border"] + 200, y + 1)
+
+    def reach(self, seen):
+        """Per grab: how far in from its edge the window starts (None: not there)."""
+        is_video = lambda p: p[1] > 240 and p[0] < 15
+        return [next((x for x in range(im.width) if not is_video(im.getpixel((x, 0)))), None) for im in seen]
+
+    def test_grows_over_the_video_and_shrinks_away(self):
+        came = self.reach(self.frames(lambda: self.x.key("alt+Tab"), self.edge, 0.6))
+        self.assertGreaterEqual(len(came), 10, "screen grabs too slow")
+        self.assertIsNone(came[0])
+        self.assertEqual(came[-1], 0, "never reached full size")
+        part = [e for e in came if e]
+        self.assertTrue(part and max(part) > 40, f"no zoom of its own (85%): {came}")
+        self.assertEqual(part, sorted(part, reverse=True), f"not only growing: {came}")
+        self.assertNotIn(None, came[next(n for n, e in enumerate(came) if e is not None):], "the video flashed through")
+
+        grabs = self.frames(lambda: self.x.key("alt+Tab"), self.edge, 0.7)
+        went = self.reach(grabs)
+        self.assertEqual(went[0], 0)
+        self.assertIsNone(went[-1], "still there")
+        part = [e for e in went if e]
+        self.assertTrue(part, f"gone at once: {went}")
+        self.assertEqual(part, sorted(part), f"not only shrinking: {went}")
+        # fading: the video shows through more and more, never in frost.glsl's band
+        shades = [im.getpixel((199, 0)) for im in grabs]
+        between = [p[0] / 255 for p in shades if 8 < p[0] < 250]
+        self.assertTrue(between, "no fade")
+        self.assertLess(max(between), 0.895, f"in the frost band: {between}")
+        self.assertEqual(between, sorted(between, reverse=True))
+
+    def test_leaving_the_workspace_does_not_shrink_it(self):
+        """Hidden is not closed: no effect on a workspace switch."""
+        self.x.key("alt+Tab")
+        time.sleep(0.8)
+        grabs = self.frames(lambda: self.x.key("ctrl+alt+Right"), self.edge, 0.5)
+        colours = {im.getpixel((199, 0))[:3] for im in grabs}
+        self.assertTrue(colours <= {(255, 0, 255), (0, 0, 0)}, f"it faded: {colours}")
 
 
 class GrowIntoFullscreen(ThroughPicom):

@@ -28,13 +28,14 @@ import qualified XMonad.StackSet as W
 import qualified XMonad.Util.ExtensibleState as XS
 import qualified Data.Map as M
 import qualified Data.Set as S
-import Control.Monad (filterM, unless, when)
+import Control.Monad (filterM, forM_, unless, when)
 import Data.Char (toLower, toUpper)
 import Data.List (find, isPrefixOf, isSuffixOf)
 import Data.Maybe (fromMaybe)
 import Data.Monoid (All (..))
 import System.Directory (renameFile)
 import System.Environment (lookupEnv)
+import System.Exit (exitSuccess)
 
 ------------------------------------------------------------------------
 -- Theme: black, white and the Haskell logo purples
@@ -111,8 +112,8 @@ myKeys c = keymap
         ]
 
       ^++^ section "Windows"
-        [ ("M-<Tab>",    addName "Next / previous window" (windows W.focusDown))
-        , ("M-S-<Tab>",  addName "Next / previous window" (windows W.focusUp))
+        [ ("M-<Tab>",    addName "Next / previous window" (tabTo W.focusDown))
+        , ("M-S-<Tab>",  addName "Next / previous window" (tabTo W.focusUp))
         , ("M-<Return>", addName "Swap with the main one" (windows W.swapMaster))
         , ("M-t",        addName "Tile a floating window" (withFocused (windows . W.sink)))
         ]
@@ -194,7 +195,7 @@ toggleWindow res start = do
           -- was in view on another monitor: drawn already, it stays mapped,
           -- and nothing would fade it in (it stayed invisible)
           let inView = w `elem` concatMap (W.integrate' . W.stack . W.workspace) (W.visible ws)
-          unless inView (markWindow True w)
+          unless inView (markWindow Glass w)
           -- holding the keys that brought it: their repeats aren't a new
           -- press to close it (the window disarms till the keys come up)
           brought <- getAtom "_XM_BROUGHT"
@@ -284,6 +285,66 @@ layoutZoom change = do
 layoutZoomSeconds :: String
 layoutZoomSeconds = "0.4"   -- the zoom and frost (0.2 s) and room for picom's next frame
 
+-- Jumping to a window: a click on a pop-up has its program ask for the focus
+-- (_NET_ACTIVE_WINDOW). The window grows from 85% to full size, so you see
+-- where you landed: marked _XM_JUMP for picom's rule. picom must have seen the
+-- mark a frame before what starts the zoom (both at once: no zoom), so the
+-- focus moves 0.04 s later, when _XM_JUMP_GO is set. On another workspace,
+-- showing the window starts the zoom; already in view, nothing else about it
+-- changes, so its opacity goes to 0.999 (looks the same, not in frost.glsl's
+-- band), which does. Alt+A sets the two marks itself (xm-popjump). ewmh moves
+-- the focus as always to a window still opening (its opacity is the frost),
+-- and does nothing for the one you are in.
+jumpZoom :: Event -> X All
+jumpZoom ClientMessageEvent { ev_window = w, ev_message_type = t } = do
+  activate <- getAtom "_NET_ACTIVE_WINDOW"
+  ws <- gets windowset
+  if t /= activate || not (W.member w ws) || W.peek ws == Just w then pure (All True) else
+    withDisplay $ \d -> do
+      loading <- getAtom "_XM_LOADING"
+      opening <- io $ getWindowProperty32 d loading w
+      if opening /= Nothing then pure (All True) else jump 1 w w >> pure (All False)
+jumpZoom PropertyEvent { ev_window = w, ev_atom = a, ev_propstate = change } = do
+  go <- getAtom "_XM_JUMP_GO"
+  here <- gets (W.member w . windowset)
+  when (a == go && change == propertyNewValue && here) $ do
+    withDisplay $ \d -> do
+      opacity <- getAtom "_NET_WM_WINDOW_OPACITY"
+      mark <- getAtom "_XM_JUMP"
+      growing <- io $ getWindowProperty32 d mark w
+      when (growing == Just [1]) $
+        io $ changeProperty32 d w opacity cARDINAL propModeReplace [4290672328]
+    windows (W.focusWindow w)
+    spawn ("sleep " ++ jumpZoomSeconds ++ "; xprop -id " ++ show w
+           ++ " -remove _NET_WM_WINDOW_OPACITY -remove _XM_JUMP -remove _XM_JUMP_GO 2>/dev/null")
+  pure (All True)
+  where propertyNewValue = 0
+jumpZoom _ = pure (All True)
+
+-- Marks a window for picom, then goes to `to` (itself, or the video).
+jump :: Int -> Window -> Window -> X ()
+jump kind marked to = withDisplay $ \d -> do
+  mark <- getAtom "_XM_JUMP"
+  io $ changeProperty32 d marked mark cARDINAL propModeReplace [fromIntegral kind]
+  spawn ("sleep 0.04; xprop -id " ++ show to ++ " -f _XM_JUMP_GO 32c -set _XM_JUMP_GO 1"
+         ++ if marked == to then "" else
+              "; sleep " ++ jumpZoomSeconds ++ "; xprop -id " ++ show marked ++ " -remove _XM_JUMP 2>/dev/null")
+
+-- Alt+Tab. With a fullscreen video here, the window you go to grows over it
+-- like any jump, and going back to the video it shrinks away over it (mark 2;
+-- marked only here, so a workspace switch or a program closing doesn't).
+-- See overFullscreen.
+tabTo :: (WindowSet -> WindowSet) -> X ()
+tabTo move = do
+  ws <- gets windowset
+  case (W.peek ws, W.peek (move ws)) of
+    (Just from, Just to) | from /= to && any (fillsScreen ws) (W.index ws) ->
+      if fillsScreen ws to then jump 2 from to else jump 1 to to
+    _ -> windows move
+
+jumpZoomSeconds :: String
+jumpZoomSeconds = "0.4"   -- the zoom (0.25 s) and room for picom's next frame
+
 -- While a workspace has a fullscreen window (video), its tiled windows are
 -- hidden instead of lying under it (floating windows always stay above tiled
 -- ones, so they could not be seen anyway). xmonad unmaps a workspace's
@@ -291,6 +352,8 @@ layoutZoomSeconds = "0.4"   -- the zoom and frost (0.2 s) and room for picom's n
 -- browser repaints a plain tab faster than a fullscreen video: for a frame
 -- or two the window underneath showed through (a private-window video
 -- flashed the normal LibreWolf window on every switch back).
+-- Only the one you go to (Alt+Tab) shows, in its usual place over the video
+-- (overFullscreen puts it on top); back on the video, it hides again.
 data HideBehindFullscreen a = HideBehindFullscreen deriving (Show, Read)
 
 instance LayoutModifier HideBehindFullscreen Window where
@@ -298,11 +361,15 @@ instance LayoutModifier HideBehindFullscreen Window where
     ws <- gets windowset
     let thisWs  = find ((== W.tag wsp) . W.tag) (W.workspaces ws)
         windowsHere = maybe [] (W.integrate' . W.stack) thisWs   -- floating ones too
-        fills w = M.lookup w (W.floating ws) == Just (W.RationalRect 0 0 1 1)
-    if any fills windowsHere
+        tiled = W.integrate' (W.stack wsp)
+        front = maybe [] (\st -> [W.focus st | W.focus st `elem` tiled]) (thisWs >>= W.stack)
+    if any (fillsScreen ws) windowsHere
       then do
-        mapM_ hideStale (W.integrate' (W.stack wsp))
-        pure ([], Nothing)   -- no tiled window is shown: xmonad unmaps them
+        mapM_ hideStale (filter (`notElem` front) tiled)
+        -- a tiled window not returned here isn't shown: xmonad unmaps it
+        if null front then pure ([], Nothing) else do
+          (places, new) <- runLayout wsp rect
+          pure (filter ((`elem` front) . fst) places, new)
       else runLayout wsp rect
     where
       -- After a restart xmonad counts no window as mapped, and its `hide`
@@ -319,6 +386,31 @@ instance LayoutModifier HideBehindFullscreen Window where
 hideBehindFullscreen :: l Window -> ModifiedLayout HideBehindFullscreen l Window
 hideBehindFullscreen = ModifiedLayout HideBehindFullscreen
 
+fillsScreen :: WindowSet -> Window -> Bool
+fillsScreen ws w = M.lookup w (W.floating ws) == Just (W.RationalRect 0 0 1 1)
+
+-- On a workspace with a fullscreen window the focused one is in front: the
+-- window you went to over the video, or the video over all of them. (xmonad
+-- itself keeps floating windows, the video too, above tiled ones.) The
+-- others go under it instead of it being raised: raised, it would cover the
+-- pop-ups. After every change (logHook), as xmonad stacks them anew each time.
+overFullscreen :: X ()
+overFullscreen = withWindowSet $ \ws -> withDisplay $ \d ->
+  forM_ (map W.workspace (W.current ws : W.visible ws)) $ \wk ->
+    whenJust (W.stack wk) $ \st -> do
+      let others = W.up st ++ W.down st
+      when (any (fillsScreen ws) (W.integrate st)) $
+        io $ restackWindows d (W.focus st : filter (`M.member` W.floating ws) others)
+
+-- Moving the mouse over what shows of the video doesn't go to it: the
+-- window over it would vanish. A click on it or Alt+Tab does.
+keepOverFullscreen :: Event -> X All
+keepOverFullscreen CrossingEvent { ev_window = w, ev_event_type = t } | t == enterNotify = do
+  ws <- gets windowset
+  let away = any (maybe False (\st -> w /= W.focus st && w `elem` W.integrate st) . W.stack) (W.workspaces ws)
+  pure (All (not (fillsScreen ws w && away)))
+keepOverFullscreen _ = pure (All True)
+
 ------------------------------------------------------------------------
 -- Windows that float
 
@@ -327,10 +419,14 @@ role :: Query String
 role = stringProperty "WM_WINDOW_ROLE"
 
 -- Frosted placeholder: a new window is marked _XM_LOADING and starts as
--- frosted glass (picom's frost.glsl), its program showing blurred under the
--- frost until xm-loading sees it drawn and fades the frost away. Only while
+-- plain frost (picom's frost.glsl); once its program has drawn all of it, the
+-- program shows blurred under the frost, until xm-loading sees it drawn and
+-- fades the frost away. (Plain first: LibreWolf draws itself at its old size
+-- in a corner, then full size; blurred, that was a jerky zoom.) Only while
 -- xm-loading runs (it owns _XM_LOADING_WATCHER): nothing can stay frosted.
--- The bar and the tray too, as they open (login, Alt+B), like a program,
+-- The bar and the tray get a pane instead as they open (login, Alt+B): hidden
+-- (opacity 0) until drawn, then xm-loading plays their closing puff backwards.
+-- They are nearly black, and the light frost over that was grey. Only as they open,
 -- but not when fullscreen video gives them back: those are the same windows,
 -- already marked _XM_SHOWN, and come back sharp like the windows xmonad hid
 -- behind the video. The help window and the net panel are glass
@@ -343,7 +439,9 @@ markLoading = do
   dock <- checkDock
   glass <- resource =? "xm-keys" <||> resource =? "xm-netwatch"
   shown <- liftX (alreadyShown w)
-  liftX $ unless shown $ if dock then firstShow w (markWindow False w) else markWindow glass w
+  program <- role =? "btop"
+  liftX $ unless shown $ if dock then firstShow w (markWindow Bar w) else
+    markWindow (if glass then Glass else if program then Program else Cover) w
   idHook
 
 -- Mapped before xmonad managed it: opened while xmonad restarted (Alt+Q),
@@ -365,16 +463,28 @@ firstShow w act = withDisplay $ \d -> do
 -- The mark itself (also for a glass window toggleWindow brings over from
 -- another workspace: unmapped, X kept none of its picture, so it fades in
 -- again instead of showing its border before GTK redraws it).
-markWindow :: Bool -> Window -> X ()
-markWindow glass w = withDisplay $ \d -> do
+-- Program: a terminal opened for one program (the bar's btop, by its role):
+-- the terminal draws itself empty at once, and btop up to 1.7 s later (it
+-- wakes the NVIDIA card), so the frost waits for the program's own drawing.
+data Veil = Bar | Glass | Cover | Program
+
+markWindow :: Veil -> Window -> X ()
+markWindow veil w = withDisplay $ \d -> do
   puffs <- watcherRuns
   when puffs $ do
     mark <- getAtom "_XM_LOADING"
     opacity <- getAtom "_NET_WM_WINDOW_OPACITY"
-    io $ changeProperty32 d w mark cARDINAL propModeReplace [if glass then 2 else 1]
-    -- picom follows this one live (not _XM_LOADING): 0.90 of 0xffffffff
-    -- is full frost in frost.glsl (0.90 to 0.99: frosted, still opaque)
-    io $ changeProperty32 d w opacity cARDINAL propModeReplace [if glass then 0 else 3865470565]
+    io $ changeProperty32 d w mark cARDINAL propModeReplace [kind]
+    -- picom follows this one live (not _XM_LOADING): in frost.glsl 0.896 of
+    -- 0xffffffff is plain frost; from there xm-loading takes it on (0.90 to
+    -- 0.99: frosted, the program showing blurred, still opaque)
+    io $ changeProperty32 d w opacity cARDINAL propModeReplace [opacityOf]
+  where
+    (kind, opacityOf) = case veil of
+      Bar -> (1, 0)
+      Glass -> (2, 0)
+      Cover -> (3, 3848290696)
+      Program -> (4, 3848290696)
 
 myManageHook :: ManageHook
 myManageHook = composeAll
@@ -413,8 +523,7 @@ instance ExtensionClass BarHidden where
 fullscreenBar :: X ()
 fullscreenBar = do
   ws <- gets windowset
-  let fills w = M.lookup w (W.floating ws) == Just (W.RationalRect 0 0 1 1)
-      full    = any fills (W.index ws)          -- windows on this workspace
+  let full = any (fillsScreen ws) (W.index ws)   -- windows on this workspace
   BarHidden hidden <- XS.get
   when (hidden /= Just full) $ do
     XS.put (BarHidden (Just full))
@@ -426,6 +535,13 @@ fullscreenBar = do
     io $ writeFile (file ++ ".new") (if full then "fullscreen\n" else "windowed\n")
     io $ renameFile (file ++ ".new") file
     spawn "xm-bar sync"
+
+-- At login the bar and tray (xm-tray waits the same way) open once the
+-- welcome screen is gone: under it, the bar's frost flashed as a white strip
+-- before xm-splash was back on top. It holds this lock while it is up; no
+-- welcome screen (Alt+Q), no wait. 20 s at most: it leaves after 15.
+afterWelcome :: String
+afterWelcome = "flock -s -w 20 \"${XDG_RUNTIME_DIR:-/tmp}/xm-splash.lock\" true; "
 
 ------------------------------------------------------------------------
 -- Autostart. spawnOnce: not started again on xmonad restart.
@@ -440,6 +556,7 @@ myStartupHook = do
   -- bar's volume, mic, bell and power icon follow changes made elsewhere
   -- through it; a second copy sees the first (its lock) and exits
   spawn "xm-events"
+  spawnOnce "xm-kbd numlock"   -- Num Lock on at login; Alt+Q leaves it as you set it
   spawnOnce "xm-gestures"   -- three-finger swipe: previous / next workspace
   -- frosted new windows: on every start and restart (Alt+Q), not once, so a
   -- watcher that died comes back; a second copy sees the first and exits
@@ -453,8 +570,8 @@ myStartupHook = do
   spawnOnce "xm-wifi-agent"          -- asks for Wi-Fi passwords (no icon)
   -- the power key opens the session menu instead of powering off right away
   spawnOnce "systemd-inhibit --what=handle-power-key --who=xmonad --why='Power key opens the session menu' --mode=block sleep infinity"
-  spawn "sleep 2; xm-tray raise"   -- every start and restart: tray above the bar
-  spawnOnce "sleep 2; copyq"   -- after the tray, so its icon lands there
+  spawn (afterWelcome ++ "sleep 2; xm-tray raise")   -- every start and restart: tray above the bar
+  spawnOnce (afterWelcome ++ "sleep 2; copyq")   -- after the tray: its icon doesn't come to a later one
   -- USB drives: mount on plug-in with a pop-up; the bar's USB icon has the menu
   spawnOnce "udiskie --automount --notify --no-tray"
 
@@ -534,7 +651,7 @@ programNames = M.fromList
   ]
 
 -- the scratchpad's hidden workspace stays out of the bar
-mySB = statusBarProp "xmobar ~/.config/xmobar/xmobarrc"
+mySB = statusBarProp (afterWelcome ++ "exec xmobar ~/.config/xmobar/xmobarrc")
          (clickablePP (filterOutWsPP [scratchpadWorkspaceTag] myPP))
 
 ------------------------------------------------------------------------
@@ -553,6 +670,23 @@ noDesktopRequests c = c { handleEventHook = \e -> do
     case e of
       ClientMessageEvent { ev_message_type = t } | t == request -> return (All True)
       _ -> handleEventHook c e }
+
+-- The goodbye screen asks for the end of the session (xm-splash, once the
+-- programs are closed): GDM takes over as xmonad exits. (loginctl
+-- terminate-session stopped GDM's own session process too, which hung: 90 s
+-- of black console before the login screen.)
+logout :: Event -> X All
+logout ClientMessageEvent { ev_message_type = t } = do
+  request <- getAtom "_XM_LOGOUT"
+  when (t == request) $ io exitSuccess
+  pure (All True)
+logout _ = pure (All True)
+
+-- Before ewmh, which would move the focus at once.
+zoomJumps :: XConfig l -> XConfig l
+zoomJumps c = c { handleEventHook = \e -> do
+    All goOn <- jumpZoom e
+    if goOn then handleEventHook c e else pure (All False) }
 
 -- xm-loading runs: it owns _XM_LOADING_WATCHER (X frees it if it dies).
 watcherRuns :: X Bool
@@ -639,7 +773,7 @@ markFirst :: XConfig l -> XConfig l
 markFirst c = c { manageHook = markLoading <> manageHook c }
 
 -- The whole config; also loaded by tests/haskell/KeyDump.hs.
-myConfig = markFirst . noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink
+myConfig = markFirst . zoomJumps . noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHooks fullscreenHook doSink
      . addEwmhWorkspaceSort (pure (filterOutWs [scratchpadWorkspaceTag])) . ewmh
      . docks          -- keeps windows off the bar and tray
      . withSB mySB
@@ -659,7 +793,7 @@ myConfig = markFirst . noDesktopRequests . ewmhFullscreen . setEwmhFullscreenHoo
          , focusedBorderColor = cFocus
          , layoutHook         = myLayout
          , manageHook         = myManageHook <> manageHook def
-         , handleEventHook    = closingSlot <> trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
+         , handleEventHook    = closingSlot <> keepOverFullscreen <> logout <> trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
          , startupHook        = myStartupHook
-         , logHook            = fullscreenBar
+         , logHook            = overFullscreen <> fullscreenBar
          }

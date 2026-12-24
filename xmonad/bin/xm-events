@@ -28,16 +28,24 @@
 # this process alone: its parts start without the lock's fd (9>&-). Their
 # listeners and sleeps outlived a stopped copy, held the lock, and a copy
 # started again quit at once.
-# XM_SYS and XM_EVENTS_TICK (seconds) are for the tests: a fake /sys, quick ticks.
+# Quiet for the first SETTLE seconds: at login PipeWire puts the volume back
+# and Wi-Fi and Bluetooth connect, and each blinked a pop-up nobody asked for
+# (volume 33%, twice, 3 s after login). The bar still shows them. Our keys'
+# own pop-ups, the charger's and the warnings aren't held back.
+# XM_SYS, XM_EVENTS_TICK and XM_EVENTS_SETTLE (seconds) are for the tests: a
+# fake /sys, quick ticks, no wait.
 set -u
 
 run=${XDG_RUNTIME_DIR:-/tmp}
 sys=${XM_SYS:-/sys}
 tick_s=${XM_EVENTS_TICK:-1}
+SETTLE=${XM_EVENTS_SETTLE:-10}
 exec 9>"$run/xm-events.lock"
 flock -n 9 || exit 0
 trap 'kill $(jobs -p) 2>/dev/null' EXIT
 trap 'exit 0' TERM INT
+
+settled() { ((SECONDS >= SETTLE)); }   # SECONDS: since this script started
 
 # "muted" or "on": the microphone, as its pop-up tells it
 mic_state() { [[ $(wpctl get-volume @DEFAULT_AUDIO_SOURCE@ 2>/dev/null) == *MUTED* ]] && echo muted || echo on; }
@@ -55,14 +63,14 @@ watch_volume() {
         mic=$(mic_state)
         if [[ $mic != "$mic_last" ]]; then
           mic_last=$mic
-          xm-volume micnotify
+          settled && xm-volume micnotify
         fi
       fi
       [[ $line == *"on source "* ]] && continue
       cur=$(wpctl get-volume @DEFAULT_AUDIO_SINK@ 2>/dev/null) || continue
       [[ $cur == "$last" ]] && continue
       last=$cur
-      xm-volume notify
+      settled && xm-volume notify
     done < <(pactl subscribe 2>/dev/null)
     sleep 2   # PipeWire restarted: subscribe again
   done
@@ -76,6 +84,7 @@ watch_network() {
     xm-wifi refresh   # the bar reads Wi-Fi from this cache
     while read -r line; do
       xm-wifi refresh
+      settled || continue
       case $line in
         "$dev: connected")
           ssid=$(nmcli -g GENERAL.CONNECTION device show "$dev" 2>/dev/null)
@@ -112,6 +121,7 @@ bt_check() {
   local bt line
   bt=$(bluetoothctl devices Connected 2>/dev/null)
   [[ $bt == "$bt_last" ]] && return
+  settled || { bt_last=$bt; xm-bt refresh; return; }
   while read -r line; do
     [[ $line == Device* ]] || continue
     grep -qxF "$line" <<<"$bt_last" ||
@@ -197,13 +207,13 @@ poll() {
     # brightness: skip pop-ups while xm-dim is fading
     read_file "$bl/brightness"; v=$REPLY
     if [[ $v != "$bl_last" ]]; then
-      [[ -e $run/xm-dim.quiet ]] || xm-brightness notify
+      [[ -e $run/xm-dim.quiet ]] || ! settled || xm-brightness notify
       bl_last=$v
     fi
 
     read_file "$kbd/brightness"; v=$REPLY
     if [[ $v != "$kbd_last" ]]; then
-      xm-kbdlight notify
+      settled && xm-kbdlight notify
       kbd_last=$v
     fi
 
@@ -235,7 +245,8 @@ poll() {
       if [[ $REPLY != "$radio_last" ]]; then
         radio_last=$REPLY
         # blocked: off; unblocked, bluez powers it back on
-        if [[ " $REPLY" == *" 1 "* ]]; then xm-bt notify off; else xm-bt notify on; fi
+        if ! settled; then xm-bt refresh
+        elif [[ " $REPLY" == *" 1 "* ]]; then xm-bt notify off; else xm-bt notify on; fi
       fi
       # CPU temperature: warn at 90 °C, again only after it was below 80 °C
       read_file "$temp"; v=$((${REPLY:-0} / 1000))
@@ -266,7 +277,7 @@ poll() {
     read_file "$profile"
     if [[ -n $REPLY && $REPLY != "$pp_last" ]]; then
       pp_last=$REPLY
-      xm-power notify
+      if settled; then xm-power notify; else xm-power refresh; fi
     fi
 
     tick=$((tick + 1))

@@ -4,7 +4,8 @@
 #                from one: its window, on whatever workspace it is (xmonad
 #                switches there). Telegram and Claude closed to the tray are
 #                started again, which brings their window back. That pop-up
-#                closes, if it was still up.
+#                closes, if it was still up. The window grows as you land
+#                (picom's _XM_JUMP rule).
 # dunst runs it too, for every pop-up (dunstrc's [xm_popjump] rule, DUNST_*
 # set): then it only notes the pop-up's program in $XDG_RUNTIME_DIR/xm-popups
 # (the last 20; not our own pop-ups, which come from "xmonad").
@@ -57,8 +58,19 @@ starter() {
   esac
 }
 
+# xmonad goes there when _XM_JUMP_GO is set, the window growing as you land;
+# picom needs _XM_JUMP a frame or two before (jumpZoom in xmonad.hs, which
+# takes both off again). Not xdotool windowactivate: it switches workspace
+# itself first, before xmonad can mark the window.
+jump() { # window
+  (($(xdotool getactivewindow 2>/dev/null || echo 0) == $1)) && return
+  xprop -id "$1" -f _XM_JUMP 32c -set _XM_JUMP 1 2>/dev/null
+  sleep 0.04
+  xprop -id "$1" -f _XM_JUMP_GO 32c -set _XM_JUMP_GO 1 2>/dev/null
+}
+
 go() { # window or command, pop-up id
-  if [[ $1 == 0x* ]]; then xdotool windowactivate "$1" 2>/dev/null
+  if [[ $1 == 0x* ]]; then jump "$1"
   else setsid -f "$1" >/dev/null 2>&1; fi
   dunstctl close "$2" 2>/dev/null
   exit 0

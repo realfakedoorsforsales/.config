@@ -23,11 +23,13 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 - Never dim or lock while a video plays.
 - Everything that opens or closes on screen (programs, the bar and tray, any
   new window of ours) appears and disappears as programs do: frosted while it
-  opens, a frost puff where it closed (xm-loading); the space it frees is
+  opens, a frost puff where it closed (xm-loading; the bar and tray, nearly
+  black, open through such a puff too: frosted they were grey); the space it frees is
   taken only once its puff is gone (closingSlot in xmonad.hs). Only glass windows (help,
   net panel) and the welcome/goodbye screens (xm-splash: a blur over the whole
   screen, like the lock) fade in and out instead. Hidden is not closed: a workspace
-  switch or fullscreen video hiding something shows no effect either way.
+  switch or fullscreen video hiding something shows no effect either way
+  (only Alt+Tab does: the window grows over the video and shrinks away).
 - No confirmation dialogs (the power key acts at once).
 - Windows open on the current workspace: no per-program workspace rules, and
   programs' own requests to move (_NET_WM_DESKTOP) are ignored.
@@ -50,6 +52,11 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 - Never leave xmonad.hs uncompiled (a broken build gives a black screen at login).
   Before calling a change done, run `python3 -m unittest discover -s tests` and
   name what only real hardware can confirm.
+- Testing on the real machine (anything outside Xvfb that touches the live screen,
+  sound, power, network or settings): first note the current settings, then show a
+  dunst pop-up saying what is being tested and the clock time the settings will be
+  back ("Testing the dim, settings back at 14:35"). Put them back after the test,
+  also when it fails or is interrupted; if it runs late, show a new time.
 - Don't commit or push unless asked.
 - Versions: VERSION (X.Y.Z: last for fixes, middle for features or keys, first
   for big changes) with a CHANGELOG.md entry; when asked to release, commit

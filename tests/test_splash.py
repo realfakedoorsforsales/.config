@@ -8,7 +8,7 @@ import unittest
 
 from pathlib import Path
 
-from xmtest import BIN, LOG_STUB, SCREEN, Sandbox, Xvfb, wait_for
+from xmtest import BIN, LOG_STUB, SCREEN, TESTS, Sandbox, Window, Xmonad, Xvfb, wait_for
 
 # a program that stays up under its own name (a script's process is named after it)
 STAYS_UP = "#!/bin/sh\nsleep 30\n"
@@ -35,7 +35,7 @@ def logo_point(caption=None):
     return round(left + 9 * lw / 17), round(top + 5 * lh / 12)
 
 
-class Splash(unittest.TestCase):
+class SplashCase(unittest.TestCase):
     def setUp(self):
         self.sb = Sandbox(real=["xm-splash", "xm-session"])
         self.addCleanup(self.sb.cleanup)
@@ -72,6 +72,8 @@ class Splash(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.split()
 
+
+class Splash(SplashCase):
     # --- welcome ---
 
     def test_welcome_covers_the_whole_screen_above_everything(self):
@@ -115,6 +117,50 @@ class Splash(unittest.TestCase):
         self.x._run("xdotool", "windowunmap", "--sync", str(wid))
         self.assertEqual(self.x.pixel(100, 100), (40, 120, 40), "the root, under the window")
 
+    def test_the_bar_and_tray_open_after_the_welcome_screen(self):
+        """As xmonad started them they opened during it: the bar's frost was
+        a white strip flashing at the bottom."""
+        from PIL import Image, ImageGrab
+        login = self.sb.home / "login"
+        login.mkdir()
+        Image.new("RGB", (64, 36), GREEN).save(login / "background.png")
+        self.sb.unstub("xm-tray")
+        (self.sb.realbin / "xm-tray").symlink_to(BIN / "xm-tray")
+        dock = f"sleep 20 | exec python3 {TESTS}/xclient.py --type dock --strut-bottom 30 --colour ffffff"
+        self.sb.stub("xmobar", LOG_STUB + f"{dock} --class xmobar --size 1900x24\n")
+        self.sb.stub("trayer", LOG_STUB + f"{dock} --class panel --size 64x24\n")
+        p = self.start("xm-splash", "welcome", XM_SPLASH_MAX="2.5", XM_LOGIN_DIR=str(login))
+        time.sleep(0.2)   # ~0.35 s at a real login
+        xm = Xmonad(self.x)
+        self.addCleanup(xm.stop)
+        started = lambda name: any(c.startswith(name) for c in self.sb.calls())
+        up, end = False, time.monotonic() + 15
+        while not (started("xmobar") or started("trayer")) and time.monotonic() < end:
+            strip = ImageGrab.grab(bbox=(0, 1040, *SCREEN), xdisplay=self.x.display)
+            self.assertNotIn((255, 255, 255), {c for _, c in strip.getcolors(1 << 20)}, "the bar showed")
+            up = up or self.splash_window() is not None
+        self.assertTrue(up, "started before the welcome screen was even up")
+        self.assertIsNone(self.splash_window(), "started under it")
+        wait_for(lambda: started("xmobar") and started("trayer"), 2, what="both the bar and tray")
+        self.assertFalse(started("copyq"), "before the tray: its icon wouldn't show")
+        wait_for(lambda: started("copyq"), 4, what="CopyQ")
+        p.wait(5)
+        self.sb.clear_calls()
+        start = time.monotonic()
+        xm.restart()   # Alt+Q: no welcome screen, no wait
+        wait_for(lambda: started("xmobar"), 2, what="the bar after a restart")
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_a_welcome_screen_that_dies_does_not_keep_the_bar_away(self):
+        p = self.start("xm-splash", "welcome", XM_SPLASH_MAX="12")
+        wait_for(self.splash_window, 10, what="the welcome screen")
+        lock = self.sb.run_dir / "xm-splash.lock"
+        held = lambda: self.sb.run("flock", "-s", "-n", lock, "true").returncode != 0
+        self.assertTrue(held())
+        p.kill()
+        p.wait()
+        self.assertFalse(held())
+
     def test_welcome_logo_comes_up_out_of_the_login_picture(self):
         """The login screen has no Haskell logo: the root picture (what is
         on screen before the window) hasn't either, the window brings it."""
@@ -139,19 +185,20 @@ class Splash(unittest.TestCase):
     def test_welcome_waits_for_xmonad_and_what_it_starts(self):
         left = self.pending()
         for name in ("xmonad", "picom", "xm-loading", "dunst", "xm-events", "xss-lock",
-                     "xm-wifi-agent", "udiskie", "copyq", "gammastep"):
+                     "xm-wifi-agent", "udiskie", "gammastep"):
             self.assertIn(name, left)
         self.assertNotIn("xmobar", left, "the bar may come after")
         self.assertNotIn("trayer", left)
+        self.assertNotIn("copyq", left, "it waits for this screen: they'd wait for each other")
         self.assertNotIn("wallpaper", left, "no wallpaper set: nothing to wait for")
 
         self.x._run("xprop", "-root", "-f", "_NET_SUPPORTING_WM_CHECK", "32x",
                     "-set", "_NET_SUPPORTING_WM_CHECK", "0x1")
-        for name in ("dunst", "xss-lock", "copyq"):
+        for name in ("dunst", "xss-lock"):
             self.sb.stub(name, STAYS_UP)
             self.start(name)
-        left = wait_for(lambda: (l := self.pending()) and "copyq" not in l and l, 5, what="pending")
-        for name in ("xmonad", "dunst", "xss-lock", "copyq"):
+        left = wait_for(lambda: (l := self.pending()) and "xss-lock" not in l and l, 5, what="pending")
+        for name in ("xmonad", "dunst", "xss-lock"):
             self.assertNotIn(name, left)
         self.assertIn("udiskie", left)
 
@@ -233,6 +280,72 @@ class Splash(unittest.TestCase):
                 self.start("xm-splash", "goodbye", action, XDG_SESSION_ID="7")
                 wait_for(lambda: call in self.sb.calls(), 10, what=call)
 
+    def program(self, name, body=STAYS_UP, **env):
+        """A running program of this session (or, by env, of another)."""
+        self.sb.stub(name, body)
+        p = subprocess.Popen([str(self.sb.stubs / name)], env={**self.sb.env, **env}, stderr=subprocess.PIPE,
+                             start_new_session=True)
+        self.procs.append(p)
+        wait_for(lambda: Path(f"/proc/{p.pid}/comm").read_text().strip() == name[:15], what=name)
+        return p
+
+    def test_logout_closes_the_programs_then_xmonad_exits(self):
+        """loginctl terminate-session stopped GDM's own process too, which
+        hung: 90 s of black console before the login screen."""
+        xm = Xmonad(self.x)
+        self.addCleanup(xm.stop)
+        prog = self.program("someprog")
+        p = self.start("xm-splash", "goodbye", "logout", XDG_SESSION_ID="7")
+        wait_for(lambda: prog.poll() is not None, 10, what="the program closed")
+        self.assertEqual(xm.proc.wait(5), 0, "xmonad didn't exit by itself")
+        self.assertFalse([c for c in self.sb.calls() if c.startswith("loginctl")])
+        self.assertIsNone(p.poll(), "the goodbye screen went before X did")
+        self.assertTrue(self.splash_window())
+
+    def test_logout_touches_only_this_session(self):
+        """Not another display's programs, nor another runtime folder's: the
+        tests run inside your own session."""
+        # an old one: doesn't know _XM_LOGOUT (its own sleep is stopped as a program is)
+        xmonad = self.program("xmonad-fake", "#!/bin/bash\nwhile :; do sleep 0.2; done\n")
+        mine = self.program("mine")
+        display = self.program("display", DISPLAY=":4242")
+        runtime = self.program("runtime", XDG_RUNTIME_DIR="/nonexistent")
+        self.start("xm-splash", "goodbye", "logout", XDG_SESSION_ID="7")
+        self.assertEqual(mine.wait(10), -15)
+        self.assertEqual(xmonad.wait(6), -15, "not stopped when it didn't answer")
+        self.assertIsNone(display.poll())
+        self.assertIsNone(runtime.poll())
+
+    def test_logout_without_an_xmonad_of_this_display_stops_nothing(self):
+        other = self.program("xmonad-other", DISPLAY=":4242")
+        mine = self.program("mine")
+        self.start("xm-splash", "goodbye", "logout", XDG_SESSION_ID="7")
+        wait_for(lambda: "loginctl terminate-session 7" in self.sb.calls(), 10, what="loginctl")
+        time.sleep(0.3)
+        self.assertIsNone(other.poll())
+        self.assertIsNone(mine.poll())
+
+    def test_logout_does_not_wait_for_good(self):
+        """A program that ignores the request is killed after 5 s."""
+        xmonad = self.program("xmonad-fake")
+        stuck = self.program("stuck", "#!/bin/bash\ntrap '' TERM\nwhile :; do sleep 0.2; done\n")
+        start = time.monotonic()
+        self.start("xm-splash", "goodbye", "logout", XDG_SESSION_ID="7")
+        self.assertEqual(stuck.wait(12), -9)
+        self.assertGreater(time.monotonic() - start, 5, "no time to close")
+        xmonad.wait(6)
+
+    def test_goodbye_picture_stays_once_its_window_is_gone(self):
+        """As the session ends the window goes before X: black, or the
+        desktop, flashed there. The root shows the same picture."""
+        self.goodbye_on_green("poweroff")
+        wait_for(lambda: "systemctl poweroff" in self.sb.calls(), what="the action")
+        time.sleep(1.5)
+        self.procs[-1].kill()
+        self.procs[-1].wait()
+        wait_for(lambda: self.splash_window() is None, what="the window gone")
+        self.assertEqual(self.x.pixel(100, 100), GREEN)
+
     def test_goodbye_that_fails_goes_away_with_a_pop_up(self):
         self.sb.stub("systemctl", LOG_STUB + "echo 'Access denied' >&2\nexit 1\n")
         p = self.start("xm-splash", "goodbye", "poweroff")
@@ -268,6 +381,43 @@ class Splash(unittest.TestCase):
                 r = self.sb.run("xm-session")
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(self.sb.calls(), [call])
+
+
+class SplashTiming(SplashCase):
+    """What counts frames: tests/run runs these alone, last (QUIET)."""
+
+    def test_welcome_picture_comes_up_out_of_the_black(self):
+        """X starts black for over a second: the picture popping on after it
+        was a flash. On the root, before GTK's window; only brighter."""
+        from PIL import Image
+        login = self.sb.home / "login"
+        login.mkdir()
+        Image.new("RGB", (64, 36), GREEN).save(login / "background.png")
+        self.start("xm-splash", "welcome", XM_SPLASH_MAX="3", XM_LOGIN_DIR=str(login))
+        seen, end = [], time.monotonic() + 10
+        while (not seen or seen[-1] != GREEN) and time.monotonic() < end:
+            seen.append(self.x.pixel(100, 100))
+        steps = sorted(set(seen), key=seen.index)
+        self.assertEqual((steps[0], steps[-1]), ((0, 0, 0), GREEN))
+        self.assertGreaterEqual(len(steps), 6, f"it popped on: {steps}")
+        self.assertEqual(steps, sorted(steps), "darker again on the way")
+        self.assertIsNone(self.splash_window(), "the window came before the picture was up")
+        wait_for(self.splash_window, 5, what="the welcome screen")
+        for _ in range(20):   # the window over it is the same picture: no step between them
+            self.assertEqual(self.x.pixel(100, 100), GREEN)
+
+    def test_a_window_shown_later_is_covered_at_once(self):
+        """The bar, a pop-up and the tray showed over it for up to 0.1 s."""
+        self.start("xm-splash", "welcome", XM_SPLASH_MAX="12")
+        wait_for(self.splash_window, 10, what="the welcome screen")
+        time.sleep(0.5)
+        for n in range(8):   # at 0.1 s a look, 8 in a row under 0.04 s are luck once in 1500
+            w = Window(self.x, cls="Dunst", popup=True, colour="ff0000")
+            self.addCleanup(w.close)
+            shown = time.monotonic()
+            wait_for(lambda: self.x.pixel(110, 110) != (255, 0, 0), 1, 0.002, what="covered")
+            self.assertLess(time.monotonic() - shown, 0.04)
+            time.sleep(0.013 * n)
 
 
 class Picture(unittest.TestCase):

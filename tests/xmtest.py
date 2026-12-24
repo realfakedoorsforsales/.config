@@ -10,6 +10,7 @@ Xvfb: a hidden X server of its own (1920x1080, 24-bit).
 Xmonad: your xmonad.hs, built once into ~/.cache/xm-tests, running in an Xvfb.
 Window: a stand-in program window (tests/xclient.py).
 """
+import ctypes
 import os
 import re
 import shutil
@@ -18,6 +19,11 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
+
+# Programs inherit blocked signals. A terminal inside the Claude app has
+# SIGUSR1 blocked: a second xm-kbd or xm-netwatch start couldn't pass its
+# press on, so checks failed there that pass in your session.
+signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGUSR1, signal.SIGUSR2})
 
 REPO = Path(__file__).resolve().parent.parent
 BIN = REPO / "xmonad" / "bin"
@@ -48,6 +54,16 @@ PGREP_STUB = LOG_STUB + 'for n; do last=$n; done\nfor r in $XM_TEST_RUNNING; do 
 
 # xset: "xset q" answers like the real one (DPMS 600 s); everything is logged
 XSET_STUB = LOG_STUB + """[ "$1" = q ] && printf 'DPMS (Display Power Management Signaling):\\n  Standby: 600    Suspend: 600    Off: 600\\n  DPMS is Enabled\\n'
+exit 0
+"""
+
+# brightnessctl over a fake /sys: FILE is its brightness file (xm-dim writes that itself)
+BRIGHTNESS_SYSFS = LOG_STUB + """v=$(cat FILE)
+case "$*" in
+  *-m) echo "amdgpu_bl1,backlight,$v,$((v / 1000))%,100000" ;;
+  *get) echo "$v" ;;
+  *max) echo 100000 ;;
+esac
 exit 0
 """
 
@@ -94,6 +110,9 @@ class Sandbox:
             # xm-login-image: never /var/lib/xm-login (absent unless a test makes it)
             "XM_LOGIN_DIR": str(self.root / "login"),
             "XM_TEST_RUNNING": "",
+            # scripts that write to /sys (xm-dim: the backlight) never get the
+            # real one: a test that forgot this turned the screen black
+            "XM_SYS": str(self.root / "sys"),
         }
 
     def stub(self, name, body=LOG_STUB):
@@ -230,7 +249,8 @@ class Window:
 
     def __init__(self, x, cls="TestWindow", dialog=False, fullscreen_at_map=False, fullscreen_before_map=False,
                  size="400x300", colour="808080", paint_delay=None, argb=False, keep_painting=0,
-                 window_type=None, strut_bottom=0):
+                 window_type=None, strut_bottom=0, first_paint=None, whole_after=None,
+                 program_after=None, program_size=None, role=None, popup=False):
         args = ["python3", str(TESTS / "xclient.py"), "--class", cls, "--size", size,
                 "--colour", colour]
         if dialog:
@@ -249,6 +269,15 @@ class Window:
             args += ["--type", window_type]
         if strut_bottom:
             args += ["--strut-bottom", str(strut_bottom)]
+        if first_paint:
+            args += ["--first-paint", first_paint]
+        if whole_after is not None:
+            args += ["--whole-after", str(whole_after)]
+        for name, value in (("--program-after", program_after), ("--program-size", program_size), ("--role", role)):
+            if value is not None:
+                args += [name, str(value)]
+        if popup:
+            args.append("--popup")
         self.x = x
         self.proc = subprocess.Popen(args, env={**x.env, "DISPLAY": x.display},
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -256,6 +285,12 @@ class Window:
 
     def fullscreen(self, on=True):
         self.proc.stdin.write(f"fullscreen {'on' if on else 'off'}\n")
+        self.proc.stdin.flush()
+        self.proc.stdout.readline()
+
+    def activate(self):
+        """Asks for the focus, as a program does when its pop-up is clicked."""
+        self.proc.stdin.write("activate\n")
         self.proc.stdin.flush()
         self.proc.stdout.readline()
 
@@ -287,6 +322,40 @@ class Window:
 
     def mapped(self):
         return self.x.mapped(self.id)
+
+
+class XkbState:
+    """The keyboard of an X display: layout, Caps Lock, Num Lock; and key
+    presses as the keyboard sends them (by keycode). xdotool puts the layout
+    back after each key it presses, so it can't switch it."""
+    SUPER, SPACE, CAPS, NUM = 133, 65, 66, 77
+
+    def __init__(self, display):
+        P, U = ctypes.c_void_p, ctypes.c_uint
+        self.x, self.xtst = ctypes.CDLL("libX11.so.6"), ctypes.CDLL("libXtst.so.6")
+        self.x.XOpenDisplay.restype, self.x.XOpenDisplay.argtypes = P, [ctypes.c_char_p]
+        self.d = P(self.x.XOpenDisplay(display.encode()))
+        ints = [ctypes.c_int() for _ in range(3)] + [ctypes.c_int(1), ctypes.c_int(0)]
+        self.x.XkbQueryExtension(self.d, *map(ctypes.byref, ints))
+        self.x.XkbLockGroup.argtypes = [P, U, U]
+        self.x.XkbLockModifiers.argtypes = [P, U, U, U]
+
+    def set(self, group, caps):
+        self.x.XkbLockGroup(self.d, 0x100, group)
+        self.x.XkbLockModifiers(self.d, 0x100, 2, 2 if caps else 0)
+        self.x.XSync(self.d, 0)
+
+    def get(self):
+        """(layout, Caps Lock, Num Lock)"""
+        state = (ctypes.c_ubyte * 32)()   # XkbStateRec: group first, locked_mods at 9
+        self.x.XkbGetState(self.d, 0x100, state)
+        return state[0], bool(state[9] & 2), bool(state[9] & 16)
+
+    def press(self, *codes):
+        for down, keys in ((1, codes), (0, codes[::-1])):
+            for k in keys:
+                self.xtst.XTestFakeKeyEvent(self.d, k, down, 0)
+        self.x.XSync(self.d, 0)
 
 
 # ---------------------------------------------------------------- xmonad

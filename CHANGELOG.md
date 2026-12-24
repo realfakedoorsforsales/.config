@@ -6,6 +6,53 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.5.0 — 2026-12-24
+
+- The lock screen shows the keyboard layout, Caps Lock and Num Lock, and
+  Super+Space switches the layout there. It starts in gb with Caps Lock off:
+  it meant to, but stayed in the layout in use, so locked in ru no password
+  worked and only a reboot helped.
+- Dimming fades smoothly in 0.3 s, and back up the same way (was 9 steps down,
+  and at once back up).
+- No volume, Wi-Fi or Bluetooth pop-ups blinking in the first 10 s of a login;
+  the bar still follows.
+- A new window is plain frost until its program has drawn all of it. LibreWolf
+  first draws itself at its last size: at its first start after login that was
+  a blurred, jerky zoom.
+- Log out brings the login screen at once. It hung for 90 s on a black
+  console: `loginctl terminate-session` also stopped GDM's own process, which
+  got stuck. Now the programs close under the goodbye screen (5 s at most),
+  then xmonad exits.
+- At login the bar, the tray and CopyQ start once the welcome screen is gone,
+  which leaves sooner (it waited for CopyQ). The bar's frost flashed as a
+  white strip under it.
+- No flashes over the welcome and goodbye screens: a pop-up showed over them
+  for up to 0.1 s, and the end of a session dropped to
+  black, then the console.
+- At login the welcome picture comes up out of the black in 0.3 s (it popped
+  on). X takes ~1.4 s to start, with nothing on screen.
+- The bar and tray open as they close, backwards: their puff builds up over
+  the wallpaper, and from its strongest they fade in over it. The light frost over the
+  nearly black bar was grey.
+- btop (a click on the bar's CPU or memory) stays frosted until btop itself has
+  drawn, 4 s at most. Waking the NVIDIA card takes it up to 1.7 s, and the
+  frost went after 0.6 s, over an empty terminal.
+- Alt+Tab during a fullscreen video shows the window you go to over the video;
+  on the video again, the video is in front, still fullscreen. The window
+  grows over it and shrinks away. The mouse passing over the video changes
+  nothing; a click on it goes back. A window that opens meanwhile shows over
+  the video too: it was hidden behind it, with the keyboard in it.
+- Going to a window from a pop-up (a click, or Alt+A) zooms it in, from 85%.
+- Tests: `tests/run --live` shows a pop-up with the time your settings are
+  back, and another once they are. Ctrl+C puts them back too: it left the
+  check under way as it was. Two checks no longer fail in a terminal inside
+  the Claude app, which blocks a signal (SIGUSR1) the scripts use.
+
+## 1.4.0 — 2026-12-24
+
+- Num Lock is on after login (`xm-kbd numlock`, run once by xmonad).
+  Alt+Q leaves it as you set it.
+
 ## 1.3.0 — 2026-12-24
 
 - Pop-ups: a left click does what the program offers (Telegram opens the

@@ -2,13 +2,14 @@
 # Runs the tests. None of them touch your session: X tests get a hidden X
 # server of their own (Xvfb), and every program that could reach your
 # desktop (lock, pop-ups, the bar, apps, pkill) is a stub that only logs.
-#   tests/run                 everything (~35 s: the test classes run side by side;
+#   tests/run                 everything (~70 s: the test classes run side by side;
 #                             the first run also builds xmonad.hs, ~1 min)
 #   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts, hardware, perf
 #   tests/run -k Fullscreen   only tests whose name contains this
 #   XM_TEST_JOBS=4 tests/run  at most 4 at once (default: half the cores)
 #   tests/run -v              list every test (each class's list once it's done)
-#   tests/run --live          checks on your real screen (asks first; see live_screen.py)
+#   tests/run --live          checks on your real screen (asks first, then a pop-up says
+#                             when your settings are back; see live_screen.py)
 #   XM_LIVE_WALLPAPER=1 tests/run --live   also the wallpaper fade (changes it for a moment)
 # The whole output of the last run is kept in ~/.cache/xm-tests/last-run.log
 # (outside this folder, so the pre-push hook's runs are kept too): a failure
@@ -35,14 +36,16 @@ if [[ ${1:-} == --live ]]; then
     echo "tests/run --live: no DISPLAY; run it from your desktop" >&2
     exit 2
   fi
-  echo "Live checks on your real screen (~1.5 min). They will:" >&2
+  echo "Live checks on your real screen (~2.5 min). They will:" >&2
   echo "  - switch to two empty workspaces and open test windows there (magenta, dark green)" >&2
   [[ ${XM_LIVE_WALLPAPER:-} == 1 ]] && echo "  - change the wallpaper to the next one and fade back to yours" >&2
   echo "  - show two test pop-ups" >&2
   echo "  - switch the keyboard layout and back (pop-ups), open and close the help window and the net panel" >&2
-  echo "  - open a Terminator and a slow window (frosted while it loads) for a few seconds" >&2
+  echo "  - open a Terminator, btop and a slow window (frosted while it loads) for a few seconds" >&2
+  echo "  - Alt+Tab from a dark-green fullscreen test window and back" >&2
   echo "  - measure the CPU the bar and background scripts use (~1 min; the bar is hidden for 10 s)" >&2
   echo "then return you to this workspace. Don't touch the keyboard or mouse meanwhile." >&2
+  echo "A pop-up says when your settings are back. Ctrl+C ends the check under way, then puts them back." >&2
   # asks first, always: with no terminal to ask in (a script, an agent's
   # shell) it took over the screen unasked
   if [[ ! -t 0 ]]; then
@@ -50,8 +53,37 @@ if [[ ${1:-} == --live ]]; then
     exit 2
   fi
   read -r -p "Press Enter to start, Ctrl+C to cancel. " _
-  python3 -m unittest discover -s . -p 'live_*.py' "$@" 2>&1 | tee "$log"
-  exit "${PIPESTATUS[0]}"
+
+  # The warning stays up until the end, also in do-not-disturb (critical),
+  # with the time everything is back: a whole minute, and a new one if the
+  # checks run late.
+  back=0 rc=
+  popup() { ../xmonad/bin/xm-notify "$@"; }
+  warn() { # seconds from now
+    back=$(( ($(date +%s) + $1 + 59) / 60 * 60 ))
+    popup -u critical live-tests "Testing on your screen" \
+      "Settings back at $(printf '%(%H:%M)T' "$back"). Don't touch the keyboard or mouse."
+  }
+  finish() {
+    kill "$late" 2>/dev/null || true
+    case $rc in
+      0) popup live-tests "Live checks done" "Your settings are back" ;;
+      1) popup -u normal live-tests "Live checks done, some failed" "Your settings are back; see the terminal" ;;
+      *) popup -u normal live-tests "Live checks cut short" "Check your workspace, layout and bar (Alt+Q)" ;;
+    esac || true
+  }
+  warn 150 || { echo "tests/run --live: no warning pop-up (is dunst running?), so not started" >&2; exit 1; }
+  while sleep 5; do
+    if (( $(date +%s) >= back )); then warn 60 || true; fi
+  done >/dev/null 2>&1 &
+  late=$!
+  trap finish EXIT
+  # -c: Ctrl+C lets the check under way end and clean up after itself;
+  # without it no cleanup ran. tee -i outlives it, so python can still write.
+  st=0
+  python3 -m unittest discover -c -s . -p 'live_*.py' "$@" 2>&1 | tee -i "$log" || st=$?
+  rc=$st
+  exit "$rc"
 fi
 
 files=(test_*.py)
@@ -63,7 +95,7 @@ fi
 # Side by side, one process per test class, and per test for the slowest
 # class (wallpaper Fade, 33 s in one go). Each X test has its own hidden X
 # server, so they don't meet. One after another took ~1.7 min; one process
-# per file ~45 s, the slowest file setting the time; now ~35 s (240 tests).
+# per file ~45 s, the slowest file setting the time; then ~35 s (240 tests), now ~70 s (364).
 start=$SECONDS
 out=$(mktemp -d "${TMPDIR:-/tmp}/xm-tests.XXXXXX")
 trap 'rm -rf "$out"' EXIT
@@ -109,12 +141,13 @@ fi
 
 # At most $jobs at once, the longest (by the last run) first. All ~35 at
 # once made tests that wait on a clock fail (key timeouts). Those that
-# measure timing run last, with nothing else (~5 s): the crossfade drops
+# measure timing run last, two at a time (~20 s; all of them at once slowed
+# each other as the rest did: 19 grabs where 20 are needed): the crossfade drops
 # frames when other fades' worker pools share the CPU, the picom flash check
 # and the workspace zoom and fullscreen grow need 20+ screen grabs in their
 # window (the zoom got 12 under load, and picom fewer frames), and the bar
 # scripts' CPU budget (5% of a core) came out at 5.1% under load.
-QUIET="test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_workspace_zoom.ZoomThroughPicom test_workspace_zoom.GrowIntoFullscreen test_perf.BarScripts"
+QUIET="test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_workspace_zoom.ZoomThroughPicom test_workspace_zoom.GrowIntoFullscreen test_workspace_zoom.OverFullscreen test_perf.BarScripts test_splash.SplashTiming"
 times=$(dirname "$log")/unit-times
 jobs=${XM_TEST_JOBS:-$(( $(nproc) / 2 > 2 ? $(nproc) / 2 : 2 ))}
 mapfile -t units < <(for u in "${units[@]}"; do
@@ -137,6 +170,7 @@ for u in "${units[@]}"; do
       while ((running)); do reap; done
       quiet=1
     fi
+    while ((running >= 2)); do reap; done
   else
     while ((running >= jobs)); do reap; done
   fi

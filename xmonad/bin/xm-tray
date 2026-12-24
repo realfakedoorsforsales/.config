@@ -10,6 +10,9 @@ if [[ ${1:-} == raise ]]; then
 fi
 [[ ${1:-} == restart ]] && { pkill -x trayer; sleep 0.3; }
 pgrep -x trayer >/dev/null && exit 0
+# at login: once the welcome screen is gone, as the bar (afterWelcome in xmonad.hs)
+flock -s -w 20 "${XDG_RUNTIME_DIR:-/tmp}/xm-splash.lock" true
+pgrep -x trayer >/dev/null && exit 0   # another start waited too
 exec trayer --edge bottom --align right --widthtype request --height 24 \
   --padding 6 --iconspacing 4 --SetDockType true --SetPartialStrut true \
   --expand true --monitor primary --transparent true --alpha 38 --tint 0x000000 \

@@ -626,6 +626,7 @@ class Events(Case):
         self.write("class/rfkill/rfkill0/hard", 0)
         self.write("firmware/acpi/platform_profile", "balanced")
         self.sb.env["XM_EVENTS_TICK"] = "0.04"
+        self.sb.env["XM_EVENTS_SETTLE"] = "0"
         self.sb.stub("pactl", EV_PACTL)
         self.sb.stub("wpctl", EV_WPCTL)
         self.sb.stub("nmcli", EV_NMCLI)
@@ -668,6 +669,29 @@ class Events(Case):
 
     def calls_with(self, text):
         return [c for c in self.sb.calls() if text in c]
+
+    def test_quiet_while_the_login_settles(self):
+        """PipeWire put the volume back 3 s after login, and that blinked a
+        pop-up, twice. Quiet at first, the bar still told; then as always."""
+        self.sb.env["XM_EVENTS_SETTLE"] = "3"
+        self.start()
+        change = "Event 'change' on sink #1"
+        self.file("sink", "Volume: 0.33")
+        self.signal("pactl", change)
+        self.file("mic", "Volume: 1.00 [MUTED]")
+        self.signal("pactl", "Event 'change' on source #2")
+        self.file("bt", "Device AA:BB:CC:DD:EE:FF Headset")
+        self.signal("bluez", BT_SIGNAL % "true")
+        self.write("class/backlight/amdgpu_bl1/brightness", 120)
+        self.wait_call("xm-bt refresh")
+        time.sleep(0.5)
+        self.assertGreaterEqual(len(self.calls_with("xm-volume refresh")), 3, "the bar wasn't told")
+        shown = [c for c in self.sb.calls() if "notify" in c]
+        self.assertEqual(shown, [], "a pop-up at login")
+        time.sleep(3)
+        self.file("sink", "Volume: 0.50")
+        self.signal("pactl", change)
+        self.wait_call("xm-volume notify")
 
     def test_charger_out_and_in(self):
         self.start()

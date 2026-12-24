@@ -1,9 +1,10 @@
 #!/usr/bin/python3
 """Frosted placeholder for new windows: xmonad marks every new window
-(_XM_LOADING, and _NET_WM_WINDOW_OPACITY at 0.90, the property picom
-follows live), picom's frost.glsl draws such a window as frosted glass with
-the program showing blurred under it, and once the program has drawn its
-window this fades the frost away (opacity 0.90 -> 0.99 over FADE seconds,
+(_XM_LOADING, and _NET_WM_WINDOW_OPACITY at 0.896, the property picom
+follows live), picom's frost.glsl draws such a window as plain frost; once
+the program has drawn all of it, this lets it show blurred under the frost
+(0.896 -> 0.90 over COVER_FADE seconds), and once the program is done drawing
+this fades the frost away (opacity 0.90 -> 0.99 over FADE seconds,
 easing out) and clears the mark. xmonad starts it on every start and
 restart (Alt+Q); a second copy sees the first and exits.
 
@@ -17,6 +18,22 @@ a pause: Terminator drawn by 227 (then only its cursor, every 600),
 LibreWolf's UI by 365, Telegram draws non-stop to 1331. So: Terminator
 and LibreWolf unfrost at ~0.4-0.5 s, Telegram at ~1.5 s. A program still
 drawing (or never drawing) is unfrosted after CAP anyway.
+
+"All of it": LibreWolf first draws itself at the size it had last time
+(1600x1015, in the corner of a 1890x1050 tile), then at its tile's: 14 ms
+apart when it is warm, 0.1 s and more at its first start after login, when
+that showed as a blurred jerky zoom, and once the frost could even go in
+between. So its first drawing stays under plain frost, and the frost stays,
+until its drawings together reach every edge of the window, or WHOLE_CAP
+(a program that never draws all of it). Not for the bar and the tray (mark
+1): they draw in pieces.
+
+A terminal opened for btop (mark 4, by its role) draws itself empty at once
+and btop only later: 0.15 s, but 1.7 s when it has to wake the NVIDIA card
+first. The frost went in between, over an empty terminal. So there only the
+program's drawing counts: large, but not the whole window (the terminal
+paints that itself; its title bar and scrollbar aren't the program's), up
+to PROGRAM_CAP. btop draws in three parts up to 0.14 s apart: PROGRAM_QUIET.
 
 Closing: picom can't animate a closed window (every program here hides its
 window before destroying it, and to picom that is the same as xmonad hiding
@@ -37,8 +54,14 @@ A program may show that same window again later (Claude closes to the
 tray, Super+C brings it back): it is watched from when it was hidden, so
 it comes back frosted like a new window instead of unwatched and sharp.
 The bar and the tray (docks, not managed: xmonad never marks them iconic)
-frost when they open and puff when they close (Alt+B, login), like a
-program. Fullscreen video only hides them (xm-bar), which is no close: the
+puff when they close (Alt+B, login), like a program, and open as that same
+puff played backwards: hidden (mark 1, opacity 0) till they have drawn, then
+the pane builds up over the wallpaper there in PUFF seconds, and from its
+strongest they fade in over it (BAR_IN; taking its place at once, they were
+a black flash). Over it, not under: its tint over them was grey. (Frosted like a program they went
+through grey: they are nearly black, and the frost lays its light tint over
+that. A pane that came up first and waited for them was a light strip for
+0.2 s; closing, it is that light for one frame.) Fullscreen video only hides them (xm-bar), which is no close: the
 window is still there when its unmap comes. Alt+B marks them _XM_CLOSING
 first and hides them, so they puff at once and keep their space; they quit
 when the puff is gone, and only then do the windows move in. A bar killed
@@ -76,7 +99,13 @@ FRAME = 1 / 60
 MIN = 0.3     # seconds every window stays frosted: no blink of frost
 QUIET = 0.15  # seconds without drawing that mean "drawn"
 CAP = 2.0     # seconds a window may stay frosted
+COVER = 0.896       # plain frost, hiding the program (frost.glsl)
+COVER_FADE = 0.1    # seconds from there to FULL, the program showing blurred
+WHOLE_CAP = 1.0     # seconds to wait for the program to draw its whole window
+PROGRAM_CAP = 4.0     # btop's terminal: seconds it may stay frosted...
+PROGRAM_QUIET = 0.25  # ...and without drawing that mean "drawn"
 PUFF = 0.25   # seconds the frost puff of a closed window takes to fade out
+BAR_IN = 0.3        # seconds an opening bar or tray then takes to fade in over it
 PUFF_START = 0.88   # its opacity at first: below frost.glsl's 0.90-0.99 band
 PUFF_TINT = (0.96, 0.95, 0.98, 0.45)   # frost.glsl's lavender white, 45% over the blur
 GLASS = {b"xm-keys", b"xm-netwatch"}   # help window, net panel: see-through (glass), no puff
@@ -189,6 +218,7 @@ for lib, name, res, args in [
     (x11, "XCreateWindow", L, [P, L, I, I, U, U, U, I, U, P, ctypes.c_ulong, P]),
     (x11, "XDestroyWindow", I, [P, L]),
     (x11, "XMapRaised", I, [P, L]),
+    (x11, "XRestackWindows", I, [P, ctypes.POINTER(L), I]),
     (x11, "XSetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
     (x11, "XGetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
     (x11, "XGetWindowAttributes", I, [P, L, ctypes.POINTER(XWindowAttributes)]),
@@ -219,12 +249,17 @@ class Watcher:
         self.opacity = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_OPACITY", 0)
         self.damage_of = {}   # window -> damage object, from its creation
         self.frosted = {}     # window -> [shown, last paint or None, glass]
-        self.fading = {}      # window -> (when its fade started, glass)
+        self.covered = {}     # window under plain frost -> [drawn so far (left, top, right, bottom)
+                              # or None, when it was all drawn and the cover began to go, or None]
+        self.programs = set() # of those, terminals whose program is still to draw (mark 4)
+        self.fading = {}      # window -> (when its fade started, glass, opacity it started at)
         self.managed = {}     # shown window xmonad manages -> (x, y, width, height) with border
         self.docks = set()    # of those, the bar and the tray
         self.unmapped = {}    # managed window just unmapped -> its geometry, until xmonad says why
         self.puffs = {}       # frost puff window -> its geometry
-        self.puffed = {}      # frost puff window -> when it appeared
+        self.puffed = {}      # frost puff window -> when it began to go
+        self.bars = set()     # the bar and the tray, hidden till they have drawn (mark 1)
+        self.opening = {}     # then -> [the pane building up there (None: inside another's), since when]
         self.wm_state = x11.XInternAtom(dpy, b"WM_STATE", 0)
         self.wm_type = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE", 0)
         self.closing = x11.XInternAtom(dpy, b"_XM_CLOSING", 0)
@@ -249,7 +284,8 @@ class Watcher:
         return x11.XGetSelectionOwner(self.dpy, sel) == win
 
     def marked(self, w):
-        """_XM_LOADING: 1 frost, 2 glass (fades in), None."""
+        """_XM_LOADING: 1 bar or tray (a pane, then fades in), 2 glass (fades in), 3 plain frost first,
+        4 the same till the terminal's program has drawn, None."""
         typ, fmt, n, after, data = L(), I(), L(), L(), P()
         ok = x11.XGetWindowProperty(self.dpy, w, self.mark, 0, 1, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
                                     ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
@@ -321,8 +357,9 @@ class Watcher:
         if withdrawn or (self.state(w) == WM_STATE_ICONIC and self.glass(w)):
             self.damage_of[w] = xdamage.XDamageCreate(self.dpy, w, DAMAGE_REPORT_RAW_RECTANGLES)
 
-    def puff(self, geometry):
-        """A frost pane where a window closed, faded out by puff_step."""
+    def puff(self, geometry, opening=False):
+        """A frost pane where a window closed, faded out by puff_step (or where
+        a bar opens: pane_step brings it up); returns it."""
         if not self.argb:
             return
         x, y, w, h = geometry
@@ -331,7 +368,11 @@ class Watcher:
             return
         for old, g in list(self.puffs.items()):
             if inside(g, geometry):   # the tray's, then the bar's over it: one pane
-                del self.puffs[old], self.puffed[old]
+                del self.puffs[old]
+                self.puffed.pop(old, None)
+                for p in self.opening.values():
+                    if p[0] == old:
+                        p[0] = None
                 x11.XDestroyWindow(self.dpy, old)
         r, g, b, alpha = PUFF_TINT
         at = XSetWindowAttributes()
@@ -343,12 +384,14 @@ class Watcher:
                                 ctypes.byref(at))
         hint = XClassHint(b"xm-puff", b"xm-puff")
         x11.XSetClassHint(self.dpy, win, ctypes.byref(hint))
-        self.set_opacity(win, PUFF_START)
+        self.set_opacity(win, 0 if opening else PUFF_START)
         x11.XMapRaised(self.dpy, win)
         x11.XFlush(self.dpy)
         self.puffs[win] = geometry
-        self.puffed[win] = time.monotonic()
+        if not opening:
+            self.puffed[win] = time.monotonic()
         log(f"puff {win:#x} at {x},{y} {w}x{h}")
+        return win
 
     def set_opacity(self, w, opacity):
         value = (ctypes.c_long * 1)(int(opacity * 0xffffffff))
@@ -363,6 +406,43 @@ class Watcher:
             self.set_opacity(win, PUFF_START * (1 - t) ** 2)   # easing out, as the frost does
         x11.XFlush(self.dpy)
 
+    def open_bar(self, w):
+        """The closing puff backwards, then the bar or tray fades in over it.
+        The tray on a bar already open only fades in: a pane there would be
+        light over the dark bar."""
+        a = XWindowAttributes()
+        if not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)):
+            return
+        b = 2 * a.border_width
+        place = (a.x, a.y, a.width + b, a.height + b)
+        if any(inside(place, self.managed[d]) for d in self.docks
+               if d != w and d in self.managed and d not in self.frosted and d not in self.opening):
+            self.opening[w] = [None, time.monotonic() - PUFF]
+            return
+        pane = self.puff(place, opening=True)
+        if pane:
+            x11.XRestackWindows(self.dpy, (L * 2)(w, pane), 2)   # the pane right under it
+        self.opening[w] = [pane, time.monotonic()]
+
+    def pane_step(self, w, now):
+        pane, since = self.opening[w]
+        t, shown = (now - since) / PUFF, (now - since - PUFF) / BAR_IN
+        if shown >= 1:
+            self.clear(w)
+        elif t >= 1:   # evenly to GLASS_TOP: the last step, to a normal window, is about one more
+            self.set_opacity(w, GLASS_TOP * shown)
+            if pane:
+                self.set_opacity(pane, PUFF_START * (1 - shown))
+        elif pane:
+            self.set_opacity(pane, PUFF_START * t ** 2)   # puff_step's (1 - t) ** 2, backwards
+        x11.XFlush(self.dpy)
+
+    def drop_pane(self, w):
+        pane = self.opening.pop(w, [None])[0]
+        if pane:
+            self.puffs.pop(pane, None)
+            x11.XDestroyWindow(self.dpy, pane)
+
     def forget(self, w):
         damage = self.damage_of.pop(w, None)
         if damage:
@@ -371,21 +451,64 @@ class Watcher:
     def unfrost(self, w, why, fade=True):
         """Fades the frost away, or a glass window in (or ends it at once: fade=False)."""
         glass = self.frosted.pop(w, [None, None, False])[2]
+        start = self.cover(w, time.monotonic())
+        self.covered.pop(w, None)
+        self.programs.discard(w)
+        bar = w in self.bars
+        self.bars.discard(w)
         self.forget(w)
         log(f"unfrost {w:#x}: {why}")
-        if fade:
-            self.fading[w] = (time.monotonic(), glass)
+        if fade and bar:
+            self.open_bar(w)
+        elif fade:
+            self.fading[w] = (time.monotonic(), glass, start)
         else:
             self.clear(w)
+
+    def drew(self, w, d):
+        """The program drew here: once its drawings reach every edge of the
+        window, the cover goes."""
+        seen = self.covered.get(w)
+        if not seen or seen[1]:
+            return
+        a, g = d.area, d.geometry   # the window as it is now
+        box = (a.x, a.y, a.x + a.width, a.y + a.height)
+        if w in self.programs:
+            terminal = a.width >= g.width and a.height >= g.height   # the whole window: itself, empty
+            if not terminal and a.width * a.height * 2 >= g.width * g.height:
+                seen[1] = time.monotonic()
+                log(f"  program {w:#x}")
+            return
+        if seen[0]:
+            box = (*map(min, seen[0][:2], box[:2]), *map(max, seen[0][2:], box[2:]))
+        seen[0] = box
+        if box[0] <= 2 and box[1] <= 2 and box[2] >= g.width - 2 and box[3] >= g.height - 2:
+            seen[1] = time.monotonic()
+            log(f"  whole {w:#x}: {g.width}x{g.height}")
+
+    def cover(self, w, now):
+        """A frosted window's opacity: COVER till it is all drawn, then to FULL."""
+        if w not in self.covered:
+            return FULL
+        gone = self.covered[w][1]
+        return COVER + (FULL - COVER) * min(1, (now - gone) / COVER_FADE) if gone else COVER
+
+    def cover_step(self, w, now):
+        opacity = self.cover(w, now)
+        self.set_opacity(w, opacity)
+        x11.XFlush(self.dpy)
+        if opacity >= FULL:
+            del self.covered[w]
 
     def clear(self, w):
         self.fading.pop(w, None)
         x11.XDeleteProperty(self.dpy, w, self.mark)
         x11.XDeleteProperty(self.dpy, w, self.opacity)   # a normal window again
+        self.drop_pane(w)
         x11.XFlush(self.dpy)
 
     def fade_step(self, w, now):
-        start, glass = self.fading[w]
+        start, glass, begin = self.fading[w]
         t = (now - start) / (GLASS_FADE if glass else FADE)
         if t >= 1:
             self.clear(w)
@@ -395,7 +518,7 @@ class Watcher:
             self.set_opacity(w, GLASS_TOP * t)
         else:
             f = (1 - t) ** 2   # easing out: quick at first, gently at the end
-            self.set_opacity(w, NONE - (NONE - FULL) * f)
+            self.set_opacity(w, NONE - (NONE - begin) * f)
         x11.XFlush(self.dpy)
 
     def clear_stale(self):
@@ -440,8 +563,14 @@ class Watcher:
             if w in self.damage_of:
                 mark = self.marked(w)
                 if mark:
-                    self.frosted[w] = [time.monotonic(), None, mark == 2]
-                    log(f"{'hidden (glass)' if mark == 2 else 'frosted'} {w:#x}")
+                    self.frosted[w] = [time.monotonic(), None, mark in (1, 2)]
+                    if mark == 1:
+                        self.bars.add(w)
+                    if mark in (3, 4):
+                        self.covered[w] = [None, None]
+                    if mark == 4:
+                        self.programs.add(w)
+                    log(f"{'hidden' if mark in (1, 2) else 'frosted'} {w:#x}")
                 else:
                     self.forget(w)   # not ours to watch: no reports of its drawing
             elif self.marked(w):
@@ -451,11 +580,14 @@ class Watcher:
             w, a = d.drawable, d.area
             if w in self.frosted and a.x >= 0 and a.y >= 0:   # inside: the program drew
                 self.frosted[w][1] = time.monotonic()
+                self.drew(w, d)
                 log(f"  paint {w:#x}: {a.width}x{a.height} at {a.x},{a.y}")
             elif w in self.frosted:
                 log(f"  skip {w:#x}: {a.width}x{a.height} at {a.x},{a.y} (shown, with the border)")
         elif t in (DESTROY_NOTIFY, UNMAP_NOTIFY):
             w = ev.xany.window
+            if w in self.opening:   # gone or hidden before it was open
+                self.clear(w)
             if t == UNMAP_NOTIFY and w in self.managed and not ev.xany.send_event:
                 geometry = self.managed.pop(w)
                 if w in self.docks:
@@ -476,6 +608,9 @@ class Watcher:
             elif t == DESTROY_NOTIFY:
                 self.unmapped.pop(w, None)
                 self.frosted.pop(w, None)
+                self.covered.pop(w, None)
+                self.programs.discard(w)
+                self.bars.discard(w)
                 self.fading.pop(w, None)
                 self.forget(w)
             if t == UNMAP_NOTIFY:
@@ -497,27 +632,40 @@ class Watcher:
             now = time.monotonic()
             for w in list(self.fading):
                 self.fade_step(w, now)
-            for w in list(self.puffs):
+            for w in [w for w, (_, gone) in self.covered.items() if gone]:
+                self.cover_step(w, now)
+            for w in list(self.opening):
+                self.pane_step(w, now)
+            for w in list(self.puffed):
                 self.puff_step(w, now)
             for w, due in list(self.due().items()):
                 if now >= due:
                     shown, last, _ = self.frosted[w]
+                    cap = PROGRAM_CAP if w in self.programs else CAP
                     self.unfrost(w, f"drawn, quiet since {(last - shown) * 1000:.0f} ms" if last
-                                 and now < shown + CAP else f"cap: {CAP:g} s")
+                                 and now < shown + cap else f"cap: {cap:g} s")
             wait = min(self.due().values(), default=now + 3600) - now
-            if self.fading or self.puffs:
+            if self.fading or self.puffed or self.opening or any(gone for _, gone in self.covered.values()):
                 wait = min(wait, FRAME)
             select.select([fd], [], [], max(0.0, wait))
 
     def due(self):
         """When each frosted window unfrosts unless it draws again: MIN after
-        shown and QUIET after its last paint; CAP after shown at the latest.
-        A glass window: GLASS_QUIET after its last paint (hidden, it can't blink)."""
-        def due(shown, last, glass):
+        shown and QUIET after its last paint, not before it is all drawn
+        (WHOLE_CAP at most); CAP after shown at the latest.
+        A glass window: GLASS_QUIET after its last paint (hidden, it can't blink).
+        btop's terminal: PROGRAM_QUIET, once btop has drawn; PROGRAM_CAP at the latest."""
+        def due(w, shown, last, glass):
+            if w in self.programs:
+                drawn = w not in self.covered or self.covered[w][1]
+                return min(shown + PROGRAM_CAP, max(shown + MIN, last + PROGRAM_QUIET) if drawn else shown + PROGRAM_CAP)
             if not last:
                 return shown + CAP
-            return min(shown + CAP, last + GLASS_QUIET if glass else max(shown + MIN, last + QUIET))
-        return {w: due(*f) for w, f in self.frosted.items()}
+            least = WHOLE_CAP if w in self.covered and not self.covered[w][1] else MIN
+            if w in self.bars:   # hidden: no blink to avoid
+                return min(shown + CAP, last + QUIET)
+            return min(shown + CAP, last + GLASS_QUIET if glass else max(shown + least, last + QUIET))
+        return {w: due(w, *f) for w, f in self.frosted.items()}
 
 
 def inside(a, b):

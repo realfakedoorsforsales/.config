@@ -7,15 +7,19 @@ out of focus.
                              wallpaper blurred and darkened, xm-login-image),
                              so the login screen stays while the session
                              starts. It stays until everything xmonad starts
-                             is up, except the bar and tray (they open
-                             frosted over the desktop, as at every Alt+B);
+                             is up, except the bar and tray: they wait for
+                             it to leave (LOCK), then open frosted over the
+                             desktop, as at every Alt+B;
                              MIN_S at least, MAX_S at most. The logo isn't
                              on the login screen: it comes up out of the
                              picture (LOGO_IN_S), then the whole screen
                              fades out: the desktop comes into focus.
                              Its picture is drawn on the root window first,
-                             before GTK loads (on screen ~0.1 s after start),
-                             and stays the root background until the
+                             before GTK loads (~0.1 s after start), and
+                             comes up out of the black X starts with
+                             (UNDIM_S; X itself takes ~1.4 s, with nothing
+                             on screen: popping on after that, it flashed).
+                             It stays the root background until the
                              wallpaper comes: picom's first frames at start
                              show only the root, black without it. Without
                              the logo: that is the login screen's picture.
@@ -25,7 +29,11 @@ out of focus.
                              logo and what is happening ("Shutting down"),
                              then ACTION runs. Once it is under way the
                              logo dims into the picture (LOGO_OUT_S), the
-                             way the screen goes dark. If it fails, or the session
+                             way the screen goes dark. Logging out, the
+                             programs close under it first, then xmonad
+                             exits and GDM takes over; the picture is the
+                             root background by then, so nothing else shows
+                             as this window goes. If it fails, or the session
                              is still there STUCK_S later, the screen comes
                              back into focus and a pop-up says so.
   xm-splash pending          what the welcome screen still waits for, one per
@@ -40,10 +48,12 @@ setting its opacity, which frost.glsl would read as frost between 0.90 and
 fades (it is blended into the opaque picture, not see-through).
 """
 import ctypes
+import fcntl
 import io
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -52,11 +62,15 @@ from pathlib import Path
 MIN_S = 1.0         # welcome: shown at least this long (no blink)
 MAX_S = float(os.environ.get("XM_SPLASH_MAX", "15"))   # at most: something didn't start
 SETTLE_S = 0.4      # after the last program is up: its first drawing, picom's first frame
+UNDIM_S = 0.3       # welcome: the picture comes up out of the black
 FADE_OUT_S = 0.4    # welcome leaving
 FADE_IN_S = 0.3     # goodbye coming
 LOGO_IN_S = 0.4     # welcome: the logo comes up out of the login screen's picture
 LOGO_OUT_S = 0.8    # goodbye: the logo dims away (the session is killed ~1 s on)
+CLOSE_S = 5.0       # logout: programs get this long to close, then are killed
+QUIT_S = 3.0        # logout: and xmonad this long to exit when asked
 STUCK_S = 60        # goodbye: the action worked, yet the session is still here
+LOCK = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "xm-splash.lock"   # held by the welcome screen while it is up
 LOGO_WIDTH = 0.2    # of the primary monitor's width (384 px at 1920)
 LOGIN_IMAGE = Path(os.environ.get("XM_LOGIN_DIR", "/var/lib/xm-login")) / "background.png"
 FREE_LATE = 0.5     # our root picture outlives its use (xmobar dies reading a freed one)
@@ -80,8 +94,9 @@ ACTIONS = {
 }
 
 # What xmonad's startup hook starts (xmonad.hs), by process name; each only
-# if it is installed. Not xmobar and trayer: the bar and tray.
-PROGRAMS = ["dunst", "xm-events", "xss-lock", "xm-wifi-agent", "udiskie", "copyq"]
+# if it is installed. Not xmobar, trayer and copyq (its icon needs the tray):
+# they wait for this screen to leave.
+PROGRAMS = ["dunst", "xm-events", "xss-lock", "xm-wifi-agent", "udiskie"]
 
 
 # --- what the welcome screen waits for (no GTK needed) ---
@@ -122,10 +137,32 @@ for _name, _res, _args in [
     ("XSetWindowBackground", ctypes.c_int, [_P, _L, _L]),
     ("XSetWindowBackgroundPixmap", ctypes.c_int, [_P, _L, _L]),
     ("XClearWindow", ctypes.c_int, [_P, _L]),
+    ("XFreePixmap", ctypes.c_int, [_P, _L]),
+    ("XSelectInput", ctypes.c_int, [_P, _L, ctypes.c_long]),
+    ("XConnectionNumber", ctypes.c_int, [_P]),
+    ("XPending", ctypes.c_int, [_P]),
+    ("XNextEvent", ctypes.c_int, [_P, _P]),
+    ("XSendEvent", ctypes.c_int, [_P, _L, ctypes.c_int, ctypes.c_long, _P]),
 ]:
     getattr(x11, _name).restype = _res
     getattr(x11, _name).argtypes = _args
 XA_PIXMAP = 20
+MAP_NOTIFY, CONFIGURE_NOTIFY, CLIENT_MESSAGE = 19, 22, 33
+SUBSTRUCTURE_NOTIFY, SUBSTRUCTURE_REDIRECT = 1 << 19, 1 << 20
+
+
+class XWindowEvent(ctypes.Structure):   # MapNotify, ConfigureNotify: the same start
+    _fields_ = [("type", ctypes.c_int), ("serial", _L), ("send_event", ctypes.c_int), ("display", _P),
+                ("event", _L), ("window", _L)]
+
+
+class XClientMessageEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("serial", _L), ("send_event", ctypes.c_int), ("display", _P),
+                ("window", _L), ("message_type", _L), ("format", ctypes.c_int), ("l", ctypes.c_long * 5)]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [("any", XWindowEvent), ("client", XClientMessageEvent), ("pad", ctypes.c_long * 24)]
 
 
 class XRRMonitorInfo(ctypes.Structure):
@@ -219,6 +256,78 @@ class X:
         x11.XChangeProperty(self.dpy, self.root, a, XA_PIXMAP, 32, 0,   # replace
                             ctypes.cast(ctypes.byref(val), _P), 1)
 
+    def watch_stacking(self):
+        """Events for windows shown or restacked; returns the fd to wait on."""
+        x11.XSelectInput(self.dpy, self.root, SUBSTRUCTURE_NOTIFY)
+        x11.XSync(self.dpy, 0)
+        return x11.XConnectionNumber(self.dpy)
+
+    def others_moved(self, mine):
+        """Was a window other than mine shown or restacked since last asked?"""
+        ev, moved = XEvent(), False
+        while x11.XPending(self.dpy):
+            x11.XNextEvent(self.dpy, ctypes.byref(ev))
+            moved |= ev.any.type in (MAP_NOTIFY, CONFIGURE_NOTIFY) and ev.any.window != mine
+        return moved
+
+    def ask_xmonad_to_exit(self):
+        ev = XEvent()
+        ev.client.type, ev.client.window, ev.client.format = CLIENT_MESSAGE, self.root, 32
+        ev.client.message_type = x11.XInternAtom(self.dpy, b"_XM_LOGOUT", 0)
+        x11.XSendEvent(self.dpy, self.root, 0, SUBSTRUCTURE_NOTIFY | SUBSTRUCTURE_REDIRECT, ctypes.byref(ev))
+        x11.XSync(self.dpy, 0)
+
+    def undim(self, surface, seconds):
+        """The root window from black to surface: only what is seen meanwhile,
+        put_root_picture sets the background after. ~9 ms a step; by the
+        clock, so a slow one makes fewer steps, not a longer fade. Not over
+        a wallpaper already there."""
+        import cairo
+        if self.wallpaper_set():
+            return
+        dimmed = cairo.ImageSurface(cairo.FORMAT_RGB24, surface.get_width(), surface.get_height())
+        start, t = time.monotonic(), 0.0
+        while t < 1:
+            t = min(1.0, (time.monotonic() - start) / seconds)
+            cr = cairo.Context(dimmed)
+            cr.set_source_rgb(0, 0, 0)
+            cr.paint()
+            cr.set_source_surface(surface, 0, 0)
+            cr.paint_with_alpha(t * t * (3 - 2 * t))   # smooth at both ends
+            self.root_background(dimmed)
+            time.sleep(max(0.0, 1 / 60 - (time.monotonic() - start) % (1 / 60)))
+
+    def pixmap_of(self, surface):
+        """surface (cairo RGB24) as a pixmap of this connection's."""
+        scr = x11.XDefaultScreen(self.dpy)
+        surface.flush()
+        w, h = surface.get_width(), surface.get_height()
+        buf = surface.get_data()   # 0x00RRGGBB, 32 bits each: X's ZPixmap at depth 24
+        addr = ctypes.addressof(ctypes.c_char.from_buffer(buf))
+        pm = x11.XCreatePixmap(self.dpy, self.root, w, h, 24)
+        img = x11.XCreateImage(self.dpy, x11.XDefaultVisual(self.dpy, scr), 24, 2, 0, addr,
+                               w, h, 32, surface.get_stride())   # ZPixmap
+        x11.XPutImage(self.dpy, pm, x11.XDefaultGC(self.dpy, scr), img, 0, 0, 0, 0, w, h)
+        x11.XFree(img)   # the struct only: the pixels are cairo's
+        return pm
+
+    def root_background(self, surface):
+        """The root window's own background (what shows before picom starts, and
+        once it and this window are gone): surface, or the wallpaper again (None). Not
+        _XROOTPMAP_ID: that names the wallpaper for picom and xmobar."""
+        if surface is None:
+            pm = self.root_pixmap("_XROOTPMAP_ID")
+        elif x11.XDefaultDepth(self.dpy, x11.XDefaultScreen(self.dpy)) == 24:
+            pm = self.pixmap_of(surface)
+        else:
+            return
+        if pm:
+            x11.XSetWindowBackgroundPixmap(self.dpy, self.root, pm)
+            x11.XClearWindow(self.dpy, self.root)
+            if surface is not None:
+                x11.XFreePixmap(self.dpy, pm)   # the root keeps it as long as it shows it
+            x11.XSync(self.dpy, 0)
+
     def put_root_picture(self, surface):
         """surface (cairo RGB24, the screen's size) as the root background:
         painted on the root window at once, and the one picom draws
@@ -231,15 +340,7 @@ class X:
         scr = x11.XDefaultScreen(self.dpy)
         if x11.XDefaultDepth(self.dpy, scr) != 24:
             return False
-        surface.flush()
-        w, h = surface.get_width(), surface.get_height()
-        buf = surface.get_data()   # 0x00RRGGBB, 32 bits each: X's ZPixmap at depth 24
-        addr = ctypes.addressof(ctypes.c_char.from_buffer(buf))
-        pm = x11.XCreatePixmap(self.dpy, self.root, w, h, 24)
-        img = x11.XCreateImage(self.dpy, x11.XDefaultVisual(self.dpy, scr), 24, 2, 0, addr,
-                               w, h, 32, surface.get_stride())   # ZPixmap
-        x11.XPutImage(self.dpy, pm, x11.XDefaultGC(self.dpy, scr), img, 0, 0, 0, 0, w, h)
-        x11.XFree(img)   # the struct only: the pixels are cairo's
+        pm = self.pixmap_of(surface)
         self.set_root_pixmap("_XM_SPLASH_ROOT", pm)
         self.set_root_pixmap("_XROOTPMAP_ID", pm)
         x11.XSetWindowBackgroundPixmap(self.dpy, self.root, pm)
@@ -297,6 +398,62 @@ def running(wanted):
         except OSError:
             pass
     return found
+
+
+def session_programs():
+    """(xmonad's pid, [pid of each program to close before it]) of this
+    session; (None, []) without an xmonad of ours. Only what runs as you, on
+    this display, with this runtime folder and in xmonad's own cgroup (the
+    login session): never another session's, nor yours when a test runs this
+    on a hidden display. Not X, GDM's half and picom (they go with
+    xmonad), nor this process and what started it."""
+    uid, mine = os.getuid(), display(os.environ.get("DISPLAY", ""))
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    found, parent = {}, {}
+    for pid in map(int, filter(str.isdigit, os.listdir("/proc"))):
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_bytes().decode(errors="replace")
+            parent[pid] = int(stat[stat.rindex(")") + 2:].split()[1])
+            if os.stat(f"/proc/{pid}").st_uid != uid:
+                continue
+            env = Path(f"/proc/{pid}/environ").read_bytes().decode(errors="replace").split("\0")
+            if (runtime and f"XDG_RUNTIME_DIR={runtime}" in env
+                    and any(e.startswith("DISPLAY=") and display(e[8:]) == mine for e in env)):
+                found[pid] = (stat[stat.index("(") + 1:stat.rindex(")")], Path(f"/proc/{pid}/cgroup").read_text())
+        except (OSError, ValueError):
+            pass
+    xmonad = next((p for p in sorted(found) if found[p][0].startswith("xmonad-")), None)
+    if xmonad is None:
+        return None, []
+    keep, up = {xmonad}, os.getpid()
+    while up in parent:
+        keep.add(up)
+        up = parent[up]
+    return xmonad, [p for p, (name, cgroup) in found.items() if p not in keep
+                    and cgroup == found[xmonad][1] and name not in ("Xorg", "gdm-x-session", "picom")]
+
+
+def process_name(pid):
+    try:
+        return Path(f"/proc/{pid}/comm").read_bytes().decode(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def alive(pid):
+    try:   # a zombie (its parent hasn't noticed yet) is gone
+        stat = Path(f"/proc/{pid}/stat").read_bytes().decode(errors="replace")
+        return stat[stat.rindex(")") + 2] != "Z"
+    except OSError:
+        return False
+
+
+def send(pids, sig):
+    for pid in pids:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
 
 
 def nightlight_on():
@@ -509,7 +666,8 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
     gi.require_version("Gdk", "3.0")
     from gi.repository import GLib
     GLib.set_prgname("xm-splash")   # WM_CLASS xm-splash / Xm-splash
-    from gi.repository import Gdk, Gtk
+    gi.require_version("GdkX11", "3.0")
+    from gi.repository import Gdk, GdkX11, Gtk
 
     class Splash:
         def __init__(self):
@@ -531,7 +689,8 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
             self.fit()
             if frame is not None and (frame.get_width(), frame.get_height()) == self.size:
                 self.bare = frame
-            GLib.timeout_add(100, self.keep_on_top)
+            self.x = X()
+            GLib.io_add_watch(self.x.watch_stacking(), GLib.PRIORITY_HIGH, GLib.IO_IN, self.stacking)
 
         def composited(self):
             return self.win.get_screen().is_composited()
@@ -544,10 +703,14 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
             self.bare = self.frame = None
             self.win.queue_draw()
 
-        def keep_on_top(self):
-            # windows mapped later (pop-ups, the bar) go on top of the stack
-            if self.win.get_window():
-                self.win.get_window().raise_()
+        def stacking(self, *_):
+            # windows shown or raised later (pop-ups, the bar, the tray 2 s
+            # into a login) go on top of the stack: back above them at once,
+            # before picom's next frame (every 0.1 s, they flashed)
+            win = self.win.get_window()
+            if self.x.others_moved(GdkX11.X11Window.get_xid(win) if win else 0) and win:
+                win.raise_()
+                win.get_display().flush()
             return True
 
         def monitors(self):
@@ -627,13 +790,25 @@ def notify(title, body):
     subprocess.run(["xm-notify", "-u", "critical", "session", title, body], check=False)
 
 
+def hold_lock():
+    """First thing: xmonad starts the bar ~0.3 s after this script."""
+    try:
+        lock = open(LOCK, "w")
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return lock
+    except OSError:
+        return None   # the bar comes at once, no worse
+
+
 def welcome():
+    lock = hold_lock()
     x = X()
     # The picture first, on the root window, before GTK loads (~0.15 s):
     # the screen shows it at once; the window maps over it, the same.
     # Without the logo, as the login screen: it comes up once the window is there.
     image = load_image(welcome_background())
     frame = render_picture(x.size(), *x.monitors(), image, logo=False)
+    x.undim(frame, UNDIM_S)
     x.put_root_picture(frame)
     splash, GLib, Gtk = splash_window(image, on_picture=x.put_root_picture, frame=frame, logo=0.0)
     splash.show(1.0)
@@ -667,10 +842,12 @@ def welcome():
     given_back = None
     GLib.timeout_add(100, check)
     Gtk.main()
+    gdk = splash.win.get_display()
+    splash.win.destroy()   # not over the desktop meanwhile, even see-through
+    gdk.sync()
+    if lock:
+        lock.close()   # now the bar and tray
     if given_back:   # picom and xmobar stop reading it before it is freed (with us)
-        gdk = splash.win.get_display()
-        splash.win.destroy()   # not over the desktop meanwhile, even see-through
-        gdk.sync()
         time.sleep(max(0.0, FREE_LATE - (time.monotonic() - given_back)))
 
 
@@ -685,6 +862,7 @@ def goodbye(action):
     proc = None
 
     def failed(why):
+        splash.x.root_background(None)
         notify(f"{glyph}  {label} didn't happen", why)
         splash.fade(0.0, FADE_IN_S, Gtk.main_quit)
 
@@ -695,9 +873,40 @@ def goodbye(action):
             err = (proc.stderr.read() or "").strip().splitlines()
             failed(err[-1] if err else f"{cmd[0]} failed ({proc.returncode})")
         else:   # going: the session ends and takes this window with it
-            splash.fade_logo(0.0, LOGO_OUT_S)
-            GLib.timeout_add_seconds(STUCK_S, stuck)
+            under_way()
         return False
+
+    def under_way():
+        splash.x.root_background(splash.bare)
+        splash.fade_logo(0.0, LOGO_OUT_S)
+        GLib.timeout_add_seconds(STUCK_S, stuck)
+
+    def log_out(xmonad, programs):
+        """Programs first, under this screen; then xmonad, which ends the
+        session as GDM expects. xm-loading before the others: their puffs
+        would come over this screen."""
+        under_way()
+        send([p for p in programs if process_name(p) == "xm-loading"], signal.SIGTERM)
+        GLib.timeout_add(50, lambda: send(programs, signal.SIGTERM))
+        asked, start = None, time.monotonic()
+
+        def step():
+            nonlocal asked
+            now = time.monotonic()
+            if asked is None:
+                left = [p for p in programs if alive(p)]
+                if (left and now - start < CLOSE_S) or now - start < LOGO_OUT_S:
+                    return True
+                send(left, signal.SIGKILL)
+                splash.x.ask_xmonad_to_exit()
+                asked = now
+            elif not alive(xmonad):
+                return False
+            elif now - asked > QUIT_S:   # an xmonad from before it knew the message
+                send([xmonad], signal.SIGTERM)
+                return False
+            return True
+        GLib.timeout_add(100, step)
 
     def stuck():
         failed(f"The session is still running after {STUCK_S} s")
@@ -705,6 +914,11 @@ def goodbye(action):
 
     def act():
         nonlocal proc
+        if action == "logout":
+            xmonad, programs = session_programs()
+            if xmonad:
+                log_out(xmonad, programs)
+                return
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         except OSError as e:

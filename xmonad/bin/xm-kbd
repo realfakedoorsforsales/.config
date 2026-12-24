@@ -10,7 +10,10 @@ $XDG_RUNTIME_DIR/xm-kbd-stack. A layout changed some other way (the lock
 screen goes back to gb) moves to the top at the next press. xm-xwatch
 shows the pop-up on every change, as before.
 
-    xm-kbd next    what Super+Space runs
+    xm-kbd next       what Super+Space runs
+    xm-kbd numlock    Num Lock on (xmonad runs it at login); on already: stays on
+    xm-kbd first      the first layout (gb) and Caps Lock off: how the lock
+                      screen starts (xm-lock), so a password types as usual
 
 The first press keeps running while Super is held (reading the key state
 through libX11 every 40 ms); later presses only tell it to step on.
@@ -47,11 +50,15 @@ x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
 x11.XkbQueryExtension.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_int)] * 5
 x11.XkbGetState.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(XkbStateRec)]
 x11.XkbLockGroup.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint]
+x11.XkbKeysymToModifiers.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XkbKeysymToModifiers.restype = ctypes.c_uint
+x11.XkbLockModifiers.argtypes = [ctypes.c_void_p] + [ctypes.c_uint] * 3
 x11.XSync.argtypes = [ctypes.c_void_p, ctypes.c_int]
 x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XKeysymToKeycode.restype = ctypes.c_ubyte
 x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
-SUPER_L, SUPER_R = 0xFFEB, 0xFFEC
+SUPER_L, SUPER_R, NUM_LOCK = 0xFFEB, 0xFFEC, 0xFF7F
+CAPS_MASK = 0x02   # Caps Lock among the modifiers
 
 
 def layout_count():
@@ -94,8 +101,14 @@ def poke_holder():
 
 
 def main():
+    if sys.argv[1:] == ["numlock"]:
+        numlock_on()
+        return
+    if sys.argv[1:] == ["first"]:
+        first_layout()
+        return
     if sys.argv[1:] != ["next"]:
-        sys.exit("usage: xm-kbd next")
+        sys.exit("usage: xm-kbd next|numlock|first")
     with open(LOCK, "w") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -118,13 +131,37 @@ def hold():
         os.remove(PID)   # no stale pid for a later press to signal
 
 
-def switch(steps):
+def open_display():
     dpy = x11.XOpenDisplay(None)
     if not dpy:
         sys.exit("xm-kbd: cannot open the X display")
     ints = [ctypes.c_int() for _ in range(3)] + [ctypes.c_int(1), ctypes.c_int(0)]
     if not x11.XkbQueryExtension(dpy, *map(ctypes.byref, ints)):
         sys.exit("xm-kbd: the X server has no XKB extension")
+    return dpy
+
+
+def numlock_on():
+    """Sets the lock instead of pressing the key, which would turn it off if on."""
+    dpy = open_display()
+    mask = x11.XkbKeysymToModifiers(dpy, NUM_LOCK)
+    if not mask:
+        sys.exit("xm-kbd: the keyboard has no Num Lock")
+    x11.XkbLockModifiers(dpy, XKB_USE_CORE_KBD, mask, mask)
+    x11.XSync(dpy, 0)
+
+
+def first_layout():
+    """Applying the keymap again (setxkbmap) keeps the layout in use: only this
+    changes it."""
+    dpy = open_display()
+    x11.XkbLockGroup(dpy, XKB_USE_CORE_KBD, 0)
+    x11.XkbLockModifiers(dpy, XKB_USE_CORE_KBD, CAPS_MASK, 0)
+    x11.XSync(dpy, 0)
+
+
+def switch(steps):
+    dpy = open_display()
     n = layout_count()
     if n < 2:
         return

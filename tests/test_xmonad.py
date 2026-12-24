@@ -1,14 +1,18 @@
 """Your xmonad.hs, running in a hidden Xvfb screen with stand-in windows.
 Nothing here touches your own session."""
+import os
+import re
+import signal
 import subprocess
 import threading
 import time
 import unittest
+from pathlib import Path
 
 from PIL import ImageGrab
 
 from live_screen import MAGENTA, VIDEO, near, pixels
-from xmtest import BIN, LOG_STUB, SCREEN, TESTS, Sandbox, Window, Xmonad, Xvfb, bindings, wait_for, xdotool_key
+from xmtest import BIN, BRIGHTNESS_SYSFS, LOG_STUB, SCREEN, TESTS, Sandbox, Window, Xmonad, Xvfb, bindings, wait_for, xdotool_key
 
 FOCUSED, UNFOCUSED = (0xC6, 0x78, 0xDD), (0x3B, 0x3B, 0x3B)
 # xmonad.hs starts these 2 s after login ("sleep 2; ..."): they can land in any test
@@ -204,11 +208,82 @@ class Fullscreen(XmonadCase):
         time.sleep(0.2)
         self.assertFalse(self.tiled.mapped(), "still mapped on another workspace")
 
-    def test_focusing_the_window_behind_keeps_it_hidden(self):
-        self.x.key("alt+Tab")
-        time.sleep(0.3)
+    def in_front(self, *wins):
+        """Which of these is on top (of those shown)."""
+        out = self.x._run("xwininfo", "-root", "-children").stdout   # top first
+        order = [int(i, 16) for i in re.findall(r"(?m)^\s+(0x[0-9a-f]+) ", out)]
+        return next(w for i in order for w in wins if w.id == i and w.mapped())
+
+    def go(self, w, key="alt+Tab"):
+        self.x.key(key)
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == w.id, what="the focus there")
+        time.sleep(0.1)
+
+    def test_alt_tab_shows_the_window_over_the_video_and_back(self):
+        wait_for(lambda: not self.tiled.mapped(), what="hidden behind it")
+        self.go(self.tiled)
+        self.assertTrue(self.tiled.mapped(), "the window you went to doesn't show")
+        self.assertTrue(self.is_fullscreen(self.video), "the video left fullscreen")
+        self.assertIs(self.in_front(self.tiled, self.video), self.tiled)
+        i = self.tiled.info()
+        self.assertEqual((i["x"], i["border"]), (12, 3), "not in its usual place")
+        self.assertEqual((self.sb.run_dir / "xm-bar.state").read_text(), "fullscreen\n", "the bar came back")
+        self.go(self.video)
+        wait_for(lambda: not self.tiled.mapped(), what="hidden again")
+        self.assertTrue(self.is_fullscreen(self.video))
+        wait_for(lambda: self.x.prop(self.tiled.id, "_XM_JUMP") is None, 2, what="its mark to go")
+
+    def test_with_more_windows_each_shows_alone_in_turn(self):
+        self.go(self.tiled)
+        other = self.window(cls="other")   # opened over the video too: you see what you type in
+        self.assertIs(self.in_front(self.tiled, self.video, other), other)
         self.assertFalse(self.tiled.mapped())
-        self.assertTrue(self.video.mapped())
+        shown = set()
+        for _ in range(3):
+            before = self.x.window_id_prop("_NET_ACTIVE_WINDOW")
+            self.x.key("alt+shift+Tab")
+            wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") != before, what="the next one")
+            time.sleep(0.1)
+            front = self.in_front(self.tiled, self.video, other)
+            self.assertEqual(front.id, self.x.window_id_prop("_NET_ACTIVE_WINDOW"))
+            self.assertLessEqual(self.tiled.mapped() + other.mapped(), 1)
+            shown.add(front.id)
+        self.assertEqual(len(shown), 3)
+
+    def test_the_mouse_over_the_video_does_not_take_the_window_away(self):
+        """The focus follows the mouse: passing over the strip of video round
+        the window hid it. A click there goes back to the video."""
+        self.x._run("xdotool", "mousemove", "960", "540")
+        self.go(self.tiled)
+        self.x._run("xdotool", "mousemove", "960", "3")   # above it: the video
+        time.sleep(0.3)
+        self.assertTrue(self.tiled.mapped())
+        self.assertEqual(self.x.window_id_prop("_NET_ACTIVE_WINDOW"), self.tiled.id)
+        self.x._run("xdotool", "click", "1")
+        wait_for(lambda: not self.tiled.mapped(), what="back on the video")
+        self.assertEqual(self.x.window_id_prop("_NET_ACTIVE_WINDOW"), self.video.id)
+
+    def test_pop_ups_stay_above_both(self):
+        popup = Window(self.x, cls="Dunst", size="300x100", popup=True)
+        self.addCleanup(popup.close)
+        for w in (self.tiled, self.video):
+            self.go(w)
+            self.assertIs(self.in_front(popup, self.tiled, self.video), popup)
+
+    def test_switching_away_and_back_keeps_the_window_over_it(self):
+        self.go(self.tiled)
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: not self.tiled.mapped() and not self.video.mapped(), what="both hidden")
+        self.x.key("ctrl+alt+Left")
+        wait_for(lambda: self.tiled.mapped() and self.video.mapped(), what="both back")
+        time.sleep(0.1)
+        self.assertIs(self.in_front(self.tiled, self.video), self.tiled)
+
+    def test_closing_the_window_over_the_video_goes_back_to_it(self):
+        self.go(self.tiled)
+        self.tiled.close(hide_first=True)
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == self.video.id, what="the video")
+        self.assertTrue(self.is_fullscreen(self.video))
 
 
 class FlashThroughPicom(XmonadCase):
@@ -534,6 +609,7 @@ class ToggledWindows(XmonadCase):
 
 
 FROST = "3865470565"   # _NET_WM_WINDOW_OPACITY at full frost: 0.90, frost.glsl's band starts there
+COVER = "3848290696"   # plain frost, the program not showing yet: 0.896
 
 
 class FrostedPlaceholder(XmonadCase):
@@ -556,7 +632,7 @@ class FrostedPlaceholder(XmonadCase):
         start includes the stand-in's own ~0.2 s to show its window)."""
         start = time.monotonic()
         w = self.window(cls="Slow", **kw)
-        self.assertEqual(self.marks(w), ("1", FROST), "not frosted while it loads")
+        self.assertIn(self.marks(w)[0], ("3",), "not frosted while it loads")
         wait_for(lambda: self.marks(w) == (None, None), 4, what="the frost to go")
         return time.monotonic() - start
 
@@ -599,6 +675,89 @@ class FrostedPlaceholder(XmonadCase):
         self.assertGreaterEqual(len(between), 3, f"no fade, only {seen}")
         self.assertEqual(between, sorted(between), "the frost came back during the fade")
 
+    def test_a_first_drawing_at_another_size_stays_under_plain_frost(self):
+        """LibreWolf draws itself at its last size, in a corner, then at its
+        tile's: blurred, that was a jerky zoom at its first start, and the
+        frost could go in between. The program shows only once all is drawn."""
+        self.start_watcher()
+        w = self.window(cls="Browser", paint_delay=100, first_paint="600x400", whole_after=500)
+        seen, start = [], time.monotonic()
+        while time.monotonic() - start < 3 and (v := self.marks(w)[1]):
+            seen.append((time.monotonic() - start, int(v)))
+        self.assertIsNone(v, "never back to a normal window")
+        first = next(t for t, v in seen if v != int(COVER))
+        self.assertGreater(first, 0.3, "shown while only its corner was drawn")
+        self.assertLess(first, 0.9, "not when it had drawn the rest: only at the cap")
+        values = [v for _, v in seen]
+        self.assertEqual(values, sorted(values), "the frost jumped back")
+        self.assertTrue(any(int(COVER) < v < int(FROST) for v in values), "the cover didn't fade")
+
+    def test_a_program_that_never_draws_its_whole_window_unfrosts(self):
+        """After WHOLE_CAP (1 s), and without a jump: from the plain frost."""
+        self.start_watcher()
+        took = self.frost_time(paint_delay=0, first_paint="600x400")
+        self.assertGreaterEqual(took, 1.2)
+        self.assertLess(took, 2.0)
+
+    def btop(self, **kw):
+        """(seconds till the program showed at all, till its frost was gone)"""
+        start = time.monotonic()
+        w = self.window(cls="Terminator", role="btop", paint_delay=0, **kw)
+        self.assertEqual(self.marks(w)[0], "4")   # at COVER, or on its way from it already
+        wait_for(lambda: self.marks(w)[1] != COVER, 6, 0.01, what="the plain frost to go")
+        showed = time.monotonic() - start
+        wait_for(lambda: self.marks(w) == (None, None), 3, 0.01, what="the frost to go")
+        return showed, time.monotonic() - start
+
+    def test_btops_terminal_stays_frosted_until_btop_draws(self):
+        """The terminal draws itself empty at once, btop up to 1.7 s later
+        (it wakes the NVIDIA card): the frost had gone in between."""
+        self.start_watcher()
+        showed, gone = self.btop(program_after=1500)
+        self.assertGreater(showed, 1.5, "the empty terminal showed")
+        self.assertLess(showed, 2.2, "not when btop drew: only at the cap")
+        # its last part 0.36 s later, a pause of 0.25 s, the fade of 0.25 s
+        self.assertGreater(gone, 1.5 + 0.36 + 0.4, "sharp while btop was still drawing its parts")
+        self.assertLess(gone, 3.2)
+
+    def test_a_quick_btop_does_not_wait_longer(self):
+        """The card already awake: btop draws in 0.15 s."""
+        self.start_watcher()
+        self.assertLess(self.btop(program_after=100)[1], 1.8)
+
+    def test_a_btop_that_never_draws_unfrosts_after_4s(self):
+        """A small drawing (the cursor, an error) isn't btop's."""
+        self.start_watcher()
+        gone = self.btop(program_after=300, program_size="300x40")[1]
+        self.assertGreater(gone, 3.9)
+        self.assertLess(gone, 5)
+
+    def test_the_real_terminator_with_a_slow_program(self):
+        """What the frost goes by: Terminator paints its whole empty window
+        itself, and what runs in it only the part below the title bar."""
+        self.start_watcher()
+        self.sb.unstub("terminator")
+        self.sb.stub("btop", LOG_STUB + "sleep 1.2; date +%s.%N >\"$XM_TEST_LOG.drew\"\n"
+                     "printf '\\033[?1049h\\033[44m\\033[2J'; exec sleep 20\n")
+        proc = self.sb.popen("terminator", "-u", "-r", "btop", "-x", "btop", start_new_session=True,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(lambda: os.killpg(proc.pid, signal.SIGTERM))
+        find = lambda: self.x._run("xdotool", "search", "--onlyvisible", "--class", "terminator").stdout.split()
+        w = wait_for(find, 15, what="Terminator")[0]
+        wait_for(lambda: self.x.prop(w, "_XM_LOADING") == "4", 2, 0.01, what="its frost")
+        wait_for(lambda: self.x.prop(w, "_NET_WM_WINDOW_OPACITY") != COVER, 6, 0.01, what="the plain frost to go")
+        late = time.time() - float(Path(f"{self.sb.log}.drew").read_text())   # not there: went before it drew
+        self.assertGreater(late, 0)
+        self.assertLess(late, 0.8, "its drawing wasn't seen: only at the cap")
+        wait_for(lambda: self.x.prop(w, "_XM_LOADING") is None, 2, what="the frost to go")
+
+    def test_other_terminals_do_not_wait_for_a_program(self):
+        self.start_watcher()
+        w = self.window(cls="Terminator", paint_delay=0)
+        self.assertEqual(self.marks(w)[0], "3")
+        wait_for(lambda: self.marks(w) == (None, None), 1.2, what="the frost to go as always")
+
     def test_a_window_that_never_paints_unfrosts_after_2s(self):
         self.start_watcher()
         start = time.monotonic()
@@ -609,7 +768,7 @@ class FrostedPlaceholder(XmonadCase):
     def test_hidden_before_its_paint_comes_back_unfrosted(self):
         self.start_watcher()
         w = self.window(cls="Slow", paint_delay=5000)
-        self.assertEqual(self.marks(w)[0], "1")
+        self.assertEqual(self.marks(w), ("3", COVER))
         self.x.key("ctrl+alt+Right")
         wait_for(lambda: self.marks(w) == (None, None), 2, what="the mark cleared when hidden")
         self.x.key("ctrl+alt+Left")
@@ -628,24 +787,95 @@ class FrostedPlaceholder(XmonadCase):
         start = time.monotonic()
         w.hide(show=True)
         wait_for(lambda: w.mapped(), what="xmonad to show it again")
-        self.assertEqual(self.marks(w), ("1", FROST), "not frosted when shown again")
+        self.assertEqual(self.marks(w)[0], "3", "not frosted when shown again")
         wait_for(lambda: self.marks(w) == (None, None), 3, what="the frost to go")
         took = time.monotonic() - start
         self.assertGreaterEqual(took, 0.5, "less than the minimum and the fade")
         self.assertLess(took, 1.5, "its repaint missed: only at the 2 s cap")
 
     def test_the_bar_frosts_when_it_opens_not_back_from_fullscreen(self):
-        """Like a program: frosted as it opens (login, Alt+B). Fullscreen
-        video only hides it (xm-bar): back sharp, like the windows behind."""
+        """As it opens (login, Alt+B): hidden till it has drawn, then its
+        closing puff backwards, and the bar fades in over that. (Frosted as
+        a program is, or under the pane, it went through grey: it is nearly
+        black. A pane that waited for it was a light strip for 0.2 s; the
+        bar in its place at once, a black flash.) Fullscreen video
+        only hides it (xm-bar): back at once."""
         self.start_watcher()
-        bar = dock(self, cls="xmobar", size="400x24", paint_delay=0)
-        self.assertEqual(self.marks(bar), ("1", FROST), "not frosted as it opened")
-        wait_for(lambda: self.marks(bar) == (None, None), 2, what="the frost to go")
+        bar = Window(self.x, window_type="dock", cls="xmobar", size="400x24", paint_delay=0)
+        self.addCleanup(bar.close)
+        number = lambda v: int(v) / 0xffffffff if v and v.isdigit() else None
+        opacity = lambda w: number(self.x.prop(w, "_NET_WM_WINDOW_OPACITY"))
+        wait_for(lambda: self.marks(bar)[0] == "1", 1, 0.005, what="its mark")
+        pane = int(wait_for(self.panes, 1, 0.005, what="its pane")[0])
+        place = lambda w: [self.x.info(w)[k] for k in ("x", "y", "width", "height")]
+        self.assertEqual(place(pane), place(bar.id))
+        order = [int(i, 16) for i in re.findall(r"(?m)^\s+(0x[0-9a-f]+) ", self.x._run(
+            "xwininfo", "-root", "-children").stdout)]   # top first
+        self.assertLess(order.index(bar.id), order.index(pane), "the pane over the bar: grey")
+        seen, end = [], time.monotonic() + 3
+        while time.monotonic() < end and (o := opacity(pane)) is not None:
+            shown = opacity(bar.id)
+            if opacity(pane) is not None:   # the pane still up after the bar was read
+                seen.append((time.monotonic(), o, shown))
+        rising = [o for _, o, b in seen if b == 0]
+        self.assertEqual(rising, sorted(rising))
+        self.assertGreaterEqual(len(set(rising)), 5, f"popped up: {rising}")
+        light = [t for t, o, _ in seen if o > 0.8]
+        self.assertLess(light[-1] - light[0] if light else 0, 0.1, "it stayed up: a light strip")
+        bars = [b for *_, b in seen if b]
+        self.assertEqual(bars, sorted(bars), "the bar dimmed again")
+        self.assertGreaterEqual(len(set(bars)), 6, f"the bar popped in: a black flash: {bars}")
+        self.assertLess(max(bars), 0.895, "in the frost band: grey")
+        wait_for(lambda: self.marks(bar) == (None, None), 0.5, what="a normal window")
+        self.assertEqual(self.panes(), [])
         bar.hide()   # xm-bar fullscreen
         wait_for(lambda: not bar.mapped(), what="hidden")
         bar.hide(show=True)   # xm-bar windowed
         wait_for(lambda: bar.mapped(), what="shown again")
         self.assertEqual(self.marks(bar), (None, None), "frosted coming back from fullscreen")
+
+    def panes(self):
+        return self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout.split()
+
+    def test_the_tray_inside_the_bar_shows_too(self):
+        """Its place is under the bar's pane: it gets none, or loses its own."""
+        self.start_watcher()
+        for first, second in (("400x24", "64x24"), ("64x24", "400x24")):
+            with self.subTest(first=first):
+                docks = [Window(self.x, window_type="dock", cls="xmobar", size=size, paint_delay=0)
+                         for size in (first, second)]
+                wait_for(lambda: all(self.marks(d) == (None, None) for d in docks), 3, what="both shown")
+                wait_for(lambda: not self.panes(), 1, what="no pane left")
+                for d in docks:
+                    d.close()
+                time.sleep(0.5)
+
+    def test_a_tray_on_an_open_bar_only_fades_in(self):
+        """A pane there would be light over the dark bar."""
+        self.start_watcher()
+        bar = Window(self.x, window_type="dock", cls="xmobar", size="400x24", paint_delay=0)
+        self.addCleanup(bar.close)
+        wait_for(lambda: self.marks(bar)[0] == "1", 1, 0.005, what="its mark")
+        wait_for(lambda: self.marks(bar) == (None, None) and not self.panes(), 3, what="the bar open")
+        tray = Window(self.x, window_type="dock", cls="panel", size="64x24", paint_delay=0)
+        self.addCleanup(tray.close)
+        wait_for(lambda: self.marks(tray)[0] == "1", 1, 0.005, what="its mark")
+        end = time.monotonic() + 3
+        while self.marks(tray) != (None, None) and time.monotonic() < end:
+            self.assertEqual(self.panes(), [])
+        self.assertEqual(self.marks(tray), (None, None), "never shown")
+
+    def test_a_bar_hidden_while_it_opens_comes_back_visible(self):
+        """A video going fullscreen just then: not left at opacity 0."""
+        self.start_watcher()
+        bar = Window(self.x, window_type="dock", cls="xmobar", size="400x24", paint_delay=0)
+        self.addCleanup(bar.close)
+        wait_for(self.panes, 2, 0.005, what="its pane")
+        bar.hide()
+        wait_for(lambda: self.marks(bar) == (None, None) and not self.panes(), 1, what="the pane and marks to go")
+        bar.hide(show=True)
+        wait_for(bar.mapped, what="shown again")
+        self.assertEqual(self.marks(bar), (None, None))
 
     def test_xmonad_starts_the_watcher_on_every_start(self):
         """Not spawnOnce: a restart (Alt+Q) brings back a watcher that died
@@ -699,7 +929,7 @@ class FrostedPlaceholder(XmonadCase):
         w = self.window(cls="Slow", paint_delay=20000)
         proc.kill()
         proc.wait(5)
-        self.assertEqual(self.marks(w)[0], "1")
+        self.assertEqual(self.marks(w), ("3", COVER))
         self.start_watcher()
         wait_for(lambda: self.marks(w) == (None, None), 2, what="the stale mark cleared on start")
 
@@ -717,6 +947,12 @@ class ClosePuff(XmonadCase):
 
     def puffs(self):
         return self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout.split()
+
+    def opened_dock(self, **kw):
+        """A bar or tray open for good: its opening pane is a puff too."""
+        w = dock(self, **kw)
+        wait_for(lambda: self.x.prop(w.id, "_XM_LOADING") is None and not self.puffs(), 3, what="it to open")
+        return w
 
     def saw_puff(self, action, within=0.4):
         action()
@@ -779,8 +1015,8 @@ class ClosePuff(XmonadCase):
     def test_the_bar_closing_puffs_once_with_the_tray(self):
         """Alt+B kills the bar, then the tray inside it: one pane, not the
         tray's tint twice over the bar's."""
-        bar = dock(self, cls="xmobar", size="400x24")
-        tray = dock(self, cls="panel", size="64x24")
+        bar = self.opened_dock(cls="xmobar", size="400x24")
+        tray = self.opened_dock(cls="panel", size="64x24")
         i = bar.info()
         self.assertTrue(self.saw_puff(bar.close), "no puff where the bar closed")
         p = self.x.info(int(self.puffs()[0]))
@@ -795,8 +1031,8 @@ class ClosePuff(XmonadCase):
         """Alt+B: the window below grew at once and lay under the fading
         puff. Now the bar hides and puffs, and frees its space as it quits."""
         w = self.window(cls="Tiled")
-        bar = dock(self, cls="xmobar", size="400x30", strut_bottom=30)
-        tray = dock(self, cls="panel", size="64x30")
+        bar = self.opened_dock(cls="xmobar", size="400x30", strut_bottom=30)
+        tray = self.opened_dock(cls="panel", size="64x30")
         wait_for(lambda: w.info()["height"] < SCREEN[1] - 30, what="room for the bar")
         with_bar = w.info()["height"]
         hide = self.sb.popen(str(BIN / "xm-bar"), "hide")
@@ -830,7 +1066,7 @@ class ClosePuff(XmonadCase):
 
     def test_the_bar_hidden_for_fullscreen_does_not_puff(self):
         """xm-bar hides it while a video is fullscreen: it didn't close."""
-        bar = dock(self, cls="xmobar", size="400x24")
+        bar = self.opened_dock(cls="xmobar", size="400x24")
         self.assertFalse(self.saw_puff(bar.hide), "a puff where the bar only hid")
         bar.hide(show=True)
         wait_for(lambda: bar.mapped(), what="shown again")
@@ -931,12 +1167,6 @@ class MenuShadow(XmonadCase):
         self.assertLess(self.shadow_left_of(argb=False, window_type="popup_menu"), 240)
 
 
-BRIGHTNESSCTL = LOG_STUB + """case "$*" in
-  *-m*) echo "amdgpu_bl1,backlight,100,50%,200" ;;
-  *get*) echo 100 ;;
-esac
-exit 0
-"""
 PLAYERCTL_STATUS = LOG_STUB + '[ -n "$XM_PLAYERS" ] && printf "%s\\n" "$XM_PLAYERS"\nexit 0\n'
 
 
@@ -991,7 +1221,12 @@ class IdleDim(XmonadCase):
 
     def setUp(self):
         super().setUp()
-        self.sb.stub("brightnessctl", BRIGHTNESSCTL)
+        light = self.sb.root / "sys/class/backlight/amdgpu_bl1"
+        light.mkdir(parents=True)
+        self.level = light / "brightness"
+        self.level.write_text("100000\n")
+        self.sb.env["XM_SYS"] = str(self.sb.root / "sys")
+        self.sb.stub("brightnessctl", BRIGHTNESS_SYSFS.replace("FILE", str(self.level)))
         self.sb.stub("playerctl", PLAYERCTL_STATUS)
         self.sb.unstub("xm-dim")   # the real one
         (self.sb.realbin / "xm-dim").symlink_to(TESTS.parent / "xmonad/bin/xm-dim")
@@ -1002,7 +1237,7 @@ class IdleDim(XmonadCase):
         self.sb.clear_calls()
         proc = self.sb.popen("xm-dim", "idle")
         try:
-            v = wait_for(lambda: ("dimmed" if "brightnessctl -q -c backlight set 10%" in self.sb.calls()
+            v = wait_for(lambda: ("dimmed" if self.level.read_text().strip() == "10000"
                                   else "skipped" if proc.poll() is not None else None),
                          what="xm-dim to dim or skip")
         finally:
@@ -1031,10 +1266,10 @@ class IdleDim(XmonadCase):
         self.window()
         self.sb.clear_calls()
         proc = self.sb.popen("xm-dim", "idle")
-        wait_for(lambda: "brightnessctl -q -c backlight set 10%" in self.sb.calls(), what="dimmed")
+        wait_for(lambda: self.level.read_text().strip() == "10000", what="dimmed")
         proc.terminate()
         proc.wait(5)
-        self.assertIn("brightnessctl -q -c backlight set 100", self.sb.calls())
+        self.assertEqual(self.level.read_text().strip(), "100000")
 
     def test_music_alone_does(self):
         self.window()

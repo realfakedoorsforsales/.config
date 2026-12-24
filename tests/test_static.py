@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 
 import shoot_help
-from xmtest import BIN, MODS, REPO, bindings, cheat_sheet, key_dump, xmonad_source
+from xmtest import Sandbox, BIN, MODS, REPO, bindings, cheat_sheet, key_dump, xmonad_source
 
 SHELL_SCRIPTS = sorted(
     p for p in [*BIN.glob("xm-*"), REPO / "xmonad/build", REPO / "config/autorandr/postswitch",
@@ -45,6 +45,14 @@ class Scripts(unittest.TestCase):
         files = [str(p) for p in PY_SCRIPTS + sorted((REPO / "tests").glob("*.py"))]
         r = subprocess.run([sys.executable, "-m", "pyflakes", *files], capture_output=True, text=True)
         self.assertEqual(r.stdout + r.stderr, "", "pyflakes warnings")
+
+    def test_no_test_can_reach_the_real_backlight(self):
+        """xm-dim writes the backlight itself, past the brightnessctl stub: a
+        sandbox without a fake /sys once turned the real screen black."""
+        sb = Sandbox()
+        self.addCleanup(sb.cleanup)
+        self.assertTrue(sb.env["XM_SYS"].startswith(str(sb.root)))
+        self.assertIn("file=${XM_SYS:-/sys}/", text("xmonad/bin/xm-dim"))
 
     def test_every_script_is_executable_in_the_repo(self):
         for p in sorted(BIN.glob("xm-*")):
@@ -321,14 +329,19 @@ class ChosenSettings(unittest.TestCase):
         self.assertLess(template.rindex("|"), template.index("%kbd%"), "after the last separator")
 
     def test_frosted_placeholder_settings_agree(self):
-        """xmonad.hs starts a new window at full frost (opacity 0.90), the
-        watcher fades it through 0.99 to none, frost.glsl draws that band as
+        """xmonad.hs starts a new window at plain frost (opacity 0.896), the
+        watcher takes it to 0.90 and fades it through 0.99 to none, frost.glsl draws that band as
         frost, and picom draws every window through frost.glsl."""
         conf, hs, watcher = text("config/picom/picom.conf"), text("xmonad/xmonad.hs"), text("xmonad/bin/xm-loading")
         shader = text("config/picom/frost.glsl")
         full, none = (float(v) for v in re.search(r"FULL = ([\d.]+), NONE = ([\d.]+);", shader).groups())
         self.assertEqual(tuple(map(float, re.search(r"FULL, NONE = ([\d.]+), ([\d.]+)", watcher).groups())), (full, none))
-        self.assertIn(f"[if glass then 0 else {int(full * 0xffffffff)}]", hs)
+        cover = float(re.search(r"COVER = ([\d.]+);", shader).group(1))
+        self.assertEqual(float(re.search(r"(?m)^COVER = ([\d.]+)", watcher).group(1)), cover)
+        self.assertIn("Bar -> (1, 0)", hs)   # hidden: its pane shows instead
+        self.assertIn(f"Cover -> (3, {int(cover * 0xffffffff)})", hs)
+        self.assertIn(f"Program -> (4, {int(cover * 0xffffffff)})", hs)
+        self.assertGreater(cover, full - 0.005, "below the band frost.glsl draws")
         # the glass windows' fade in stays below the frost band, or they'd frost
         top = float(re.search(r"^GLASS_TOP = ([\d.]+)", watcher, re.M).group(1))
         self.assertLess(top, full - 0.005)
@@ -352,14 +365,34 @@ class ChosenSettings(unittest.TestCase):
         self.assertIn(f'puffSeconds = "{puff}"', hs)
         self.assertRegex(text("xmonad/bin/xm-bar"), rf"(?m)^PUFF={re.escape(puff)}\b")
         self.assertIn("handleEventHook    = closingSlot <> ", hs)
+        # a jump's opacity (it only starts picom's zoom) looks like none
+        jump = re.search(r"propModeReplace \[(4\d+)\]", hs).group(1)
+        self.assertGreater(int(jump) / 0xffffffff, none + 0.005, "a jump would frost the window")
         # first, before docks' part shows the bar (a later mark stuck)
         self.assertIn("manageHook = markLoading <> manageHook c", hs)
-        self.assertRegex(hs, r"(?m)^myConfig = markFirst \. ")
+        self.assertRegex(hs, r"(?m)^myConfig = markFirst \. zoomJumps \. ")
         for prop in ("_XM_LOADING", "_NET_WM_WINDOW_OPACITY", "_XM_LOADING_WATCHER"):
             self.assertIn(prop, watcher)
         # on every xmonad (re)start, so Alt+Q brings back a watcher that died
         self.assertRegex(hs, r'(?m)^  spawn "xm-loading"$')
         self.assertNotIn("xm-loading", text("xmonad/bin/xm-events"))
+
+    def test_btop_opens_with_the_role_its_frost_goes_by(self):
+        """In a Terminator of its own (-u): one already open would keep the
+        role for windows opened from it later, and frost those for 4 s."""
+        starts = re.findall(r"<action=`(terminator [^`]*btop)`>", text("xmonad/xmobar/xmobarrc"))
+        self.assertEqual(starts, ["terminator -u -r btop -x btop"] * 2)
+        self.assertIn('program <- role =? "btop"', text("xmonad/xmonad.hs"))
+
+    def test_the_bar_and_tray_wait_for_the_welcome_screen_s_own_lock(self):
+        hs = text("xmonad/xmonad.hs")
+        for source in (hs, text("xmonad/bin/xm-tray"), text("xmonad/bin/xm-splash")):
+            self.assertIn("xm-splash.lock", source)
+        self.assertIn('statusBarProp (afterWelcome ++ "exec xmobar ', hs)
+
+    def test_xmonad_and_the_goodbye_screen_agree_on_the_logout(self):
+        self.assertIn('getAtom "_XM_LOGOUT"', text("xmonad/xmonad.hs"))
+        self.assertIn('b"_XM_LOGOUT"', text("xmonad/bin/xm-splash"))
 
     def test_frost_shader_draws_other_windows_as_picom_does(self):
         """Every window goes through frost.glsl: outside the frost band it

@@ -6,6 +6,8 @@ stdin until it is closed:
     close               hide the window, then destroy it: how programs quit
     hide | show         hide the window and show the same one again: how
                         Claude closes to the tray and comes back (Super+C)
+    activate            ask the window manager for the focus: what a program
+                        does when its pop-up is clicked
     quit                destroy it while shown
 Options:
     --class NAME            WM_CLASS (instance and class)
@@ -26,6 +28,17 @@ Options:
     --keep-painting MS      after its first paint, paint again every 50 ms
                             until MS after it was shown: like Telegram, which
                             draws non-stop for over a second while it starts
+    --first-paint WxH       paint only that much of the window, from its corner...
+    --whole-after MS        ...and all of it MS after it was shown (without
+                            this: never), like LibreWolf's first drawing at
+                            the size it had last time
+    --program-after MS      paint its lower part only (from 26 px down, no title
+                            bar), in three goes 180 ms apart, from MS after it
+                            was shown: how btop draws in its terminal, which
+                            has painted its whole empty window before
+    --program-size WxH      how much of it (default: all the rest)
+    --role NAME             WM_WINDOW_ROLE
+    --popup                 a pop-up like dunst's: xmonad leaves it alone
     --clipboard             own the CLIPBOARD selection, like a program you
                             copied from (for xm-xwatch's restore)
 """
@@ -81,6 +94,7 @@ for name, res, args in [
     ("XCreateColormap", L, [P, L, P, I]),
     ("XCreateWindow", L, [P, L, I, I, U, U, U, I, U, P, ctypes.c_ulong, P]),
     ("XCreateGC", P, [P, L, ctypes.c_ulong, P]),
+    ("XChangeWindowAttributes", I, [P, L, L, P]),
     ("XSetSelectionOwner", I, [P, L, L, L]),
 ]:
     getattr(x, name).restype = res
@@ -102,6 +116,7 @@ class XSetWindowAttributes(ctypes.Structure):
 
 
 TRUE_COLOR, CW_BACK_PIXEL, CW_BORDER_PIXEL, CW_COLORMAP = 4, 1 << 1, 1 << 3, 1 << 13
+CW_OVERRIDE_REDIRECT = 1 << 9
 
 
 def argb_window(dpy, root, w, h, colour, painted_by_server):
@@ -121,6 +136,7 @@ def argb_window(dpy, root, w, h, colour, painted_by_server):
 
 XA_ATOM = 4
 XA_CARDINAL = 6
+XA_STRING = 31
 PROP_REPLACE = 0
 SUBSTRUCTURE_NOTIFY, SUBSTRUCTURE_REDIRECT = 1 << 19, 1 << 20
 CLIENT_MESSAGE = 33
@@ -141,6 +157,12 @@ def main():
     ap.add_argument("--argb", action="store_true")
     ap.add_argument("--keep-painting", type=float, default=0)
     ap.add_argument("--strut-bottom", type=int, default=0)
+    ap.add_argument("--first-paint", default="10000x10000")
+    ap.add_argument("--whole-after", type=float, default=None)
+    ap.add_argument("--program-after", type=float, default=None)
+    ap.add_argument("--program-size", default="10000x10000")
+    ap.add_argument("--role", default=None)
+    ap.add_argument("--popup", action="store_true")
     ap.add_argument("--clipboard", action="store_true")
     a = ap.parse_args()
 
@@ -161,6 +183,12 @@ def main():
     hint = XClassHint(a.cls.encode(), a.cls.encode())
     x.XSetClassHint(dpy, win, ctypes.byref(hint))
     x.XStoreName(dpy, win, a.cls.encode())
+    if a.role:
+        x.XChangeProperty(dpy, win, atom("WM_WINDOW_ROLE"), XA_STRING, 8, PROP_REPLACE, a.role.encode(), len(a.role))
+    if a.popup:
+        at = XSetWindowAttributes()
+        at.override_redirect = 1
+        x.XChangeWindowAttributes(dpy, win, CW_OVERRIDE_REDIRECT, ctypes.byref(at))
     if a.paint_delay is not None:
         x.XSetWindowBackgroundPixmap(dpy, win, 0)   # None: nothing until we paint
         x.XSelectInput(dpy, win, EXPOSURE_MASK)
@@ -191,6 +219,16 @@ def main():
         x.XSendEvent(dpy, root, 0, SUBSTRUCTURE_NOTIFY | SUBSTRUCTURE_REDIRECT, ctypes.byref(ev))
         x.XSync(dpy, 0)
 
+    def activate():
+        ev = XEvent()
+        ev.xclient.type = CLIENT_MESSAGE
+        ev.xclient.window = win
+        ev.xclient.message_type = atom("_NET_ACTIVE_WINDOW")
+        ev.xclient.format = 32
+        ev.xclient.l[0] = 1   # from a normal application
+        x.XSendEvent(dpy, root, 0, SUBSTRUCTURE_NOTIFY | SUBSTRUCTURE_REDIRECT, ctypes.byref(ev))
+        x.XSync(dpy, 0)
+
     if a.fullscreen_before_map:
         set_atoms("_NET_WM_STATE", ["_NET_WM_STATE_FULLSCREEN"])
     x.XMapWindow(dpy, win)
@@ -204,20 +242,36 @@ def main():
 
     paint_at = None   # when the next self-paint is due
     keep_until = None   # --keep-painting: repaint until then
+    whole_at = None     # --whole-after: paint all of it then
+    part = tuple(map(int, a.first_paint.split("x")))
+    program = []        # --program-after: when it paints
+    shown = time.monotonic()
     xfd, pending, ev = x.XConnectionNumber(dpy), b"", XEvent()
+    if a.program_after is not None:
+        program = [shown + a.program_after / 1000 + 0.18 * i for i in range(3)]
     while True:
-        wait = None if paint_at is None else max(0.0, paint_at - time.monotonic())
+        nexts = program[:1] + ([] if paint_at is None else [paint_at])
+        wait = max(0.0, min(nexts) - time.monotonic()) if nexts else None
         ready, _, _ = select.select([0, xfd], [], [], wait)
         while x.XPending(dpy):
             x.XNextEvent(dpy, ctypes.byref(ev))
             if ev.xclient.type == EXPOSE and paint_at is None:
                 paint_at = time.monotonic() + a.paint_delay / 1000
                 keep_until = time.monotonic() + a.keep_painting / 1000
+                if a.whole_after is not None:
+                    whole_at = time.monotonic() + a.whole_after / 1000
         if paint_at is not None and time.monotonic() >= paint_at:
             x.XSetForeground(dpy, gc, colour)
-            x.XFillRectangle(dpy, win, gc, 0, 0, 10000, 10000)
+            if whole_at is not None and time.monotonic() >= whole_at:
+                part, whole_at = (10000, 10000), None
+            x.XFillRectangle(dpy, win, gc, 0, 0, *part)
             x.XFlush(dpy)
-            paint_at = time.monotonic() + 0.05 if time.monotonic() < keep_until else None
+            paint_at = time.monotonic() + 0.05 if time.monotonic() < keep_until else whole_at
+        if program and time.monotonic() >= program[0]:
+            program.pop(0)
+            x.XSetForeground(dpy, gc, 0xFF202020)
+            x.XFillRectangle(dpy, win, gc, 0, 26, *map(int, a.program_size.split("x")))
+            x.XFlush(dpy)
         if 0 not in ready:
             continue
         chunk = os.read(0, 4096)
@@ -229,6 +283,9 @@ def main():
             cmd = line.decode().split()
             if cmd[:1] == ["fullscreen"]:
                 ask_fullscreen(cmd[1] == "on")
+                print("ok", flush=True)
+            elif cmd[:1] == ["activate"]:
+                activate()
                 print("ok", flush=True)
             elif cmd[:1] in (["hide"], ["show"]):   # to the tray and back: the same window
                 (x.XUnmapWindow if cmd[0] == "hide" else x.XMapWindow)(dpy, win)

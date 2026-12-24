@@ -482,6 +482,56 @@ class TerminatorColours(Live):
         for name, colour in (("red", (0xcf, 0x22, 0x2e)), ("green", (0x1a, 0x7f, 0x37))):
             self.assertTrue(any(near(p, colour, 6) for p in px), f"no {name} from the palette")
 
+class Btop(Live):
+    """Clicking the bar's CPU: frosted until btop itself has drawn, also when
+    it has to wake the NVIDIA card first (the empty terminal showed then)."""
+
+    def test_no_empty_terminal(self):
+        self.go(self.ws_test)
+        proc = subprocess.Popen(["terminator", "-u", "-r", "btop", "-x", "btop"], start_new_session=True,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        ours = lambda: [w for w in self.s._run("xdotool", "search", "--onlyvisible", "--pid", str(proc.pid)).stdout.split()
+                        if self.s.prop(w, "WM_WINDOW_ROLE") == '"btop"']
+        w = wait_for(ours, 10, what="btop's Terminator")[0]
+        self.assertEqual(self.s.prop(w, "_XM_LOADING"), "4",
+                         "not marked: is this session's xmonad the new build? (Alt+Q)")
+        wait_for(lambda: self.s.prop(w, "_XM_LOADING") is None, 6, 0.01, what="the frost to go")
+        i = self.s.info(int(w))
+        px = pixels(self.grab((i["x"], i["y"] + 40, i["x"] + i["width"], i["y"] + i["height"])))
+        empty = sum(near(p, (0xf7, 0xf5, 0xfb), 3) for p in px) / len(px)
+        self.assertLess(empty, 0.5, f"{empty:.0%} still the empty terminal as the frost went")
+
+
+class OverFullscreen(Live):
+    """Alt+Tab from a fullscreen video and back: the window grows over it
+    and shrinks away over it, with no flash of frost (only your GPU draws
+    frost.glsl)."""
+
+    def test_over_the_video_and_back(self):
+        self.go(self.ws_test)
+        tiled = Window(self.s, cls="xm-live-tiled", colour="ff00ff")
+        self.addCleanup(tiled.close)
+        video = Window(self.s, cls="xm-live-video", colour="103020")
+        self.addCleanup(video.close)
+        wait_for(lambda: self.s.prop(video.id, "_XM_LOADING") is None, 4, what="its frost to go")
+        video.fullscreen(True)
+        wait_for(lambda: (video.info() or {}).get("width") == self.size[0], what="fullscreen")
+        time.sleep(1)
+        w, h = self.size
+        centre = (w // 2, h // 2, w // 2 + 1, h // 2 + 1)
+        for end, name in ((MAGENTA, "the window over it"), (VIDEO, "the video again")):
+            def tab():
+                xtest(True, "Alt_L", "Tab")
+                xtest(False, "Alt_L", "Tab")
+            self.addCleanup(xtest, False, "Alt_L", "Tab")
+            shades = [im.getpixel((0, 0))[:3] for _, im in self.record(centre, tab, after=0.8)]
+            self.assertTrue(near(shades[-1], end), f"not {name}: {shades[-1]}")
+            # both colours are low in green; the frost's light tint isn't
+            self.assertLess(max(g for _, g, _ in shades), 70, f"a flash of frost before {name}")
+
+
 class FrostedPlaceholder(Live):
     """A new window is frosted glass while its program starts, on your GPU:
     Xvfb's GL never shows a window drawn late, so only here is it seen."""
@@ -493,20 +543,14 @@ class FrostedPlaceholder(Live):
         time.sleep(0.5)
         w, h = self.size
         centre = lambda: self.grab((w // 2, h // 2, w // 2 + 1, h // 2 + 1)).getpixel((0, 0))[:3]
-        # what is there: a window not drawn yet starts as a copy of it (the X
-        # server copies the screen under it), so the frost blurs the wallpaper
-        area = pixels(self.grab((w // 2 - 14, h // 2 - 14, w // 2 + 15, h // 2 + 15)))
-        under = tuple(sum(c) / len(area) for c in zip(*area))
-        tint = (245, 242, 250)   # frost.glsl's TINT, 35% at full frost
-        frosted = tuple(0.65 * u + 0.35 * t for u, t in zip(under, tint))
+        tint = (245, 242, 250)   # frost.glsl's TINT: plain frost till the program has drawn
         win = Window(self.s, cls="xm-live-slow", colour="c678dd", paint_delay=1500, argb=True)
         self.addCleanup(win.close)
         time.sleep(0.6)
-        self.assertEqual(self.s.prop(win.id, "_XM_LOADING"), "1",
+        self.assertEqual(self.s.prop(win.id, "_XM_LOADING"), "3",
                          "not marked: is this session's xmonad the new build? (Alt+Q)")
-        frost = centre()   # nothing drawn yet: the blurred wallpaper under the tint
-        self.assertTrue(near(frost, frosted, 20),
-                        f"not frosted: {frost}, expected ~{tuple(map(round, frosted))} over {tuple(map(round, under))}")
+        frost = centre()
+        self.assertTrue(near(frost, tint, 6), f"not plain frost: {frost}, expected ~{tint}")
         wait_for(lambda: self.s.prop(win.id, "_NET_WM_WINDOW_OPACITY") is None, 3, what="the frost to fade")
         time.sleep(0.2)
         self.assertTrue(near(centre(), (0xc6, 0x78, 0xdd), 10), f"the window itself didn't show: {centre()}")

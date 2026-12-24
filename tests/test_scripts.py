@@ -3,6 +3,7 @@ import fcntl
 import importlib.machinery
 import importlib.util
 import os
+import pty
 import re
 import shutil
 import signal
@@ -14,7 +15,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
-from xmtest import BIN, LOG_STUB, REPO, Sandbox, Window, Xvfb, wait_for
+from xmtest import BIN, BRIGHTNESS_SYSFS, LOG_STUB, REPO, Sandbox, Window, XkbState, Xvfb, wait_for
 
 IP_ONLINE = LOG_STUB + 'echo "1.1.1.1 via 192.168.1.1 dev wlp3s0 src 192.168.1.23 uid 1000 \\    cache"\n'
 IP_OFFLINE = LOG_STUB + 'echo "RTNETLINK answers: Network is unreachable" >&2; exit 2\n'
@@ -159,6 +160,116 @@ class TestRunner(unittest.TestCase):
     def test_the_other_files_still_run(self):
         r = self.run_with("raise RuntimeError('boom')\n")
         self.assertIn("FAILED in test_b_broken (2 tests", r.stderr)   # both good ones ran
+
+
+class CleanSignals(unittest.TestCase):
+    def test_programs_start_with_the_signals_they_use_unblocked(self):
+        """tests/run from a terminal in the Claude app: SIGUSR1 blocked there,
+        so Super+Space's second press and the net panel's closing click got lost."""
+        code = ("import signal, subprocess\n"
+                "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1, signal.SIGUSR2})\n"
+                "import xmtest\n"
+                "subprocess.run(['grep', 'SigBlk', '/proc/self/status'])\n")
+        out = subprocess.run([sys.executable, "-c", code], cwd=REPO / "tests", capture_output=True,
+                             text=True, check=True).stdout
+        used = sum(1 << (s - 1) for s in (signal.SIGUSR1, signal.SIGUSR2))
+        self.assertEqual(int(out.split()[1], 16) & used, 0, out)
+
+
+class LiveRunner(unittest.TestCase):
+    """tests/run --live, in a throwaway copy with made-up checks and a pop-up
+    that only logs: it warns first, says when the settings are back, and says
+    so again once they are (CLAUDE.md)."""
+
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix="xm-test-live-"))
+        self.addCleanup(shutil.rmtree, self.d)
+        (self.d / "tests").mkdir()
+        (self.d / "xmonad/bin").mkdir(parents=True)
+        (self.d / "path").mkdir()
+        shutil.copy2(REPO / "tests/run", self.d / "tests")
+        self.log = self.d / "log"
+        self.log.touch()
+        self.script("xmonad/bin/xm-notify", f'echo "$*" >>"{self.log}"')
+        # the clock, 14:32:10 here until a test moves it; the wait before each look at it, cut short
+        self.clock = self.d / "clock"
+        self.now = int(time.mktime((2026, 12, 24, 14, 32, 10, 0, 0, -1)))
+        self.clock.write_text(str(self.now))
+        self.script("path/date", f'cat "{self.clock}"')
+        self.script("path/sleep", "exec /usr/bin/sleep 0.05")
+
+    def script(self, name, body):
+        (self.d / name).write_text(f"#!/bin/bash\n{body}\n")
+        (self.d / name).chmod(0o755)
+
+    def start(self, check):
+        (self.d / "tests/live_x.py").write_text(
+            "import time, unittest\nfrom pathlib import Path\n"
+            f"def log(s):\n    with open({str(self.log)!r}, 'a') as f:\n        f.write(s + '\\n')\n"
+            "class A(unittest.TestCase):\n"
+            "    def test_it(self):\n        self.addCleanup(log, 'put back')\n        log('check')\n"
+            f"        {check}\n")
+        ours, theirs = pty.openpty()   # it asks in a terminal: Enter, below
+        self.addCleanup(os.close, ours)
+        env = {**os.environ, "XDG_CACHE_HOME": str(self.d / "cache"), "DISPLAY": ":none",
+               "PATH": f"{self.d}/path:{os.environ['PATH']}"}
+        p = subprocess.Popen([str(self.d / "tests/run"), "--live"], env=env, stdin=theirs, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, start_new_session=True,
+                             # tests/run starts us in the background, where bash has Ctrl+C ignored
+                             preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL))
+        os.close(theirs)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(lambda: p.poll() is None and os.killpg(p.pid, signal.SIGKILL))
+        os.write(ours, b"\n")
+        return p
+
+    def lines(self):
+        return self.log.read_text().splitlines()
+
+    def test_warns_with_the_time_then_says_the_settings_are_back(self):
+        p = self.start("pass")
+        out = p.communicate(timeout=30)[0]
+        self.assertEqual(p.returncode, 0, out)
+        warned, check, restored, done = self.lines()
+        self.assertTrue(warned.startswith("-u critical live-tests "), warned)   # stays up, do-not-disturb too
+        self.assertIn("Settings back at 14:35.", warned)   # 2.5 min, up to a whole minute
+        self.assertEqual((check, restored), ("check", "put back"))
+        self.assertIn("live-tests Live checks done Your settings are back", done)
+
+    def test_a_failed_check_still_ends_the_warning(self):
+        p = self.start("self.fail('no')")
+        p.communicate(timeout=30)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("some failed", self.lines()[-1])
+
+    def test_running_late_shows_a_new_time(self):
+        p = self.start(f"Path({str(self.clock)!r}).write_text('{self.now + 175}'); time.sleep(1)")   # 14:35:05
+        p.communicate(timeout=30)
+        warnings = [line for line in self.lines() if "Settings back at" in line]
+        self.assertEqual(len(warnings), 2, warnings)
+        self.assertIn("Settings back at 14:37.", warnings[1])
+
+    def test_ctrl_c_puts_the_settings_back_first(self):
+        p = self.start("time.sleep(1)")
+        wait_for(lambda: "check" in self.lines(), 15, what="the check to start")
+        os.killpg(p.pid, signal.SIGINT)   # as the terminal sends it: to all of them
+        p.communicate(timeout=30)
+        self.assertEqual(self.lines()[-2], "put back")
+        self.assertIn("Your settings are back", self.lines()[-1])
+
+    def test_killed_part_way_says_to_check(self):
+        """Nothing was put back: it must not say so."""
+        p = self.start("import os; os.kill(os.getpid(), 9)")
+        p.communicate(timeout=30)
+        self.assertNotIn("put back", self.lines())
+        self.assertIn("Live checks cut short", self.lines()[-1])
+
+    def test_no_warning_no_checks(self):
+        self.script("xmonad/bin/xm-notify", "exit 1")
+        p = self.start("pass")
+        out = p.communicate(timeout=30)[0]
+        self.assertEqual(p.returncode, 1, out)
+        self.assertEqual(self.lines(), [])
 
 
 class PrePush(unittest.TestCase):
@@ -616,45 +727,82 @@ esac
 
 
 # brightnessctl that keeps a level (percent, raw = 2 x percent) and is slow to set
-BRIGHTNESS_STATE = LOG_STUB + r"""f="$XM_TEST_LOG.b"; [ -f "$f" ] || echo 100 >"$f"
-for v; do :; done
-case "$*" in
-  *-m*) p=$(cat "$f"); echo "amdgpu_bl1,backlight,$((p * 2)),$p%,200" ;;
-  *get*) echo $(($(cat "$f") * 2)) ;;
-  *set*) case $v in *%) echo "${v%\%}" >"$f" ;; *) echo $((v / 2)) >"$f" ;; esac; sleep 0.05 ;;
-esac
-exit 0
-"""
 
 
 class DimToggle(ScriptCase):
-    """Alt+Z: dims and restores; a second press during the fade (double
-    press, held key) is ignored instead of losing the old brightness."""
+    """Alt+Z: fades down and back up, on a fake backlight; a second press
+    during the fade (double press, held key) is ignored instead of losing the
+    old brightness."""
     real = ("xm-dim",)
 
     def setUp(self):
         super().setUp()
-        self.sb.stub("brightnessctl", BRIGHTNESS_STATE)
-        self.level = Path(str(self.sb.log) + ".b")
-        self.level.write_text("80\n")
+        light = self.sb.root / "sys/class/backlight/amdgpu_bl1"
+        light.mkdir(parents=True)
+        self.level = light / "brightness"
+        self.level.write_text("80000\n")
+        self.sb.env["XM_SYS"] = str(self.sb.root / "sys")
+        self.sb.stub("brightnessctl", BRIGHTNESS_SYSFS.replace("FILE", str(self.level)))
+
+    def fade(self, act, seconds=1.0):
+        """[(when, level)] from act() on, each level once."""
+        seen, start = [], time.monotonic()
+        act()
+        while time.monotonic() - start < seconds:
+            v = self.level.read_text().strip()   # empty: just being written
+            if v and (not seen or seen[-1][1] != int(v)):
+                seen.append((time.monotonic() - start, int(v)))
+            time.sleep(0.001)
+        return seen
+
+    def assertSmooth(self, seen, start, end):
+        levels = [v for _, v in seen]
+        self.assertEqual((levels[0], levels[-1]), (start, end))
+        self.assertEqual(levels, sorted(levels, reverse=start > end), "not one way")
+        self.assertGreaterEqual(len(levels), 9, f"jumps: {levels}")   # 18 steps when idle
+        self.assertLess(seen[-1][0] - seen[1][0], 0.6, "slow")
+        self.assertNotIn("set", " ".join(c for c in self.sb.calls() if c.startswith("brightnessctl")),
+                         "a program started per step")
+
+    def test_fades_smoothly_both_ways(self):
+        toggle = lambda: self.addCleanup(self.sb.popen("xm-dim", "toggle").wait, 10)
+        self.assertSmooth(self.fade(toggle), 80000, 10000)
+        self.assertSmooth(self.fade(toggle), 10000, 80000)
+
+    def test_idle_fades_back_up_when_you_return(self):
+        """Also from part-way down: up from where it is, no jump."""
+        for wait in (1.0, 0.2):
+            with self.subTest(after=wait):
+                procs = []
+                self.fade(lambda: procs.append(self.sb.popen("xm-dim", "idle")), wait)
+                at = int(self.level.read_text())
+                seen = self.fade(lambda: procs[0].send_signal(signal.SIGTERM))
+                self.assertEqual(seen[-1][1], 80000)
+                self.assertLess(max(b / a for (_, a), (_, b) in zip(seen, seen[1:])), 2, f"jumped from {at}: {seen}")
+                procs[0].wait(10)
+
+    def test_a_backlight_we_may_not_write_still_dims(self):
+        self.level.chmod(0o444)
+        self.sb.run("xm-dim", "toggle", check=True)
+        self.assertIn("brightnessctl -q -c backlight set 10000", self.sb.calls())
 
     def test_dims_then_restores_with_popups(self):
         self.sb.run("xm-dim", "toggle", check=True)
-        self.assertEqual(self.level.read_text().strip(), "10")
+        self.assertEqual(self.level.read_text().strip(), "10000")
         self.sb.run("xm-dim", "toggle", check=True)
-        self.assertEqual(self.level.read_text().strip(), "80")
+        self.assertEqual(self.level.read_text().strip(), "80000")
         notes = [c for c in self.sb.calls() if c.startswith("xm-notify dim")]
         self.assertEqual(len(notes), 2, notes)
 
     def test_second_press_during_the_fade_is_ignored(self):
         first = self.sb.popen("xm-dim", "toggle")
-        time.sleep(0.15)   # mid-fade (8 steps of 0.05 s + 0.04 s)
+        time.sleep(0.15)   # mid-fade (0.3 s)
         second = self.sb.run("xm-dim", "toggle")
         self.assertEqual(second.returncode, 0)
         first.wait(10)
-        self.assertEqual(self.level.read_text().strip(), "10")
+        self.assertEqual(self.level.read_text().strip(), "10000")
         self.sb.run("xm-dim", "toggle", check=True)
-        self.assertEqual(self.level.read_text().strip(), "80", "the old brightness was lost")
+        self.assertEqual(self.level.read_text().strip(), "80000", "the old brightness was lost")
 
 
 class Media(ScriptCase):
@@ -981,6 +1129,42 @@ class KeyboardLayoutStack(unittest.TestCase):
             self.kbd.main()
         self.assertEqual(got, [1])
         self.assertFalse(Path(self.kbd.STACK).exists())
+
+
+class NumLock(ScriptCase):
+    """xm-kbd numlock on a real X server (Xvfb): on, and still on when run again."""
+    real = ("xm-kbd",)
+
+    def num_lock(self):
+        x = subprocess.run(["/usr/bin/xset", "q"], env=self.sb.env, capture_output=True, text=True).stdout
+        return re.search(r"Num Lock:\s+(\w+)", x).group(1)
+
+    def test_turns_num_lock_on_and_never_off(self):
+        x = Xvfb(self.sb)
+        self.addCleanup(x.stop)
+        self.assertEqual(self.num_lock(), "off")
+        for _ in range(2):
+            r = self.sb.run("xm-kbd", "numlock")
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            self.assertEqual(self.num_lock(), "on")
+
+    def test_first_goes_to_the_first_layout_with_caps_lock_off(self):
+        """How the lock screen starts. Applying the layouts again (setxkbmap),
+        as it did, keeps the one in use: locked in ru, no password worked."""
+        self.sb.unstub("setxkbmap")
+        x = Xvfb(self.sb)
+        self.addCleanup(x.stop)
+        self.sb.run("setxkbmap", "-layout", "gb,by,ru", check=True)
+        self.sb.run("xm-kbd", "numlock", check=True)
+        xkb = XkbState(x.display)
+        xkb.set(group=2, caps=True)
+        self.sb.run("setxkbmap", "-layout", "gb,by,ru", check=True)
+        self.assertEqual(xkb.get(), (2, True, True), "setxkbmap changed it after all")
+        self.sb.run("xm-kbd", "first", check=True)
+        self.assertEqual(xkb.get(), (0, False, True), "(layout, Caps Lock, Num Lock)")
+
+    def test_xmonad_runs_it_once_a_login(self):
+        self.assertIn('spawnOnce "xm-kbd numlock"', (REPO / "xmonad/xmonad.hs").read_text())
 
 
 class InstallScript(ScriptCase):

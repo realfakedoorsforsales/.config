@@ -4,12 +4,15 @@
 #   xm-dim idle     run by xss-lock after 5 min idle: fade down and stay dim
 #                   until xss-lock kills it (activity or lock), then restore.
 #                   Skipped while a video plays or a window covers a monitor.
+# Both ways it fades, smoothly: FADE_MS, a step a frame.
+# XM_SYS is for the tests: a fake /sys.
 set -euo pipefail
 
 run=${XDG_RUNTIME_DIR:-/tmp}
 saved=$run/xm-dim.saved      # brightness before a manual dim
 quiet=$run/xm-dim.quiet      # tells xm-events not to show brightness pop-ups
-dim_to=10%
+dim_to=10       # percent
+FADE_MS=300     # was ~0.7 s down in 9 steps, and at once back up
 
 # Players that show video: browsers and video players. Music players
 # (Spotify, Rhythmbox...) playing don't keep the screen on: walk away with
@@ -47,17 +50,42 @@ media_active() {
     covers_monitor "$win"
 }
 
-fade_to() { # target-percent
-  local now target step i
-  now=$(brightnessctl -c backlight -m | cut -d, -f4 | tr -d '%')
-  target=${1%\%}
-  ((now > target)) || return 0
-  step=$(((now - target) / 8 + 1))
-  for ((i = now - step; i > target; i -= step)); do
-    brightnessctl -q -c backlight set "$i%"
-    sleep 0.04
+# Fades the backlight from where it is to a raw value. The values go straight
+# to sysfs (group video may write it, install.sh): brightnessctl is a program
+# started per step, ~9 steps a fade, which showed as jumps. Steps of equal
+# ratio, not equal size: the eye sees those as even. By the clock: when
+# writing is slow there are fewer steps, not a longer fade.
+fade_to() { # raw-target
+  local dev class now file levels start i=0 n last=-1 pause
+  IFS=, read -r dev class now _ < <(brightnessctl -c backlight -m)
+  ((now == $1)) && return 0
+  file=${XM_SYS:-/sys}/class/$class/$dev/brightness
+  if [[ ! -w $file ]]; then brightnessctl -q -c backlight set "$1"; return; fi
+  mapfile -t levels < <(LC_ALL=C awk -v a="$now" -v b="$1" -v n=$((FADE_MS * 60 / 1000)) 'BEGIN {
+    a = a < 1 ? 1 : a; z = b < 1 ? 1 : b
+    for (i = 1; i < n; i++) { t = i / n; t = t * t * (3 - 2 * t); printf "%d\n", a * (z / a) ^ t }
+    print b }')
+  n=${#levels[@]}
+  exec {pause}<> <(:)   # nothing comes: read -t on it waits without starting a sleep
+  start=${EPOCHREALTIME//[!0-9]/}
+  while ((i < n - 1)); do
+    i=$(((${EPOCHREALTIME//[!0-9]/} - start) * n / (FADE_MS * 1000)))
+    ((i < n - 1)) || break
+    if ((i != last)); then echo "${levels[i]}" >"$file"; last=$i; fi
+    read -rt 0.008 -u "$pause" || true
   done
-  brightnessctl -q -c backlight set "$target%"
+  exec {pause}>&-
+  echo "$1" >"$file"
+}
+
+# Down to dim_to percent; darker already: left as it is.
+fade_down() {
+  local now max to
+  now=$(brightnessctl -c backlight get)
+  max=$(brightnessctl -c backlight max)
+  to=$((max * dim_to / 100))
+  ((now > to)) || return 0
+  fade_to "$to"
 }
 
 case ${1:-} in
@@ -69,13 +97,13 @@ case ${1:-} in
     flock -n 8 || exit 0
     touch "$quiet"
     if [[ -f $saved ]]; then
-      brightnessctl -q -c backlight set "$(cat "$saved")"
+      fade_to "$(<"$saved")"
       rm -f "$saved"
       xm-notify dim $'\U000F00DF  Dim off'
     else
       b=$(brightnessctl -c backlight get)
       echo "$b" >"$saved"
-      fade_to "$dim_to"
+      fade_down
       xm-notify dim $'\U000F00DE  Screen dimmed' 'Alt+Z to restore'
     fi
     (sleep 1.5; rm -f "$quiet") 8>&- & ;;
@@ -86,15 +114,16 @@ case ${1:-} in
       exit 0
     fi
     before=$(brightnessctl -c backlight get)
-    touch "$quiet"
     restore() {
+      trap '' TERM INT HUP   # once: a second signal would start the fade again
       kill %1 2>/dev/null || true
-      brightnessctl -q -c backlight set "$before"
+      fade_to "$before"
       sleep 1.5; rm -f "$quiet"
       exit 0
     }
     trap restore TERM INT HUP
-    fade_to "$dim_to"
+    touch "$quiet"
+    fade_down
     sleep infinity &
     wait ;;
 
