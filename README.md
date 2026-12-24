@@ -20,7 +20,14 @@ Edit in this repo, never in `~/.config` or `~/.local/bin` directly. Then:
 ./install.sh --no-apt
 ```
 
-copies everything into place and recompiles xmonad (no sudo). The full
+copies everything into place and recompiles xmonad (no sudo). To see what differs from
+this repo, and which of the session's programs aren't running, without changing anything:
+
+```bash
+./install.sh --check
+```
+
+The full
 
 ```bash
 ./install.sh
@@ -72,22 +79,30 @@ DNS lookups as they happen, and the ports open to the outside.
   does for windows: tap it to flip between your two latest; keep Super down and
   press Space again to go one further back. A pop-up shows the layout (and the bar).
   Caps Lock shows a pop-up when it turns on or off.
+- **Super** on its own (a tap) shows all nine workspaces in small, each as it looked when
+  you left it. ← → ↑ ↓ pick one, Enter or a click goes there; Escape, Super again or a
+  click beside it stays. **Alt+Ctrl+↑** goes back to the last workspace, and again to
+  flip between the two.
+- **Alt+Shift+A** keeps the screen awake: no dimming or locking until you press it again
+  or the session ends (Alt+L still locks).
 - **Alt+L** locks the screen. When xss-lock is running it asks logind to lock and
   xss-lock starts the locker; when it isn't, Alt+L starts the locker itself. The
   old Alt+X only did the first, so with xss-lock gone it did nothing.
   The lock shows your screen as it was, blurred; the login screen (boot, log
   out) shows your wallpaper, blurred and darker, and follows it when it changes,
   with Ubuntu's logo as a white ink splash at the bottom.
-- **Logging in** keeps that picture, with the Haskell logo in the middle, until
-  everything the session starts is up (not the bar and tray; 1 s at least, 15 s
-  at most); then it fades out and the desktop comes into focus.
-- **Workspaces** have no number keys: Ctrl+Alt+←/→, a three-finger swipe on the
+- **Logging in** keeps that picture while the Haskell logo is drawn in the middle
+  (1.2 s: a pen of light traces its outline, the purple washes in), until
+  everything the session starts is up (not the bar and tray; 15 s at most); then
+  it fades out and the desktop comes into focus. The drawing is experimental.
+- **Workspaces** have no number keys: Super's overview, Ctrl+Alt+←/→, a three-finger swipe on the
   touchpad (fingers left: the next one, as the screen follows them), or click one on the bar.
 - **Power key** opens the session menu: lock, suspend, log out, reboot, shut down.
   Alt+Shift+Q logs out the same way (ending only xmonad left its helpers running).
   No confirmation; Escape cancels. Log out, reboot and shut down first show the
   goodbye screen: the screen fades out of focus (0.3 s), the Haskell logo and
-  "Shutting down" (or "Rebooting", "Logging out") on it, then it happens. If it
+  "Shutting down" (or "Rebooting", "Logging out") on it, then it happens, and the
+  logo is undrawn, the drawing at login backwards (experimental). If it
   fails, the screen comes back with a pop-up saying why.
 - **Fn+F7** cycles the keyboard light 0 → 33 → 66 → 100% (the firmware does it;
   `xm-events` shows the pop-up).
@@ -123,7 +138,7 @@ python3 tests/shoot_help.py
 | IP | the active address | copies it |
 | Wi-Fi, Bluetooth | network; device, with headset battery when reported | left: pick a network or device · right: radio on/off |
 | USB | only while a drive is in | open, mount or eject |
-| Volume | | left: mute · scroll: up/down |
+| Volume | | left: mute · right: pick the output (speakers, headset) · scroll: up/down |
 | Microphone | red while muted | mute on/off |
 | Battery | `/80` while the charge limit is on | left: details (time left, power draw, health) · right: charge limit 80% ↔ 100% |
 | Power profile | power-saver / balanced / performance | next profile |
@@ -139,6 +154,13 @@ python3 tests/shoot_help.py
   video changes nothing; a click on it goes back to it.
 - Volume, microphone, do not disturb and the power profile change on the bar the
   moment they change, wherever the change came from: nothing asks for them on a timer.
+- **Battery:** a pop-up at 15% and a critical one at 5%. At 2% one counts 60 s down, then
+  the laptop shuts down as from the session menu; plugging the charger in calls it off.
+  (The battery's own electronics protect the cells; this is so your work is closed
+  properly, as the last percents can go at once.) UPower powers off at 1% if that failed.
+  A headset that reports its battery warns at 15% and 5% too.
+- **Monitors:** plug one in and it goes right of the laptop's screen, pull it out and the
+  laptop's comes back, unless a saved profile (Alt+Shift+D) says otherwise.
 - Every field keeps its width (the IP, Wi-Fi name and headset battery are padded),
   so nothing shifts when a value changes.
 
@@ -153,7 +175,7 @@ python3 tests/shoot_help.py
   Terminator and LibreWolf come out after about 0.4-0.5 s, Telegram after 1.5 s.
   btop from the bar: once btop itself has drawn in its terminal, 4 s at most (it draws after
   0.05 s, or 1.5 s when it has to wake the NVIDIA card).
-  The help window and the net panel are glass (see-through, blurred behind), so no frost:
+  The help window, the net panel and the workspaces are glass (see-through, blurred behind), so no frost:
   they stay hidden until GTK has drawn them, then fade in (0.2 s), blur and all.
 - Menus and tooltips that draw their own rounded shadow (the Claude app's) get none from
   picom, which drew a second, square border around them; opaque menus keep it.
@@ -194,10 +216,11 @@ python3 tests/shoot_help.py
 |---|---|
 | `xm-volume`, `xm-brightness`, `xm-kbdlight` | change the level, show a pop-up with a progress bar |
 | `xm-events` | background listener: pop-ups for changes made elsewhere (other apps, firmware, charger, low battery, Wi-Fi, Bluetooth devices (when BlueZ says one connected or left) and on/off, microphone mute, power profile), CPU at 90 °C, the NVIDIA card awake on battery for a minute (with the programs using it); puts volume, microphone, the do-not-disturb bell (when dunst says its pause level changed) and the power profile on the bar; starts `xm-xwatch`; quiet for the first 10 s of a login, while the volume, Wi-Fi and Bluetooth come back |
-| `xm-xwatch` | keyboard layout and Caps Lock on/off pop-ups; restores the clipboard when its app closes (at once; CopyQ tried 10 times, 3 s apart, then it waits for the next copy); waits on X events (XKB, XFixes), no polling |
+| `xm-xwatch` | keyboard layout and Caps Lock on/off pop-ups; restores the clipboard when its app closes (at once; CopyQ tried 10 times, 3 s apart, then it waits for the next copy); monitors plugged in or out; waits on X events (XKB, XFixes, RandR), no polling |
 | `xm-gestures` | three-finger swipe on the touchpad: presses Ctrl+Alt+→ (fingers left) or ← (right) once the fingers come up, after 100 px mostly sideways; takes every swipe from programs (X's own XInput 2.4 gestures, a passive grab on the root window: no `/dev/input`, no input group); four fingers ignored; a pop-up if X can't give it the swipes; waits on X events, no polling |
 | `xm-loading` | frosted new windows: once the program has drawn and paused (X's Damage reports; the one for showing the window, border included, doesn't count), 0.3 s minimum, 2 s maximum (btop's terminal: once btop has drawn, 4 s), fades the frost away by stepping the window's opacity from 0.90 to 0.99 (picom's `frost.glsl` draws that band as frost); the help window and net panel (glass) hidden until drawn instead, then faded in (opacity 0 to 0.89, then normal), also when Alt+/ brings one back from another workspace; where a program closes a window (not iconic: xmonad marks the windows it hides), a frost puff fading out (none for those two: they fade themselves out); waits on X events, no polling; xmonad starts it on every (re)start |
-| `xm-dim` | dims after 5 min idle, unless a browser or video player plays, or a window covers a whole monitor (music alone doesn't stop it; Claude and Terminator, which keep a fullscreen flag while tiled, don't either); fades in 0.3 s, down and back up |
+| `xm-overview` | all workspaces in small (Super). `xm-overview watch` runs all session: it keeps the last picture X drew of each window as it is hidden (X itself keeps none), shrunk on the graphics card, in the X server only, nothing on disk; no polling. A window hidden since before it started shows its program's name |
+| `xm-dim` | dims after 5 min idle, unless keep awake is on (`xm-dim awake`, Alt+Shift+A), a browser or video player plays, or a window covers a whole monitor (music alone doesn't stop it; Claude and Terminator, which keep a fullscreen flag while tiled, don't either); fades in 0.3 s, down and back up |
 | `xm-lock`, `xm-lock-image` | i3lock via xss-lock (also before suspend) on the screen as it was, windows and all, blurred and a little darkened (the wallpaper if the screen can't be read); the screenshot lives in `$XDG_RUNTIME_DIR` only while locked; the screen goes off 30 s after locking; `xm-lock now` locks at once, even without xss-lock (Alt+L) |
 | `xm-lock-keys` | the strip on the lock screen: layout (GB BY RU), Caps Lock, Num Lock; drawn inside i3lock's own window, takes no keys. The lock starts in gb with Caps Lock off; Super+Space switches there through X's own toggle, on only while locked |
 | `xm-login-image` | the login screen's background (GDM): the wallpaper, blurred and darkened, in `/var/lib/xm-login/`; `xm-wallpaper` remakes it after every change and at login |
@@ -205,12 +228,12 @@ python3 tests/shoot_help.py
 | `xm-dnd` | do not disturb (Alt+Shift+n, bell on the bar): dunst pause level 50; the lock uses 100 and puts it back |
 | `xm-popjump` | Alt+A: to the latest pop-up's program (its window, or Telegram / Claude started again); dunst runs it for every pop-up to note which program it came from; the window zooms in as you land |
 | `xm-session` | session menu on the power key |
-| `xm-splash` | the welcome screen (started by `~/.xsessionrc` before xmonad; waits for xmonad, the wallpaper, picom, `xm-loading` and the programs xmonad starts on this display; `xm-splash pending` lists what is still missing; the bar, the tray and CopyQ start once it is gone: they wait for the lock it holds; its picture comes up out of X's black start in 0.3 s on the root window, before GTK loads, and stays the root background until the wallpaper comes, so neither the start nor picom's first frames are black) and the goodbye screen; the Haskell logo comes up out of the login screen's picture at login and dims away once log out, reboot or shut down is under way; both above every window (back on top the moment another shows), fading (drawn see-through, clear of frost.glsl's band). Log out closes the programs under it (5 s, then killed), then has xmonad exit, and GDM brings the login screen |
+| `xm-splash` | the welcome screen (started by `~/.xsessionrc` before xmonad; waits for xmonad, the wallpaper, picom, `xm-loading` and the programs xmonad starts on this display; `xm-splash pending` lists what is still missing; the bar, the tray and CopyQ start once it is gone: they wait for the lock it holds; its picture comes up out of X's black start in 0.3 s on the root window, before GTK loads, and stays the root background until the wallpaper comes, so neither the start nor picom's first frames are black) and the goodbye screen; the Haskell logo is drawn on the login screen's picture at login and undrawn once log out, reboot or shut down is under way (experimental); both above every window (back on top the moment another shows), fading (drawn see-through, clear of frost.glsl's band). Log out closes the programs under it (5 s, then killed), then has xmonad exit, and GDM brings the login screen |
 | `xm-bar` | Alt+B: close / bring back the bar and tray; hides them during fullscreen video |
 | `xm-keys-hold` | the help window (Alt+/ opens and closes it; holding the keys doesn't make it flicker); see-through, picom blurs behind it |
 | `xm-netwatch`, `xm-netwatch-feed` | the net panel (Alt+Ctrl+/ or a click on the net speeds; same look and toggle as the help window): programs ↓/↑ (nethogs), connections program → host:port named from the DNS lookups (ss), DNS lookups (resolvectl monitor), ports open to the outside; the root half streams it through `sudo -n`, allowed by `/etc/sudoers.d/xm-netwatch` |
 | `xm-kbd` | Super+Space: keyboard layout, last used first; `xm-kbd numlock` turns Num Lock on at login; `xm-kbd first`: gb and Caps Lock off, how the lock screen starts |
-| `xm-calendar`, `xm-battery` | clock and battery pop-ups |
+| `xm-calendar`, `xm-battery` | clock and battery pop-ups; `xm-battery last-minute`: the countdown at 2% (started by `xm-events`) |
 | `xm-volume`, `xm-dnd`, `xm-power` on the bar | the bar shows properties of the root window (`_XM_VOL`, `_XM_MIC`, `_XM_DND`, `_XM_POWER`) that these set after every change, ours or (through `xm-events`) one made elsewhere |
 | `xm-claude` | starts Claude with its white tray icon (Super+C) |
 | `xm-nvrun` | run a program on the NVIDIA card (`xm-nvrun PROGRAM`) |
@@ -224,7 +247,7 @@ python3 tests/shoot_help.py
 | `xm-nightlight` | gammastep: 2700 K from sunset to sunrise (Warsaw, `gammastep/config.ini`); on/off survives logins |
 | `xm-charge` | battery charge limit 80% / 100%; restored at login |
 | `xm-temp` | CPU temperature (yellow from 70 °C, red from 85 °C) |
-| `xm-display` | monitor layouts via xrandr, profiles via autorandr |
+| `xm-display` | monitor layouts via xrandr, profiles via autorandr; `xm-display plugged` (run by `xm-xwatch` when X reports a monitor): extends to a new one, back to the laptop's screen without it; nothing when the same ones are there |
 | `xm-tray` | starts, restarts or raises trayer |
 | `xm-screenshot`, `xm-dmenu`, `xm-notify` | small wrappers |
 
@@ -247,6 +270,7 @@ replaced by a stub that only records what would have run.
   (crossfade frames, picom flash, workspace zoom, fullscreen grow, the bar
   scripts' CPU budget) run last, on their own: with company they failed now
   and then.
+- One run at a time: a second one, the push hook's too, waits for the first.
 - `tests/run xmonad` runs one file; `tests/run -k Fullscreen` only matching tests.
 - The whole output of the last run stays in `~/.cache/xm-tests/last-run.log`,
   so a failure that doesn't happen again still has its name and error.
@@ -261,8 +285,10 @@ replaced by a stub that only records what would have run.
 |---|---|
 | `test_static.py` | shellcheck and pyflakes, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, the removed keys staying removed, the README's help-window picture showing the keys `xmonad.hs` has now, the help window drawing every key as keycaps (pairs on one line, balanced columns), the net panel (what the root half streams turned into its rows, the same toggle code in both windows, both on glass, the root half installed root-owned and allowed alone, refusing arguments), the login screen's GDM file and its folder, settings you chose (picom, bar/tray match, the layout next to the clock, Terminator light and every colour readable on it, Claude pop-ups 30 s, a click on a pop-up doing its action, volume / mic / bell / power profile on the bar from root window properties, not timers) |
 | `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys (never onto the drop-down terminal's hidden workspace), a program asking for fullscreen before it opens, the help window brought over by a held key staying (the real one) or from the other monitor staying visible, Alt+Tab through the windows, Alt+A to the latest pop-up's program (on another workspace, newest first, by class or desktop entry, started again when closed to the tray, a pop-up when there is none), Alt+/ and Alt+Ctrl+/ starting one window however long they're held, the next press marking it to close, one on another workspace brought here (fading in again), both floating in the middle, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), Alt+Tab shows one over the video and goes back (pop-ups stay above, the mouse alone doesn't swap them), and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float, the frosted placeholder (0.3 s at least, until drawn and quiet, also while a program keeps drawing, 2 s at most, then a stepped fade; btop's terminal until btop draws, with the real Terminator too; a puff where a program closes a window, none on a workspace switch, behind fullscreen or for the help window and net panel (they fade out); programs can't move themselves to a workspace, see-through menus without picom's shadow (opaque ones with it), when hidden, after a crashed watcher; nothing frosted without the watcher; the help window and net panel hidden until drawn, then faded in) |
+| `test_overview.py` | the workspaces overview (the real one): a tap of Super opens it, Super+letter or Super held long doesn't, also with Num Lock on; every workspace pictured as it last looked, hidden ones too; arrows, Enter, clicks, Escape and Super; the mouse beside it not taking the arrow keys away; no pictures without the watcher |
+| `test_wireless.py` | the Wi-Fi and Bluetooth menus (saved, new, open and locked networks, a ":" in a name, failures saying so), the headset's battery warnings, the Wi-Fi password agent on a private D-Bus (asks, cancelled, taken back, enterprise logins refused, NetworkManager restarting) |
 | `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, a pop-up for a change (none at login), a deleted wallpaper at login falling back to the first, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image (the screen blurred, the wallpaper without one), the login screen's image (made only for a new wallpaper, readable by GDM, after changes and at login) |
-| `test_splash.py` | a process name cut mid-character not stopping the welcome screen's checks, the welcome screen covering the screen, override-redirect, gone after 15 s at most, what it waits for (only what is set up: wallpaper, night light; only programs on its own display); the logo blended in and out (not on the root picture at login, dimmed once log out, reboot or shut down is under way); the goodbye screen reading the screen first, then running the action, staying, a failed action leaving with one pop-up, the screenshot removed; log out closing only this session's programs, then xmonad exiting; its picture staying on the root as the window goes; a window shown later covered at once; the session menu going through it for log out, reboot, shut down only |
+| `test_splash.py` | a process name cut mid-character not stopping the welcome screen's checks, the welcome screen covering the screen, override-redirect, gone after 15 s at most, what it waits for (only what is set up: wallpaper, night light; only programs on its own display); the logo drawn outline first, then filled, with no jump at either end (not on the root picture at login, undrawn once log out, reboot or shut down is under way); two goodbye screens at once both getting to their action; the goodbye screen reading the screen first, then running the action, staying, a failed action leaving with one pop-up, the screenshot removed; log out closing only this session's programs, then xmonad exiting; its picture staying on the root as the window goes; a window shown later covered at once; the session menu going through it for log out, reboot, shut down only |
 | `test_lock.py` | Alt+L with and without xss-lock, the screenshot taken first and removed after unlocking, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, starting in gb with Caps Lock off, Super+Space and the strip that shows the layout and locks, the sleep lock released before suspend |
 | `test_scripts.py` | `tests/run` itself (a broken test file fails the run), `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script (its skip, and no skip after it changed or when the binary can't start), a pop-up for every key and click that changes something, Alt+Z pressed twice during its fade, the help window and net panel surviving a second start while loading, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the Wi-Fi and Bluetooth caches, volume, mic, bell and power profile put on the bar after every change (and nothing breaking without X), each pop-up's program noted (not our own, the last 20), power profile on charger changes, do not disturb, media pop-ups (the title as dunst escapes it), the Caps Lock pop-up (on and off, none at start), the clipboard put back the moment the program holding it quits (not while another one holds it; a few tries, then none until the next copy), the keyboard layout stack (taps, Super held, a layout set elsewhere), `xm-gestures` (which swipes switch and which way, the swipe grab held in Xvfb, one copy, a pop-up when another program holds it, gone with the X session), `install.sh` into an empty home (every file in place, scripts gone from the repo removed) |
 | `test_hardware.py` | the scripts that read the hardware, with their programs stubbed and a fake `/sys`: `xm-events` on a fake `/sys` (charger, low and critical battery once each, brightness, keyboard light, Bluetooth devices (asked only when BlueZ signals a connection change) and on/off, the bell following dunst's pause level and restart, the bar's fields put up at start, its D-Bus listeners stopping with it, power profile, CPU heat, the NVIDIA card awake on battery, microphone and volume changed elsewhere, no NVIDIA card, its lock free once stopped), the battery pop-up (on battery, charging, held at the charge limit, no battery, full health), brightness (5% steps, never below 1%), the keyboard light's four positions, the bar's GPU, temperature (yellow from 70 °C, red from 85 °C) and charge-limit fields in every state and one width, the charge limit's toggle (saved, set again at login, a pop-up when it can't), the display menu (each layout's `xrandr`, profiles, a bad profile name, Mirror running postswitch once) and the pop-up after every layout change, screenshots, the USB menu (only USB drives, no icon for an empty card reader, open, mount, eject, a drive still in use), the calendar (weeks from Monday, red weekends, scrolling past the year's end) |

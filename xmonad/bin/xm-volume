@@ -5,6 +5,7 @@
 #   xm-volume micnotify          the microphone's pop-up only (xm-events: muted elsewhere)
 #   xm-volume bar                print the xmobar segment
 #   xm-volume micbar             the microphone's segment: grey mic, red when muted
+#   xm-volume output             pick the output in dmenu: speakers, headset... (right click)
 #   xm-volume refresh            put both on the bar (xm-events, on every change)
 set -euo pipefail
 
@@ -70,7 +71,42 @@ micnotify() {
   else xm-notify mic $'\U000F036C  Microphone on'; fi
 }
 
+# The outputs by the names pactl gives them; what plays moves along.
+output() {
+  local default line sink_name='' entry choice i
+  declare -A name_of=()
+  local entries=()
+  default=$(pactl get-default-sink)
+  while IFS= read -r line; do
+    case $line in
+      $'\tName: '*) sink_name=${line#*: } ;;
+      $'\tDescription: '*)
+        entry="○ ${line#*: }"
+        [[ $sink_name == "$default" ]] && entry="● ${line#*: }"
+        for ((i = 2; ; i++)); do   # two alike: "Headset (2)"
+          [[ -n ${name_of[$entry]:-} ]] || break
+          entry="${entry% (*)} ($i)"
+        done
+        name_of[$entry]=$sink_name
+        entries+=("$entry") ;;
+    esac
+  done < <(LC_ALL=C.UTF-8 pactl list sinks 2>/dev/null)
+  if ((${#entries[@]} == 0)); then
+    xm-notify output $'\U000F075F  No sound output'
+    return 0
+  fi
+  choice=$(printf '%s\n' "${entries[@]}" | xm-dmenu -l 10 -p 'Sound output') || return 0
+  [[ -n ${name_of[$choice]:-} ]] || return 0
+  if pactl set-default-sink "${name_of[$choice]}"; then
+    bar; publish _XM_VOL "$REPLY"   # each output has a volume of its own
+    xm-notify output $'\U000F04C3  Sound output' "${choice#? }"
+  else
+    xm-notify -u critical output $'\U000F075F  Could not switch the output' "${choice#? }"
+  fi
+}
+
 case ${1:-notify} in
+  output) output ;;
   up)   wpctl set-mute "$sink" 0; wpctl set-volume -l 1.0 "$sink" "$step+"; notify ;;
   down) wpctl set-volume "$sink" "$step-"; notify ;;
   mute) wpctl set-mute "$sink" toggle; notify ;;
@@ -80,5 +116,5 @@ case ${1:-notify} in
   refresh) bar; publish _XM_VOL "$REPLY"; micbar; publish _XM_MIC "$REPLY" ;;
   bar) bar; echo "$REPLY" ;;
   micbar) micbar; echo "$REPLY" ;;
-  *) echo "usage: xm-volume up|down|mute|mic|notify|micnotify|bar|micbar|refresh" >&2; exit 2 ;;
+  *) echo "usage: xm-volume up|down|mute|mic|output|notify|micnotify|bar|micbar|refresh" >&2; exit 2 ;;
 esac

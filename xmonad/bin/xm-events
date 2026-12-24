@@ -14,7 +14,8 @@
 #                       bar's icon, xm-power)
 #   charger             sysfs, every 1 s (plugging in or out also switches the
 #                       power profile: balanced / power saver, see xm-power)
-#   battery             sysfs, every 5 s
+#   battery             sysfs, every 5 s: warns at 15% and 5%, shuts down at 2%
+#                       after a minute's countdown (xm-battery last-minute)
 #   Bluetooth on / off  rfkill in sysfs, every 5 s (Settings, rfkill)
 #   CPU temperature     sysfs, every 5 s: warns at 90 °C (the bar's colour
 #                       can't be seen while fullscreen video hides it)
@@ -229,10 +230,14 @@ poll() {
     fi
 
     if ((tick % 5 == 0)); then
-      # low battery: warn once at 15%, again at 5%
+      # low battery: warn once at 15%, again at 5%; at 2% a minute's
+      # countdown, then a clean shutdown
       read_file "$bat/capacity"; cap=$REPLY
       if [[ -n $cap && ${online:-0} != 1 ]]; then
-        if ((cap <= 5 && warned > 5)); then
+        if ((cap <= 2 && warned > 2)); then
+          xm-battery last-minute &
+          warned=2
+        elif ((cap <= 5 && warned > 5)); then
           xm-notify -u critical -v "$cap" power $'\U000F0083  Battery critical' "$cap% left: plug in now"
           warned=5
         elif ((cap <= 15 && warned > 15)); then

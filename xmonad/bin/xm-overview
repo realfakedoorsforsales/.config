@@ -1,0 +1,559 @@
+#!/usr/bin/python3
+"""All nine workspaces as miniatures, in a see-through window like the help
+window. A tap of Super opens it (xmonad.hs, superTap) and closes it again.
+
+    ← → ↑ ↓        pick a workspace (from the last one on to the first)
+    Enter, click   go there
+    Esc, Super, a click beside it: stay where you are
+
+    xm-overview          open it (xmonad runs this)
+    xm-overview watch    keep the pictures of hidden windows (xmonad starts it
+                         on every start and restart; a second copy exits)
+
+X keeps no picture of a window that isn't shown, and a workspace you left has
+only such windows. So `watch` holds on to the picture X draws each window
+into (Composite's window pixmap: the one picom shows, no copy, no cost while
+nothing changes). When a window is hidden that picture is its last; it is
+shrunk to a miniature on the graphics card (XRender), put on the window as
+_XM_THUMB, and the big one let go. A window on screen is pictured as the
+overview opens. No picture (hidden since before the watcher started): the
+program's name on a plain tile. The pictures stay in the X server: nothing is
+written to disk. It waits on X's events, no polling.
+"""
+import ctypes
+import fcntl
+import math
+import os
+import subprocess
+import sys
+import time
+import warnings
+
+NAME = "xm-overview"   # lock and WM_CLASS
+SCALE = 0.24           # a miniature's size, of the real one
+COLUMNS = 3
+COUNT = 9              # xmonad.hs, myWorkspaces
+FADE_MS = 200          # closing: as the help window
+FADE_TOP = 0.89        # from here: 0.90-0.99 is frost.glsl's frost band
+
+P, L, I, U = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
+UNMAP_NOTIFY, DESTROY_NOTIFY, MAP_NOTIFY, CONFIGURE_NOTIFY = 18, 17, 19, 22
+SUBSTRUCTURE_NOTIFY = 1 << 19
+IS_VIEWABLE, INPUT_ONLY = 2, 2
+XA_CARDINAL, XA_PIXMAP, XA_WINDOW = 6, 20, 33
+ARGB32, OP_SRC, REPEAT_PAD, CP_REPEAT = 0, 1, 2, 1
+Z_PIXMAP = 2
+
+
+class XWindowAttributes(ctypes.Structure):
+    _fields_ = [("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I), ("depth", I),
+                ("visual", P), ("root", L), ("c_class", I), ("bit_gravity", I), ("win_gravity", I),
+                ("backing_store", I), ("backing_planes", L), ("backing_pixel", L), ("save_under", I),
+                ("colormap", L), ("map_installed", I), ("map_state", I), ("all_event_masks", ctypes.c_long),
+                ("your_event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long),
+                ("override_redirect", I), ("screen", P)]
+
+
+class XConfigureEvent(ctypes.Structure):   # Map, Unmap and DestroyNotify start the same
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P), ("event", L), ("window", L),
+                ("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I),
+                ("above", L), ("override_redirect", I)]
+
+
+class XEvent(ctypes.Union):
+    _fields_ = [("type", I), ("xconfigure", XConfigureEvent), ("pad", ctypes.c_long * 24)]
+
+
+class XClassHint(ctypes.Structure):
+    _fields_ = [("res_name", ctypes.c_char_p), ("res_class", ctypes.c_char_p)]
+
+
+class XImage(ctypes.Structure):   # as far as it is read here
+    _fields_ = [("width", I), ("height", I), ("xoffset", I), ("format", I), ("data", P),
+                ("byte_order", I), ("bitmap_unit", I), ("bitmap_bit_order", I), ("bitmap_pad", I),
+                ("depth", I), ("bytes_per_line", I), ("bits_per_pixel", I)]
+
+
+class XTransform(ctypes.Structure):
+    _fields_ = [("matrix", (I * 3) * 3)]
+
+
+class PictureAttributes(ctypes.Structure):   # only the first field is used (CP_REPEAT)
+    _fields_ = [("repeat", I), ("rest", ctypes.c_long * 16)]
+
+
+x11 = ctypes.CDLL("libX11.so.6")
+xcomposite = ctypes.CDLL("libXcomposite.so.1")
+xrender = ctypes.CDLL("libXrender.so.1")
+for lib, name, res, args in [
+    (x11, "XOpenDisplay", P, [ctypes.c_char_p]),
+    (x11, "XCloseDisplay", I, [P]),
+    (x11, "XDefaultRootWindow", L, [P]),
+    (x11, "XInternAtom", L, [P, ctypes.c_char_p, I]),
+    (x11, "XSelectInput", I, [P, L, ctypes.c_long]),
+    (x11, "XCreateSimpleWindow", L, [P, L, I, I, U, U, U, L, L]),
+    (x11, "XSetSelectionOwner", I, [P, L, L, L]),
+    (x11, "XGetSelectionOwner", L, [P, L]),
+    (x11, "XGetWindowProperty", I, [P, L, L, ctypes.c_long, ctypes.c_long, I, L,
+                                    ctypes.POINTER(L), ctypes.POINTER(I), ctypes.POINTER(L),
+                                    ctypes.POINTER(L), ctypes.POINTER(P)]),
+    (x11, "XChangeProperty", I, [P, L, L, L, I, I, P, I]),
+    (x11, "XDeleteProperty", I, [P, L, L]),
+    (x11, "XFree", I, [P]),
+    (x11, "XQueryTree", I, [P, L, ctypes.POINTER(L), ctypes.POINTER(L), ctypes.POINTER(P), ctypes.POINTER(U)]),
+    (x11, "XGetGeometry", I, [P, L, ctypes.POINTER(L), ctypes.POINTER(I), ctypes.POINTER(I)]
+                             + [ctypes.POINTER(U)] * 4),
+    (x11, "XGetWindowAttributes", I, [P, L, ctypes.POINTER(XWindowAttributes)]),
+    (x11, "XGetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
+    (x11, "XNextEvent", I, [P, ctypes.POINTER(XEvent)]),
+    (x11, "XSync", I, [P, I]),
+    (x11, "XSetErrorHandler", P, [P]),
+    (x11, "XCreatePixmap", L, [P, L, U, U, U]),
+    (x11, "XFreePixmap", I, [P, L]),
+    (x11, "XGetImage", ctypes.POINTER(XImage), [P, L, I, I, U, U, L, I]),
+    (xcomposite, "XCompositeRedirectSubwindows", None, [P, L, I]),
+    (xcomposite, "XCompositeNameWindowPixmap", L, [P, L]),
+    (xrender, "XRenderFindVisualFormat", P, [P, P]),
+    (xrender, "XRenderFindStandardFormat", P, [P, I]),
+    (xrender, "XRenderCreatePicture", L, [P, L, P, L, P]),
+    (xrender, "XRenderFreePicture", None, [P, L]),
+    (xrender, "XRenderSetPictureTransform", None, [P, L, P]),
+    (xrender, "XRenderSetPictureFilter", None, [P, L, ctypes.c_char_p, P, I]),
+    (xrender, "XRenderComposite", None, [P, I, L, L, L] + [I] * 6 + [U, U]),
+]:
+    getattr(lib, name).restype = res
+    getattr(lib, name).argtypes = args
+
+# windows vanish between an event and our request: X errors are expected
+errors = []
+ERROR_HANDLER = ctypes.CFUNCTYPE(I, P, P)(lambda _d, _e: errors.append(1) or 0)
+
+
+class X:
+    def __init__(self):
+        x11.XSetErrorHandler(ctypes.cast(ERROR_HANDLER, P))
+        self.dpy = x11.XOpenDisplay(None)
+        if not self.dpy:
+            sys.exit(f"{NAME}: cannot open the X display")
+        self.root = x11.XDefaultRootWindow(self.dpy)
+        self.thumb = self.atom("_XM_THUMB")
+
+    def atom(self, name):
+        return x11.XInternAtom(self.dpy, name.encode(), 0)
+
+    def failed(self):
+        """Did a request since the last call fail?"""
+        x11.XSync(self.dpy, 0)
+        bad = bool(errors)
+        errors.clear()
+        return bad
+
+    def numbers(self, w, prop, kind):
+        """A property that is a list of 32-bit numbers ([]: not there)."""
+        typ, fmt, n, after, data = L(), I(), L(), L(), P()
+        ok = x11.XGetWindowProperty(self.dpy, w, prop, 0, 4096, 0, kind, ctypes.byref(typ), ctypes.byref(fmt),
+                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
+        out = []
+        if ok == 0 and data and typ.value == kind and fmt.value == 32:
+            out = list(ctypes.cast(data, ctypes.POINTER(L))[:n.value])
+        if data:
+            x11.XFree(data)
+        return out
+
+    def attributes(self, w):
+        a = XWindowAttributes()
+        return a if x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)) else None
+
+    def picture_of(self, w):
+        """The pixmap a window on screen is drawn into, border included, as
+        (pixmap, width, height, picture format); None if there is none."""
+        a = self.attributes(w)
+        if not a or a.map_state != IS_VIEWABLE or a.c_class == INPUT_ONLY:
+            return None
+        self.failed()
+        pixmap = xcomposite.XCompositeNameWindowPixmap(self.dpy, w)
+        if self.failed() or not pixmap:   # hidden meanwhile
+            return None
+        b = 2 * a.border_width
+        return pixmap, a.width + b, a.height + b, xrender.XRenderFindVisualFormat(self.dpy, a.visual)
+
+    def shrink(self, pixmap, width, height, fmt, scale=SCALE):
+        """A new pixmap (32 bits), `scale` times the size: (pixmap, width,
+        height). Halved until less than half is left to go: in one go only
+        every fourth pixel would count, and text turned to dots."""
+        want = max(1, round(width * scale)), max(1, round(height * scale))
+        argb = xrender.XRenderFindStandardFormat(self.dpy, ARGB32)
+        attributes = PictureAttributes(repeat=REPEAT_PAD)   # no see-through edge
+        first, size = pixmap, (width, height)
+        while size != want or pixmap == first:
+            to = tuple(max(w, math.ceil(s / 2)) for w, s in zip(want, size))
+            small = x11.XCreatePixmap(self.dpy, self.root, *to, 32)
+            src = xrender.XRenderCreatePicture(self.dpy, pixmap, fmt, CP_REPEAT, ctypes.byref(attributes))
+            dst = xrender.XRenderCreatePicture(self.dpy, small, argb, 0, None)
+            t = XTransform()
+            for i, ratio in enumerate((size[0] / to[0], size[1] / to[1], 1)):
+                t.matrix[i][i] = round(ratio * 65536)
+            xrender.XRenderSetPictureTransform(self.dpy, src, ctypes.byref(t))
+            xrender.XRenderSetPictureFilter(self.dpy, src, b"bilinear", None, 0)
+            xrender.XRenderComposite(self.dpy, OP_SRC, src, 0, dst, 0, 0, 0, 0, 0, 0, *to)
+            for p in (src, dst):
+                xrender.XRenderFreePicture(self.dpy, p)
+            if pixmap != first:
+                x11.XFreePixmap(self.dpy, pixmap)
+            pixmap, size, fmt = small, to, argb
+        return pixmap, *size
+
+
+# --- watch: the last picture of every hidden window --------------------------
+
+class Watcher(X):
+    def __init__(self):
+        super().__init__()
+        self.pictures = {}   # window on screen -> picture_of
+        self.thumbs = {}     # hidden window -> its miniature's pixmap
+
+    def alone(self):
+        sel = self.atom("_XM_OVERVIEW_WATCHER")
+        if x11.XGetSelectionOwner(self.dpy, sel):
+            return False
+        win = x11.XCreateSimpleWindow(self.dpy, self.root, -10, -10, 1, 1, 0, 0, 0)
+        x11.XSetSelectionOwner(self.dpy, sel, win, 0)
+        return x11.XGetSelectionOwner(self.dpy, sel) == win
+
+    def shown(self, w):
+        """Shown, or another size (X gives it a new pixmap): hold that one."""
+        picture = self.picture_of(w)
+        if not picture:
+            return
+        self.release(w)
+        self.pictures[w] = picture
+        if w in self.thumbs:
+            x11.XDeleteProperty(self.dpy, w, self.thumb)
+            x11.XFreePixmap(self.dpy, self.thumbs.pop(w))
+
+    def hidden(self, w):
+        if w not in self.pictures:
+            return
+        pixmap, width, height = small = self.shrink(*self.pictures[w])
+        self.release(w)
+        if self.failed():
+            return
+        self.thumbs[w] = pixmap
+        x11.XChangeProperty(self.dpy, w, self.thumb, XA_PIXMAP, 32, 0, (L * 3)(*small), 3)
+
+    def release(self, w):
+        if w in self.pictures:
+            x11.XFreePixmap(self.dpy, self.pictures.pop(w)[0])
+
+    def gone(self, w):
+        self.release(w)
+        if w in self.thumbs:
+            x11.XFreePixmap(self.dpy, self.thumbs.pop(w))
+
+    def run(self):
+        if not self.alone():
+            return
+        x11.XSelectInput(self.dpy, self.root, SUBSTRUCTURE_NOTIFY)
+        # X draws every window into a pixmap of its own (0: and still shows
+        # it itself). picom asks for that too; without it, or while it
+        # restarts, there would be no pictures.
+        xcomposite.XCompositeRedirectSubwindows(self.dpy, self.root, 0)
+        for w in children(self):
+            a = self.attributes(w)
+            if a and not a.override_redirect:
+                self.shown(w)
+        ev = XEvent()
+        while True:
+            x11.XSync(self.dpy, 0)
+            x11.XNextEvent(self.dpy, ctypes.byref(ev))
+            c, t = ev.xconfigure, ev.type
+            if t == MAP_NOTIFY:
+                a = self.attributes(c.window)
+                if a and not a.override_redirect:   # menus and pop-ups aren't on a workspace
+                    self.shown(c.window)
+            elif t == CONFIGURE_NOTIFY and c.window in self.pictures:
+                b = 2 * c.border_width
+                if self.pictures[c.window][1:3] != (c.width + b, c.height + b):
+                    self.shown(c.window)
+            elif t == UNMAP_NOTIFY:
+                self.hidden(c.window)
+            elif t == DESTROY_NOTIFY:
+                self.gone(c.window)
+
+
+def children(x):
+    """Every top-level window, the lowest first."""
+    root, parent, kids, n = L(), L(), P(), U()
+    if not x11.XQueryTree(x.dpy, x.root, ctypes.byref(root), ctypes.byref(parent),
+                          ctypes.byref(kids), ctypes.byref(n)) or not kids:
+        return []
+    out = list(ctypes.cast(kids, ctypes.POINTER(L))[:n.value])
+    x11.XFree(kids)
+    return out
+
+
+# --- the pictures as the overview opens (before GTK loads: it has its own
+#     idea of what to do on an X error) ----------------------------------------
+
+def image(x, pixmap, width, height):
+    """A 32-bit pixmap's pixels as a cairo surface; None if it is gone."""
+    import cairo
+    x.failed()
+    got = x11.XGetImage(x.dpy, pixmap, 0, 0, width, height, 0xffffffff, Z_PIXMAP)
+    if x.failed() or not got:
+        return None
+    im = got.contents
+    data = bytearray(ctypes.string_at(im.data, im.bytes_per_line * im.height))
+    return cairo.ImageSurface.create_for_data(data, cairo.FORMAT_ARGB32, width, height, im.bytes_per_line)
+
+
+def program(x, w):
+    """A window's program, for a tile without a picture."""
+    hint = XClassHint()
+    if not x11.XGetClassHint(x.dpy, w, ctypes.byref(hint)):
+        return ""
+    return (hint.res_class or b"").decode(errors="replace").rsplit(".", 1)[-1]
+
+
+def look():
+    """(current workspace, [windows of each: ((x, y, width, height), picture
+    or None, program)], lowest first, the wallpaper or None)"""
+    x = X()
+    current = (x.numbers(x.root, x.atom("_NET_CURRENT_DESKTOP"), XA_CARDINAL) or [0])[0]
+    managed = set(x.numbers(x.root, x.atom("_NET_CLIENT_LIST"), XA_WINDOW))
+    desktop = x.atom("_NET_WM_DESKTOP")
+    spaces = [[] for _ in range(COUNT)]
+    for w in children(x):
+        on = x.numbers(w, desktop, XA_CARDINAL)
+        a = x.attributes(w)
+        if w not in managed or not on or on[0] >= COUNT or not a:   # the hidden drop-down terminal too
+            continue
+        picture = x.picture_of(w)
+        if picture:
+            small = x.shrink(*picture)
+        else:
+            small = x.numbers(w, x.thumb, XA_PIXMAP)
+        b = 2 * a.border_width
+        spaces[on[0]].append(((a.x, a.y, a.width + b, a.height + b),
+                              image(x, *small) if len(small) == 3 else None, program(x, w)))
+    wallpaper = None
+    root = x.numbers(x.root, x.atom("_XROOTPMAP_ID"), XA_PIXMAP)
+    if root:
+        r, gx, gy, w, h, b, depth = L(), I(), I(), U(), U(), U(), U()
+        a = x.attributes(x.root)
+        if (x11.XGetGeometry(x.dpy, root[0], *map(ctypes.byref, (r, gx, gy, w, h, b, depth)))
+                and depth.value == a.depth):
+            fmt = xrender.XRenderFindVisualFormat(x.dpy, a.visual)
+            wallpaper = image(x, *x.shrink(root[0], w.value, h.value, fmt))
+    x11.XCloseDisplay(x.dpy)
+    return min(current, COUNT - 1), spaces, wallpaper
+
+
+def step(selected, key):
+    """The workspace an arrow key goes to: on past the last one to the first,
+    up and down in the same column."""
+    by = {"Left": -1, "Right": 1, "Up": -COLUMNS, "Down": COLUMNS}[key]
+    return (selected + by) % COUNT
+
+
+CSS = b"""
+window  { background: rgba(0, 0, 0, 0.65); border: 2px solid #5e5086; }   /* glass: picom blurs behind */
+label   { font-family: "JetBrainsMono Nerd Font"; color: #999999; font-size: 10pt; }
+"""
+WHITE, GREY, PURPLE, FOCUS = (1, 1, 1), (0.4, 0.4, 0.4), (0.37, 0.31, 0.53), (0.78, 0.47, 0.87)
+GAP, NUMBER = 22, 26   # pixels between two tiles; the number's line above each
+
+
+def glass(win):
+    """See-through, blurred behind, as the help window."""
+    visual = win.get_screen().get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+
+
+def main():
+    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), NAME + ".lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return   # tapped twice while it loads: one is enough
+    current, spaces, wallpaper = look()
+
+    warnings.simplefilter("ignore", DeprecationWarning)   # get_active_window: GTK 3's only way
+    import cairo
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk, Gdk   # Gtk first: Gdk alone would load GTK 4's
+    GLib.set_prgname(NAME)   # WM_CLASS: xmonad centres and floats it, picom blurs behind it
+
+    display = Gdk.Display.get_default()
+    monitors = [display.get_monitor(i).get_geometry() for i in range(display.get_n_monitors())]
+    _, px, py = display.get_default_seat().get_pointer().get_position()
+    g = display.get_monitor_at_point(px, py).get_geometry()
+    tile = round(g.width * SCALE), round(g.height * SCALE)
+
+    def monitor_of(windows):
+        """The monitor a workspace was last on: where its windows are."""
+        for (x, y, w, h), _, _ in windows:
+            for m in monitors:
+                if m.x <= x + w // 2 < m.x + m.width and m.y <= y + h // 2 < m.y + m.height:
+                    return m
+        return g
+
+    def text(cr, s, size, x, y, colour):
+        cr.select_font_face("JetBrainsMono Nerd Font", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(size)
+        cr.set_source_rgb(*colour)
+        cr.move_to(x - cr.text_extents(s).x_advance / 2, y)
+        cr.show_text(s)
+
+    def miniature(windows):
+        surface = cairo.ImageSurface(cairo.FORMAT_RGB24, *tile)
+        cr = cairo.Context(surface)
+        m = monitor_of(windows)
+        cr.scale(tile[0] / m.width, tile[1] / m.height)
+        cr.translate(-m.x, -m.y)
+        if wallpaper:
+            cr.save()
+            cr.scale(1 / SCALE, 1 / SCALE)
+            cr.set_source_surface(wallpaper, 0, 0)
+            cr.get_source().set_extend(cairo.EXTEND_PAD)
+            cr.paint_with_alpha(1 if windows else 0.45)
+            cr.restore()
+        for (x, y, w, h), picture, name in windows:
+            cr.save()
+            cr.rectangle(x, y, w, h)
+            cr.clip()
+            if picture:
+                cr.translate(x, y)
+                cr.scale(w / picture.get_width(), h / picture.get_height())
+                cr.set_source_surface(picture, 0, 0)
+                cr.paint()
+            else:
+                cr.set_source_rgb(0.16, 0.13, 0.23)
+                cr.paint()
+                text(cr, name, 13 / SCALE, x + w / 2, y + h / 2, WHITE)
+            cr.restore()
+        return surface
+
+    tiles = [miniature(windows) for windows in spaces]
+    rows = math.ceil(COUNT / COLUMNS)
+
+    def corner(i):
+        return (GAP + i % COLUMNS * (tile[0] + GAP), i // COLUMNS * (tile[1] + NUMBER + GAP / 2) + NUMBER)
+
+    css = Gtk.CssProvider()
+    css.load_from_data(CSS)
+    Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                             Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    win = Gtk.Window(title="Workspaces")
+    glass(win)
+    win.set_decorated(False)
+    win.set_keep_above(True)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    area = Gtk.DrawingArea()
+    area.set_size_request(COLUMNS * (tile[0] + GAP) + GAP,
+                          int(rows * (tile[1] + NUMBER + GAP / 2)))
+    selected, closing = current, False
+
+    def draw(_w, cr):
+        for i, surface in enumerate(tiles):
+            x, y = corner(i)
+            text(cr, str(i + 1), 15, x + tile[0] / 2, y - 7,
+                 FOCUS if i == selected else WHITE if spaces[i] or i == current else GREY)
+            cr.set_source_surface(surface, x, y)
+            cr.paint()
+            line = 3 if i == selected else 1
+            cr.set_line_width(line)
+            cr.set_source_rgb(*(FOCUS if i == selected else PURPLE))
+            cr.rectangle(x - line / 2, y - line / 2, tile[0] + line, tile[1] + line)
+            cr.stroke()
+        return False
+
+    def at(e):
+        for i in range(COUNT):
+            x, y = corner(i)
+            if x <= e.x < x + tile[0] and y - NUMBER <= e.y < y + tile[1]:
+                return i
+        return None
+
+    def select(i):
+        nonlocal selected
+        if i is not None and i != selected:
+            selected = i
+            area.queue_draw()
+
+    def close(*_):
+        """Glass out, as the help window: even steps, below the frost band."""
+        nonlocal closing
+        if closing:
+            return True
+        closing, start = True, time.monotonic()
+
+        def fade():
+            t = (time.monotonic() - start) * 1000 / FADE_MS
+            if t >= 1 or not win.get_window():
+                Gtk.main_quit()
+                return False
+            win.get_window().set_opacity(FADE_TOP * (1 - t))
+            return True
+        fade()
+        GLib.timeout_add(16, fade)
+        return True
+
+    def go(i):
+        if i == current:
+            close()
+        elif not closing:
+            # xmonad hides this window with the workspace it is on ("unmap");
+            # still here if that one stays in view on another monitor
+            subprocess.run(["xdotool", "set_desktop", str(i)], check=False)
+            GLib.timeout_add(300, close)
+
+    def key(_w, e):
+        name = Gdk.keyval_name(e.keyval).removeprefix("KP_")
+        if name in ("Left", "Right", "Up", "Down"):
+            select(step(selected, name))
+        elif name in ("Return", "Enter", "space"):
+            go(selected)
+        elif name == "Escape":
+            close()
+        return True
+
+    def unfocused(*_):
+        """A click beside it. Not a key grab, which takes the focus for a
+        moment too: asked again a little later."""
+        def check():
+            active = win.get_screen().get_active_window()
+            if active and win.get_window() and active.get_xid() != win.get_window().get_xid():
+                close()
+            return False
+        GLib.timeout_add(100, check)
+
+    area.connect("draw", draw)
+    area.add_events(Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.BUTTON_PRESS_MASK
+                    | Gdk.EventMask.POINTER_MOTION_MASK)
+    area.connect("motion-notify-event", lambda _w, e: select(at(e)))
+    area.connect("button-release-event", lambda _w, e: at(e) is not None and go(at(e)))
+    win.add_events(Gdk.EventMask.PROPERTY_CHANGE_MASK)
+    win.connect("property-notify-event", lambda _w, e: e.atom.name() == "_XM_TOGGLE" and close())   # Super again
+    win.connect("key-press-event", key)
+    win.connect("focus-out-event", unfocused)
+    win.connect("delete-event", close)      # Alt+Shift+C
+    win.connect("unmap-event", Gtk.main_quit)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.pack_start(area, False, False, 8)
+    box.pack_start(Gtk.Label(label="← → ↑ ↓ pick   ·   Enter or a click: go there   ·   Esc or Super: stay here"),
+                   False, False, 6)
+    win.add(box)
+    win.show_all()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["watch"]:
+        Watcher().run()
+    elif not sys.argv[1:]:
+        main()
+    else:
+        sys.exit(f"usage: {NAME} [watch]")

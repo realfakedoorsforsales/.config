@@ -162,6 +162,41 @@ class TestRunner(unittest.TestCase):
         self.assertIn("FAILED in test_b_broken (2 tests", r.stderr)   # both good ones ran
 
 
+    def test_a_second_run_waits_for_the_first(self):
+        """Two at once slowed each other until tests that watch the clock failed."""
+        d = Path(tempfile.mkdtemp(prefix="xm-test-run-"))
+        self.addCleanup(shutil.rmtree, d)
+        shutil.copy2(REPO / "tests/run", d)
+        (d / "test_a.py").write_text(
+            "import time, unittest\nclass A(unittest.TestCase):\n    def test_it(self):\n"
+            f"        with open({str(d / 'log')!r}, 'a') as f:\n"
+            "            print('start', file=f, flush=True)\n            time.sleep(0.5)\n"
+            "            print('end', file=f)\n")
+        env = {**os.environ, "XDG_CACHE_HOME": str(d / "cache")}
+        runs = [subprocess.Popen([str(d / "run")], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                for _ in range(2)]
+        errs = [r.communicate(timeout=60)[1] for r in runs]
+        self.assertEqual([r.returncode for r in runs], [0, 0], errs)
+        self.assertEqual((d / "log").read_text().split(), ["start", "end"] * 2)
+        self.assertEqual(sum("waiting" in e for e in errs), 1, errs)
+
+
+class SandboxEnds(unittest.TestCase):
+    def test_nothing_outlives_it(self):
+        """xmonad's "sleep 2; copyq" ran on after the test: with the stubs
+        gone it started the real CopyQ."""
+        sb = Sandbox()
+        try:
+            sb.run("sh", "-c", "setsid sh -c 'sleep 30; copyq' >/dev/null 2>&1 &")
+            wait_for(lambda: len(sb.left_running()) >= 2, what="the late command")
+            pids = sb.left_running()
+        finally:
+            sb.cleanup()
+        self.assertEqual(sb.left_running(), [])
+        self.assertTrue(pids)
+        self.assertFalse(sb.root.exists())
+
+
 class CleanSignals(unittest.TestCase):
     def test_programs_start_with_the_signals_they_use_unblocked(self):
         """tests/run from a terminal in the Claude app: SIGUSR1 blocked there,
@@ -509,6 +544,128 @@ class Popups(ScriptCase):
         self.assertIn("Bluetooth on", self.popup("xm-bt", "toggle", XM_BT_POWER="no"))
         self.assertIn("Bluetooth off", self.popup("xm-bt", "notify", "off"))
         self.assertIn("Bluetooth on", self.popup("xm-bt", "notify", "on"))
+
+
+PACTL_SINKS = LOG_STUB + r"""case "$*" in
+  get-default-sink) echo alsa.speakers ;;
+  "list sinks") [ -n "$XM_NO_SINKS" ] || printf 'Sink #%s\n\tState: IDLE\n\tName: %s\n\tDescription: %s\n' \
+      1 alsa.speakers 'Laptop speakers' 2 bluez.1 'My Headset' 3 bluez.2 'My Headset' ;;
+  "set-default-sink bluez.2") exit "${XM_FAIL:-0}" ;;
+esac
+"""
+
+
+class SoundOutput(ScriptCase):
+    """xm-volume output (right click on the bar's volume)."""
+    real = ("xm-volume",)
+
+    def pick(self, choice, **env):
+        self.sb.env.update(env)
+        self.sb.stub("wpctl", WPCTL)
+        self.sb.stub("pactl", PACTL_SINKS)
+        self.sb.stub("xm-dmenu", LOG_STUB + f'cat >"$XM_TEST_LOG.menu"\ngrep -m1 -F "{choice}" "$XM_TEST_LOG.menu"\n')
+        self.sb.clear_calls()
+        r = self.sb.run("xm-volume", "output")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return self.sb.calls()
+
+    def test_lists_them_and_switches(self):
+        calls = self.pick("(2)")
+        self.assertEqual(Path(f"{self.sb.log}.menu").read_text().splitlines(),
+                         ["● Laptop speakers", "○ My Headset", "○ My Headset (2)"])
+        self.assertIn("pactl set-default-sink bluez.2", calls)
+        self.assertTrue(calls[-1].startswith("xm-notify output") and "Sound output My Headset" in calls[-1], calls)
+
+    def test_escape_changes_nothing(self):
+        calls = self.pick("no such")
+        self.assertFalse([c for c in calls if "set-default-sink" in c or c.startswith("xm-notify")], calls)
+
+    def test_failures_say_so(self):
+        self.assertIn("Could not switch", self.pick("(2)", XM_FAIL="1")[-1])
+        self.assertIn("No sound output", self.pick("", XM_NO_SINKS="1")[-1])
+
+    def test_a_right_click_on_the_volume_opens_it(self):
+        self.assertIn("<action=`xm-volume output` button=3>", (REPO / "xmonad/xmobar/xmobarrc").read_text())
+
+
+class KeepAwake(ScriptCase):
+    """Alt+Shift+A (test_xmonad.IdleDim: it really stops the dimming)."""
+    real = ("xm-dim",)
+
+    def test_on_and_off_with_pop_ups(self):
+        flag = self.sb.run_dir / "xm-awake"
+        for word, there in (("on", True), ("off", False)):
+            self.sb.clear_calls()
+            self.sb.run("xm-dim", "awake", check=True)
+            self.assertEqual(flag.exists(), there)
+            (note,) = [c for c in self.sb.calls() if c.startswith("xm-notify")]
+            self.assertIn(f"Keep awake {word}", note)
+
+
+NODES = {"renderD128": "nvidia", "renderD129": "amdgpu"}
+
+
+class XSessionRc(ScriptCase):
+    """~/.xsessionrc, sourced by sh as Xsession does at login."""
+
+    def login(self, session="xmonad", providers="", nodes=NODES):
+        for node, driver in nodes.items():
+            (self.sb.root / "drivers" / driver).mkdir(parents=True, exist_ok=True)
+            device = self.sb.root / "sys/class/drm" / node / "device"
+            device.mkdir(parents=True, exist_ok=True)
+            if not (device / "driver").is_symlink():
+                (device / "driver").symlink_to(self.sb.root / "drivers" / driver)
+        self.sb.stub("xrandr", LOG_STUB + f'[ "$1" = --listproviders ] && echo "{providers}"\nexit 0\n')
+        self.sb.stub("dbus-update-activation-environment")
+        self.sb.env.update(DESKTOP_SESSION=session, XDG_CURRENT_DESKTOP="GNOME")
+        self.sb.clear_calls()
+        r = self.sb.run("sh", "-ec", '. "$0"; env', REPO / "config/x11/xsessionrc")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return dict(line.split("=", 1) for line in r.stdout.splitlines() if "=" in line)
+
+    def test_nvidia_mode_shows_its_picture_on_the_panel(self):
+        self.login(providers="Provider 0: id: 0x1b8 name:NVIDIA-0")
+        calls = self.sb.calls()
+        self.assertLess(calls.index("xrandr --setprovideroutputsource modesetting NVIDIA-0"),
+                        calls.index("xrandr --auto"))
+
+    def test_on_demand_leaves_the_outputs_alone(self):
+        self.login(providers="Provider 0: id: 0x54 name:AMD Radeon Graphics @ pci:0000:04:00.0")
+        self.assertEqual([c for c in self.sb.calls() if c.startswith("xrandr")], ["xrandr --listproviders"])
+
+    def test_video_goes_to_the_amd_card_whatever_its_number(self):
+        env = self.login()
+        self.assertEqual(env["MOZ_DRM_DEVICE"], "/dev/dri/renderD129")
+        self.assertEqual(env["LIBVA_DRIVER_NAME"], "radeonsi")
+        self.assertTrue(env["__EGL_VENDOR_LIBRARY_FILENAMES"].endswith("50_mesa.json"))
+
+    def test_without_an_amd_card_nothing_is_forced(self):
+        env = self.login(nodes={"renderD128": "nvidia"})
+        self.assertNotIn("MOZ_DRM_DEVICE", env)
+        self.assertNotIn("LIBVA_DRIVER_NAME", env)
+
+    def test_only_the_xmonad_session_is_renamed(self):
+        self.assertEqual(self.login()["XDG_CURRENT_DESKTOP"], "xmonad")
+        self.assertEqual(self.login(session="ubuntu-xorg")["XDG_CURRENT_DESKTOP"], "GNOME")
+
+
+class MonitorPlugged(ScriptCase):
+    """xm-xwatch hears of a monitor change from X and runs xm-display plugged."""
+    real = ("xm-xwatch",)
+
+    def test_x_reports_a_change(self):
+        x = Xvfb(self.sb)
+        self.addCleanup(x.stop)
+        runs = lambda: self.sb.calls().count("xm-display plugged")
+        proc = self.sb.popen("xm-xwatch")
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        wait_for(lambda: runs() == 1, what="the look at the start")
+        time.sleep(0.5)
+        self.assertEqual(runs(), 1)
+        x._run("xrandr", "--output", "screen", "--off")
+        wait_for(lambda: runs() >= 2, what="the change")
+        self.assertIsNone(proc.poll())
 
 
 class PowerProfile(ScriptCase):
@@ -1215,6 +1372,61 @@ class InstallScript(ScriptCase):
         self.assertFalse((self.sb.home / ".config/xmonad/bin").exists(), "the scripts went into xmonad's folder")
         self.assertFalse((self.sb.home / ".config/xmonad/xmobar").exists())
         self.assertIn("xmonad --recompile", self.sb.calls())
+
+    def test_your_own_different_file_is_kept_beside_it(self):
+        mine = self.sb.home / ".config/dunst"
+        mine.mkdir(parents=True)
+        (mine / "dunstrc").write_text("mine\n")
+        (self.sb.home / ".Xresources").write_text("mine too\n")
+        self.install()
+        (kept,) = (self.sb.home / ".config").glob("dunst.bak-*")
+        self.assertEqual((kept / "dunstrc").read_text(), "mine\n")
+        (kept,) = self.sb.home.glob(".Xresources.bak-*")
+        self.assertEqual(kept.read_text(), "mine too\n")
+        self.install()   # its own copies are replaced without another backup
+        self.assertEqual(len(list(self.sb.home.rglob("*.bak-*"))), 2)
+
+    def test_a_failed_build_stops_it(self):
+        """It said "Done": the next login would have been a black screen."""
+        self.sb.stub("xmonad", LOG_STUB + "exit 1\n")
+        r = self.sb.run("bash", self.repo / "install.sh", "--no-apt", timeout=60)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("did not build", r.stderr)
+        self.assertNotIn("Done.", r.stdout)
+
+    def check(self):
+        return self.sb.run("bash", self.repo / "install.sh", "--check", timeout=60)
+
+    def test_check_names_what_differs_and_changes_nothing(self):
+        self.install()
+        gone, changed = self.sb.home / ".local/bin/xm-kbd", self.sb.home / ".config/dunst/dunstrc"
+        gone.unlink()
+        changed.write_text("edited in place\n")
+        self.sb.env["XM_TEST_RUNNING"] = "xm-events dunst"
+        self.sb.clear_calls()
+        r = self.check()
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertIn(f"missing: {gone}\n", r.stdout)
+        self.assertIn(f"differs: {self.sb.home}/.config/dunst\n", r.stdout)
+        self.assertNotIn("xm-volume", r.stdout)
+        self.assertIn("not running: xm-loading", r.stdout)
+        self.assertNotIn("not running: dunst", r.stdout)
+        self.assertFalse(gone.exists())
+        self.assertEqual(changed.read_text(), "edited in place\n")
+        self.assertEqual({c.split()[0] for c in self.sb.calls()}, {"pgrep"}, "it ran something else")
+
+    def test_check_knows_every_program_xmonad_keeps_running(self):
+        started = set(re.findall(r'spawn(?:Once)? "(xm-(?:events|loading|overview|gestures|wifi-agent))\b',
+                                 (REPO / "xmonad/xmonad.hs").read_text()))
+        self.assertEqual(len(started), 5)
+        self.install()
+        for p in started:
+            self.assertIn(f"not running: {p}\n", self.check().stdout)
+
+    def test_an_unknown_option_installs_nothing(self):
+        r = self.sb.run("bash", self.repo / "install.sh", "--chek")
+        self.assertEqual(r.returncode, 2)
+        self.assertFalse((self.sb.home / ".local/bin").exists())
 
     def test_a_script_gone_from_the_repo_is_removed(self):
         self.install()

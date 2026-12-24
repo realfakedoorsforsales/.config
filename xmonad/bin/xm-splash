@@ -10,10 +10,11 @@ out of focus.
                              is up, except the bar and tray: they wait for
                              it to leave (LOCK), then open frosted over the
                              desktop, as at every Alt+B;
-                             MIN_S at least, MAX_S at most. The logo isn't
-                             on the login screen: it comes up out of the
-                             picture (LOGO_IN_S), then the whole screen
-                             fades out: the desktop comes into focus.
+                             until the logo is drawn at least, MAX_S at
+                             most. The logo isn't on the login screen: it
+                             is drawn on the picture (LOGO_IN_S), then the
+                             whole screen fades out: the desktop comes into
+                             focus.
                              Its picture is drawn on the root window first,
                              before GTK loads (~0.1 s after start), and
                              comes up out of the black X starts with
@@ -28,8 +29,8 @@ out of focus.
                              (blurred like the lock, xm-lock-image), with the
                              logo and what is happening ("Shutting down"),
                              then ACTION runs. Once it is under way the
-                             logo dims into the picture (LOGO_OUT_S), the
-                             way the screen goes dark. Logging out, the
+                             logo is undrawn (LOGO_OUT_S), the drawing
+                             played backwards. Logging out, the
                              programs close under it first, then xmonad
                              exits and GDM takes over; the picture is the
                              root background by then, so nothing else shows
@@ -39,17 +40,22 @@ out of focus.
   xm-splash pending          what the welcome screen still waits for, one per
                              line (nothing: it would leave now)
 
+EXPERIMENTAL: the logo's drawing (draw_logo_part). A pen of light traces each
+shape's outline, one shape after the other, and its purple washes in behind;
+backwards, the purple drains and the pen takes the outline back.
+
 Both cover every monitor, above every window. Override-redirect, like the
 lock: xmonad, xm-loading and picom's frost leave them alone, and they fade
 instead of frost and puff (they are a blur over the whole screen
 themselves). A fade draws the window see-through (ARGB) rather than
 setting its opacity, which frost.glsl would read as frost between 0.90 and
-0.99. Without a compositor they appear and go at once; the logo still
-fades (it is blended into the opaque picture, not see-through).
+0.99. Without a compositor they appear and go at once; the logo is still
+drawn and undrawn (on the opaque picture, not see-through).
 """
 import ctypes
 import fcntl
 import io
+import math
 import os
 import re
 import shutil
@@ -59,18 +65,19 @@ import sys
 import time
 from pathlib import Path
 
-MIN_S = 1.0         # welcome: shown at least this long (no blink)
 MAX_S = float(os.environ.get("XM_SPLASH_MAX", "15"))   # at most: something didn't start
 SETTLE_S = 0.4      # after the last program is up: its first drawing, picom's first frame
 UNDIM_S = 0.3       # welcome: the picture comes up out of the black
 FADE_OUT_S = 0.4    # welcome leaving
 FADE_IN_S = 0.3     # goodbye coming
-LOGO_IN_S = 0.4     # welcome: the logo comes up out of the login screen's picture
-LOGO_OUT_S = 0.8    # goodbye: the logo dims away (the session is killed ~1 s on)
+LOGO_IN_S = 1.2     # welcome: the logo is drawn; the screen stays at least this long
+LOGO_OUT_S = 0.8    # goodbye: the logo is undrawn (the session is killed ~1 s on)
 CLOSE_S = 5.0       # logout: programs get this long to close, then are killed
 QUIT_S = 3.0        # logout: and xmonad this long to exit when asked
 STUCK_S = 60        # goodbye: the action worked, yet the session is still here
 LOCK = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "xm-splash.lock"   # held by the welcome screen while it is up
+RAISES = 20         # back on top at most this often in RAISES_S, then a rest as long
+RAISES_S = 0.1
 LOGO_WIDTH = 0.2    # of the primary monitor's width (384 px at 1920)
 LOGIN_IMAGE = Path(os.environ.get("XM_LOGIN_DIR", "/var/lib/xm-login")) / "background.png"
 FREE_LATE = 0.5     # our root picture outlives its use (xmobar dies reading a freed one)
@@ -84,6 +91,11 @@ LOGO = [
                           [(11 + 2 / 3, 5.5), (10 + 1 / 3, 3.5), (17, 3.5), (17, 5.5)]]),
 ]
 LOGO_SIZE = (17, 12)
+# Its drawing, 0 (nothing) to 1 (the logo): when each of LOGO's shapes, in
+# order, has its outline traced and its purple washed in
+LOGO_TRACE = [(0.0, 0.42), (0.14, 0.66), (0.46, 0.74), (0.54, 0.82)]
+LOGO_WASH = [(0.34, 0.68), (0.54, 0.88), (0.68, 0.92), (0.76, 1.0)]
+PEN = 0.12          # the outline's width, in the logo's units
 
 # goodbye: the session menu's entry (xm-session), what the screen says, what runs
 ACTIONS = {
@@ -613,9 +625,77 @@ def draw_logo(cr, box):
     cr.restore()
 
 
+def trace(cr, pts, part):
+    """Adds the first part (0 to 1) of the closed outline pts to cr's path;
+    returns where it ends."""
+    sides = list(zip(pts, pts[1:] + pts[:1]))
+    left = part * sum(math.dist(a, b) for a, b in sides)
+    cr.move_to(*pts[0])
+    for a, b in sides:
+        side = math.dist(a, b)
+        if left < side:
+            a = (a[0] + (b[0] - a[0]) * left / side, a[1] + (b[1] - a[1]) * left / side)
+            cr.line_to(*a)
+            return a
+        cr.line_to(*b)
+        left -= side
+    cr.close_path()
+    return pts[0]
+
+
+def draw_logo_part(cr, box, logo):
+    """The logo partly drawn: logo from 0 (nothing) to 1 (draw_logo's).
+    Only this number says how it looks, so going down undraws it."""
+    import cairo
+    if logo <= 0:
+        return
+    if logo >= 1:
+        draw_logo(cr, box)
+        return
+
+    def within(span):
+        return min(1.0, max(0.0, (logo - span[0]) / (span[1] - span[0])))
+
+    left, top, lw, lh = box
+    cr.save()
+    cr.translate(left, top)
+    cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
+    cr.set_line_width(PEN)
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    shapes = [([c / 255 for c in rgb], pts) for rgb, group in LOGO for pts in group]
+    for (rgb, pts), trace_span, wash_span in zip(shapes, LOGO_TRACE, LOGO_WASH):
+        traced, washed = within(trace_span), within(wash_span)
+        if traced <= 0:
+            continue
+        if washed > 0:   # left to right, with a soft edge
+            xs = [x for x, _ in pts]
+            soft = (max(xs) - min(xs)) * 0.6
+            edge = min(xs) + (max(xs) - min(xs) + soft) * washed
+            wash = cairo.LinearGradient(edge - soft, 0, edge, 0)
+            wash.add_color_stop_rgba(0, *rgb, 1)
+            wash.add_color_stop_rgba(1, *rgb, 0)
+            trace(cr, pts, 1.0)
+            cr.set_source(wash)
+            cr.fill()
+        x, y = trace(cr, pts, traced)
+        cr.set_source_rgba(*[c + (1 - c) * 0.55 for c in rgb], 1 - washed)   # gone once it is filled
+        cr.stroke()
+        glow = min(1.0, traced * 10, (1 - traced) * 10)   # the pen's tip
+        if glow > 0:
+            tip = cairo.RadialGradient(x, y, 0, x, y, PEN * 5)
+            tip.add_color_stop_rgba(0, 1, 1, 1, glow)
+            tip.add_color_stop_rgba(0.25, 1, 0.9, 1, glow * 0.5)
+            tip.add_color_stop_rgba(1, 0.8, 0.6, 1, 0)
+            cr.set_source(tip)
+            cr.arc(x, y, PEN * 5, 0, 2 * math.pi)
+            cr.fill()
+    cr.restore()
+
+
 def add_logo(bare, primary, caption=None):
     """bare (render_picture's without the logo) with it: a copy, and the
-    logo's box in whole pixels (x, y, w, h), all a fade has to redraw."""
+    logo's box (x, y, w, h)."""
     import cairo
     w, h = bare.get_width(), bare.get_height()
     surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
@@ -624,30 +704,24 @@ def add_logo(bare, primary, caption=None):
     cr.paint()
     box = place(cr, (w, h), primary, caption)[0]
     draw_logo(cr, box)
-    x0, y0 = int(box[0]) - 1, int(box[1]) - 1   # antialiasing's pixel around it
-    return surf, (x0, y0, int(box[0] + box[2]) + 2 - x0, int(box[1] + box[3]) + 2 - y0)
+    return surf, box
 
 
 def blend(cr, bare, full, box, alpha, logo):
-    """The window's picture: bare and full (render_picture's without and
-    with the logo, opaque) mixed by logo (0 none, 1 all) inside box, all of
-    it at alpha (0 clear, 1 shown) on cr, which is clear."""
+    """The window's picture: bare or full (render_picture's without and
+    with the logo, opaque), or bare with the logo partly drawn in box (0
+    none, 1 all), all of it at alpha (0 clear, 1 shown) on cr, which is
+    clear."""
     import cairo
     cr.save()
     cr.set_operator(cairo.OPERATOR_OVER)
-    group = alpha < 1 and 0 < logo < 1   # see-through and mid-fade: one blend, not two
+    group = alpha < 1 and 0 < logo < 1   # see-through and half drawn: one blend, not two
     if group:
         cr.push_group()
-    a = 1.0 if group else alpha
     cr.set_source_surface(full if logo >= 1 else bare, 0, 0)
-    cr.paint_with_alpha(a)
+    cr.paint_with_alpha(1.0 if group else alpha)
     if 0 < logo < 1:
-        cr.save()
-        cr.rectangle(*box)
-        cr.clip()
-        cr.set_source_surface(full, 0, 0)
-        cr.paint_with_alpha(a * logo)
-        cr.restore()
+        draw_logo_part(cr, box, logo)
     if group:
         cr.pop_group_to_source()
         cr.paint_with_alpha(alpha)
@@ -658,8 +732,8 @@ def blend(cr, bare, full, box, alpha, logo):
 
 def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
     """image: load_image's. frame: the picture without the logo, if already
-    drawn; on_picture gets it whenever it is drawn again. logo: how much of
-    the logo shows (0 to 1) at first."""
+    drawn; on_picture gets it whenever it is drawn again. logo: how far the
+    logo is drawn (0 to 1) at first."""
     import cairo
     import gi
     gi.require_version("Gtk", "3.0")
@@ -690,6 +764,7 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
             if frame is not None and (frame.get_width(), frame.get_height()) == self.size:
                 self.bare = frame
             self.x = X()
+            self.raises, self.resting = [], False
             GLib.io_add_watch(self.x.watch_stacking(), GLib.PRIORITY_HIGH, GLib.IO_IN, self.stacking)
 
         def composited(self):
@@ -709,9 +784,30 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
             # before picom's next frame (every 0.1 s, they flashed)
             win = self.win.get_window()
             if self.x.others_moved(GdkX11.X11Window.get_xid(win) if win else 0) and win:
-                win.raise_()
-                win.get_display().flush()
+                self.to_the_top(win)
             return True
+
+        def to_the_top(self, win):
+            # Two of these screens (log out pressed twice) raise themselves
+            # over each other, before any drawing. With frames as light as the
+            # logo's that never ended, and neither got to its action: a rest
+            # now and then leaves time for both.
+            if self.resting:
+                return
+            now = time.monotonic()
+            self.raises = [t for t in self.raises if now - t < RAISES_S] + [now]
+            if len(self.raises) > RAISES:
+                self.resting = True
+                GLib.timeout_add(int(RAISES_S * 1000), self.rested)
+                return
+            win.raise_()
+            win.get_display().flush()
+
+        def rested(self):
+            self.resting = False
+            if self.win.get_window():
+                self.to_the_top(self.win.get_window())
+            return False
 
         def monitors(self):
             d = self.win.get_display()
@@ -720,8 +816,8 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
             return [m.get_geometry() for m in ms], primary.get_geometry() if primary else None
 
         def picture(self):
-            """The picture without and with the logo, drawn once: each fade
-            frame only blends them."""
+            """The picture without and with the logo, made once: a fade's
+            frames only blend them, the logo's drawing goes on the first."""
             if self.frame is None:
                 monitors, primary = self.monitors()
                 primary = (primary.x, primary.y, primary.width, primary.height) if primary else None
@@ -760,10 +856,10 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
                 return
             self.animate("alpha", to, seconds, done, lambda t: 1 - (1 - t) ** 2)
 
-        def fade_logo(self, to, seconds, done=None):
-            """The logo alone to `to` (0 gone into the picture, 1 shown),
-            smooth at both ends; with or without a compositor (the picture
-            stays opaque)."""
+        def sketch_logo(self, to, seconds, done=None):
+            """Draws the logo (to 1) or undraws it (to 0), smooth at both
+            ends and the same either way; with or without a compositor (the
+            picture stays opaque)."""
             self.animate("logo", to, seconds, done or (lambda: None),
                          lambda t: t * t * (3 - 2 * t))
 
@@ -776,7 +872,13 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
                 t0 = now if t0 is None else t0
                 t = min(1.0, (now - t0) / seconds)
                 setattr(self, attr, start + (to - start) * ease(t))
-                widget.queue_draw()
+                if attr == "logo" and self.frame is not None:   # not the whole screen each frame
+                    left, top, w, h = self.box
+                    pad = math.ceil(PEN * 5 * w / LOGO_SIZE[0]) + 1   # the pen's glow
+                    widget.queue_draw_area(int(left) - pad, int(top) - pad,
+                                           math.ceil(w) + 2 * pad + 1, math.ceil(h) + 2 * pad + 1)
+                else:
+                    widget.queue_draw()
                 if t >= 1:
                     GLib.idle_add(done)
                     return False
@@ -817,7 +919,7 @@ def welcome():
     def up():
         nonlocal logo_up
         logo_up = True
-    splash.fade_logo(1.0, LOGO_IN_S, up)
+    splash.sketch_logo(1.0, LOGO_IN_S, up)
 
     def check():
         nonlocal ready, given_back
@@ -831,9 +933,9 @@ def welcome():
             ready = None
         elif ready is None:
             ready = now
-        if not logo_up and now - t0 < MAX_S:   # not gone while it still comes up
+        if not logo_up and now - t0 < MAX_S:   # not gone while it is still drawn
             return True
-        if (ready is not None and now - ready >= SETTLE_S and now - t0 >= MIN_S) or now - t0 >= MAX_S:
+        if (ready is not None and now - ready >= SETTLE_S) or now - t0 >= MAX_S:
             given_back = x.take_root_picture_back()
             splash.fade(0.0, FADE_OUT_S, Gtk.main_quit)
             return False
@@ -878,7 +980,7 @@ def goodbye(action):
 
     def under_way():
         splash.x.root_background(splash.bare)
-        splash.fade_logo(0.0, LOGO_OUT_S)
+        splash.sketch_logo(0.0, LOGO_OUT_S)
         GLib.timeout_add_seconds(STUCK_S, stuck)
 
     def log_out(xmonad, programs):

@@ -24,6 +24,8 @@
 # Edit here in ~/dev/.config, then run again to update the copies.
 #   ./install.sh            packages + copy + recompile
 #   ./install.sh --no-apt   copy + recompile only
+#   ./install.sh --check    only say which installed files differ from this folder
+#                           and which of the session's programs aren't running
 set -euo pipefail
 
 src=$(cd "$(dirname "$0")" && pwd)
@@ -46,6 +48,72 @@ packages=(
   python3-pil                         # wallpaper fade, lock and login images (xm-wallpaper-fade, xm-lock-image, xm-login-image)
   xvfb shellcheck python3-pyflakes    # tests/run: a hidden X screen, script checks (bash, Python)
 )
+
+# Every copied file or folder: from (in the repo), to.
+copies() {
+  local d f
+  printf '%s\t%s\n' \
+    "$src/xmonad/xmonad.hs" ~/.config/xmonad/xmonad.hs \
+    "$src/xmonad/build" ~/.config/xmonad/build \
+    "$src/xmonad/xmobar" ~/.config/xmobar \
+    "$cfg/autostart/picom.desktop" ~/.config/autostart/picom.desktop \
+    "$cfg/gtk-3.0/settings.ini" ~/.config/gtk-3.0/settings.ini \
+    "$cfg/gtk-4.0/settings.ini" ~/.config/gtk-4.0/settings.ini \
+    "$cfg/autorandr/postswitch" ~/.config/autorandr/postswitch \
+    "$cfg/x11/Xresources" ~/.Xresources \
+    "$cfg/x11/xsessionrc" ~/.xsessionrc \
+    "$cfg/x11/xinputrc" ~/.xinputrc \
+    "$cfg/terminator/config" ~/.config/terminator/config \
+    "$cfg/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf \
+    "$cfg/x11/cursor-index.theme" ~/.icons/default/index.theme
+  for d in dunst picom gammastep; do printf '%s\t%s\n' "$cfg/$d" ~/.config/"$d"; done
+  for f in "$src"/xmonad/bin/xm-*; do printf '%s\t%s\n' "$f" ~/.local/bin/"${f##*/}"; done
+}
+
+# The system files (the sudo part above), for --check.
+system_copies() {
+  local f
+  for f in "$cfg"/system/xorg.conf.d/*.conf; do printf '%s\t%s\n' "$f" "/etc/X11/xorg.conf.d/${f##*/}"; done
+  for f in "$cfg"/system/upower/*.conf; do printf '%s\t%s\n' "$f" "/etc/UPower/UPower.conf.d/${f##*/}"; done
+  printf '%s\t%s\n' \
+    "$cfg/system/dracut/xm-amdgpu.conf" /etc/dracut.conf.d/xm-amdgpu.conf \
+    "$cfg/system/gdm/xm-login-screen" /etc/gdm3/xm-login-screen.dconf \
+    "$cfg/system/gdm/xm-login-logo.png" /etc/gdm3/xm-login-logo.png \
+    "$cfg/system/sbin/xm-netwatch-feed" /usr/local/sbin/xm-netwatch-feed
+}
+
+# --check: what differs from this repo, and what should be running and isn't.
+# Changes nothing. Exits 1 if it found something.
+check() {
+  local from to found=0 p
+  echo ":: installed files (./install.sh --no-apt copies them again)"
+  while IFS=$'\t' read -r from to; do
+    if [[ ! -e $to ]]; then echo "   missing: $to"
+    elif ! diff -rq "$from" "$to" >/dev/null 2>&1; then echo "   differs: $to"
+    else continue; fi
+    found=1
+  done < <(copies)
+  echo ":: system files (./install.sh copies them, with sudo)"
+  while IFS=$'\t' read -r from to; do
+    if [[ ! -e $to ]]; then echo "   missing: $to"
+    elif ! cmp -s "$from" "$to"; then echo "   differs: $to"
+    else continue; fi
+    found=1
+  done < <(system_copies)
+  echo ":: programs xmonad starts (Alt+Q or a new login brings them back)"
+  for p in xm-events xm-xwatch xm-loading xm-overview xm-gestures xm-wifi-agent \
+           picom dunst xss-lock xmobar trayer copyq udiskie; do
+    if ! pgrep -xu "$EUID" "$p" >/dev/null; then echo "   not running: $p"; found=1; fi
+  done
+  if ((found)); then return 1; fi
+  echo "All as in the repo, version $(cat "$src/VERSION")."
+}
+
+case ${1:-} in
+  ''|--no-apt) ;;
+  --check) check; exit ;;
+  *) echo "usage: ./install.sh [--no-apt | --check]" >&2; exit 2 ;;
+esac
 
 if [[ ${1:-} != --no-apt ]]; then
   echo ":: installing packages"
@@ -178,29 +246,10 @@ echo ":: copying"
 mkdir -p ~/.config ~/.local/bin
 chmod +x "$src"/xmonad/bin/xm-* "$src/xmonad/build"
 chmod +x "$cfg/autorandr/postswitch"
-mkdir -p ~/.config/xmonad
-put "$src/xmonad/xmonad.hs" ~/.config/xmonad/xmonad.hs
-put "$src/xmonad/build"     ~/.config/xmonad/build
-put "$src/xmonad/xmobar"    ~/.config/xmobar
-for d in dunst picom gammastep; do
-  put "$cfg/$d" ~/.config/"$d"
-done
-mkdir -p ~/.config/gtk-3.0 ~/.config/gtk-4.0 ~/.config/autorandr ~/.config/autostart ~/.icons/default
-put "$cfg/autostart/picom.desktop" ~/.config/autostart/picom.desktop
-put "$cfg/gtk-3.0/settings.ini"   ~/.config/gtk-3.0/settings.ini
-put "$cfg/gtk-4.0/settings.ini"   ~/.config/gtk-4.0/settings.ini
-put "$cfg/autorandr/postswitch"   ~/.config/autorandr/postswitch
-put "$cfg/x11/Xresources"         ~/.Xresources
-put "$cfg/x11/xsessionrc"         ~/.xsessionrc
-put "$cfg/x11/xinputrc"          ~/.xinputrc
-mkdir -p ~/.config/terminator
-put "$cfg/terminator/config" ~/.config/terminator/config
-mkdir -p ~/.config/xdg-desktop-portal
-put "$cfg/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf
-put "$cfg/x11/cursor-index.theme" ~/.icons/default/index.theme
-for f in "$src"/xmonad/bin/xm-*; do
-  put "$f" ~/.local/bin/"$(basename "$f")"
-done
+while IFS=$'\t' read -r from to; do
+  mkdir -p "$(dirname "$to")"
+  put "$from" "$to"
+done < <(copies)
 # scripts this script put there before and the repo no longer has (xm-keys)
 while read -r path; do
   if [[ $path == "$HOME"/.local/bin/xm-* && ! -e $src/xmonad/bin/${path##*/} ]]; then

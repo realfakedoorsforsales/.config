@@ -566,10 +566,10 @@ class NetPanel(unittest.TestCase):
     def test_toggle_code_is_the_same_in_both_windows(self):
         self.assertEqual(toggle_part("xm-keys-hold"), toggle_part("xm-netwatch"))
 
-    def test_both_windows_are_glass(self):
+    def test_all_three_windows_are_glass(self):
         conf = text("config/picom/picom.conf")
         exclude = re.search(r'\{ match = "(.*?)"; blur-background = false; \}', conf).group(1)
-        for script in ("xm-keys-hold", "xm-netwatch"):
+        for script in ("xm-keys-hold", "xm-netwatch", "xm-overview"):
             with self.subTest(script=script):
                 src = text(f"xmonad/bin/{script}")
                 name = re.search(r'^NAME = "([^"]+)"', src, re.M).group(1)

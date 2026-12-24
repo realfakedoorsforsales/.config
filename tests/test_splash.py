@@ -161,7 +161,7 @@ class Splash(SplashCase):
         p.wait()
         self.assertFalse(held())
 
-    def test_welcome_logo_comes_up_out_of_the_login_picture(self):
+    def test_welcome_logo_is_drawn_on_the_login_picture(self):
         """The login screen has no Haskell logo: the root picture (what is
         on screen before the window) hasn't either, the window brings it."""
         from PIL import Image
@@ -263,14 +263,14 @@ class Splash(SplashCase):
         wait_for(lambda: " ".join(cmd) in self.sb.calls(), 5, what=" ".join(cmd))
         return at
 
-    def test_goodbye_dims_the_logo(self):
+    def test_goodbye_undraws_the_logo(self):
         for action in ("logout", "reboot", "poweroff"):
             with self.subTest(action=action):
                 self.stop_all()
                 self.procs.clear()
                 wait_for(lambda: self.splash_window() is None, 5, what="the last one gone")
                 at = self.goodbye_on_green(action)
-                wait_for(lambda: self.x.pixel(*at) == GREEN, 3, what="the logo dimmed into the picture")
+                wait_for(lambda: self.x.pixel(*at) == GREEN, 3, what="the logo undrawn")
                 self.assertTrue(self.splash_window(), "the screen itself stays")
 
     def test_goodbye_each_action(self):
@@ -279,6 +279,20 @@ class Splash(SplashCase):
                 self.sb.clear_calls()
                 self.start("xm-splash", "goodbye", action, XDG_SESSION_ID="7")
                 wait_for(lambda: call in self.sb.calls(), 10, what=call)
+
+    def test_two_goodbye_screens_both_get_to_their_action(self):
+        """Log out pressed twice: each raised itself over the other without
+        end, thousands of times, and neither drew or did anything (once the
+        logo's frames redrew only its own area)."""
+        for _ in range(3):   # it took hold about every third time
+            self.sb.clear_calls()
+            for action in ("reboot", "poweroff"):
+                self.start("xm-splash", "goodbye", action)
+            for action in ("reboot", "poweroff"):
+                wait_for(lambda: f"systemctl {action}" in self.sb.calls(), 4, what=action)
+            for p in self.procs[-2:]:
+                p.kill()
+                p.wait()
 
     def program(self, name, body=STAYS_UP, **env):
         """A running program of this session (or, by env, of another)."""
@@ -410,18 +424,26 @@ class SplashTiming(SplashCase):
         """The bar, a pop-up and the tray showed over it for up to 0.1 s."""
         self.start("xm-splash", "welcome", XM_SPLASH_MAX="12")
         wait_for(self.splash_window, 10, what="the welcome screen")
-        time.sleep(0.5)
-        for n in range(8):   # at 0.1 s a look, 8 in a row under 0.04 s are luck once in 1500
+        time.sleep(load_splash().LOGO_IN_S + 0.2)   # the logo drawn: its frames can add one to a look
+        # A look at the screen takes ~30 ms itself, so looks are counted, not
+        # time (a limit of 40 ms failed half the runs): covered at once, the
+        # second look at the latest finds it covered (7 of 8: one may be late
+        # on a busy machine); looked after every 0.1 s that is luck once in 250.
+        looks = []
+        for n in range(8):
             w = Window(self.x, cls="Dunst", popup=True, colour="ff0000")
             self.addCleanup(w.close)
-            shown = time.monotonic()
-            wait_for(lambda: self.x.pixel(110, 110) != (255, 0, 0), 1, 0.002, what="covered")
-            self.assertLess(time.monotonic() - shown, 0.04)
+            seen = 0
+            while self.x.pixel(110, 110) == (255, 0, 0):
+                seen += 1
+                self.assertLess(seen, 10, "never covered")
+            looks.append(seen)
             time.sleep(0.013 * n)
+        self.assertGreaterEqual(sum(n <= 1 for n in looks), 7, f"looks that still showed it: {looks}")
 
 
 class Picture(unittest.TestCase):
-    """The logo's fade: the picture without and with it, mixed."""
+    """The logo's drawing on the picture, and the fades around it."""
 
     def setUp(self):
         import cairo
@@ -429,7 +451,7 @@ class Picture(unittest.TestCase):
         self.bare = self.mod.render_picture((340, 240), [], None, None, logo=False)
         self.full, self.box = self.mod.add_logo(self.bare, None)
         x, y, w, h = self.box
-        self.at = (x + 1 + round(9 * (w - 3) / 17), y + 1 + round(5 * (h - 3) / 12))
+        self.at = (round(x + 9 * w / 17), round(y + 5 * h / 12))
 
     def pixel(self, surf, at):
         surf.flush()
@@ -446,20 +468,48 @@ class Picture(unittest.TestCase):
         self.assertEqual(self.pixel(self.full, self.at)[:3], LOGO_PURPLE)
         self.assertEqual(self.pixel(self.full, (5, 5)), self.pixel(self.bare, (5, 5)))
 
-    def test_logo_mixes_in(self):
-        bg = self.pixel(self.bare, self.at)
-        for logo in (0.0, 0.5, 1.0):
-            with self.subTest(logo=logo):
-                got = self.pixel(self.drawn(1.0, logo), self.at)
-                want = [round(b + (l - b) * logo) for b, l in zip(bg[:3], LOGO_PURPLE)]
-                for g, w in zip(got[:3], want):
-                    self.assertLessEqual(abs(g - w), 1, (got, want))
-                self.assertEqual(got[3], 255)
+    def picture_bytes(self, logo):
+        """The picture's bytes with the logo drawn that far."""
+        out = self.drawn(1.0, logo)
+        out.flush()
+        return bytes(out.get_data())
 
-    def test_see_through_mid_fade_is_one_blend(self):
-        """Half shown, logo half in: half the mix, not the logo laid twice."""
-        got = self.pixel(self.drawn(0.5, 0.5), self.at)
-        mix = self.pixel(self.drawn(1.0, 0.5), self.at)
+    def test_logo_is_drawn_outline_first_then_filled(self):
+        bg = self.pixel(self.bare, self.at)[:3]
+        left, top, w, h = self.box
+        edge = (round(left + 6 * w / 17), round(top + 3 * h / 12))   # on the lambda's outline, (6, 3)
+        self.assertEqual(self.pixel(self.drawn(1.0, 0.5), self.at)[:3], bg, "filled before its outline")
+        near = [self.pixel(self.drawn(1.0, 0.5), (edge[0] + d, edge[1]))[:3] for d in (-1, 0, 1)]
+        self.assertGreater(max(sum(c) for c in near), sum(LOGO_PURPLE), "no light outline")
+        got = self.pixel(self.drawn(1.0, 0.95), self.at)
+        for g, w in zip(got[:3], LOGO_PURPLE):
+            self.assertLessEqual(abs(g - w), 1, got)
+        self.assertEqual(got[3], 255)
+
+    def test_drawing_starts_from_nothing_and_ends_in_the_logo(self):
+        """No jump at either end: the first and last frames of the drawing
+        are next to the bare picture and to the logo itself."""
+        for logo, end in ((0.0001, 0.0), (0.9999, 1.0)):
+            with self.subTest(logo=logo):
+                a, b = self.picture_bytes(logo), self.picture_bytes(end)
+                self.assertLess(sum(abs(x - y) > 12 for x, y in zip(a, b)), 40)
+
+    def test_each_shape_has_its_times(self):
+        shapes = sum(len(group) for _, group in self.mod.LOGO)
+        self.assertEqual((len(self.mod.LOGO_TRACE), len(self.mod.LOGO_WASH)), (shapes, shapes))
+        for t0, t1 in self.mod.LOGO_TRACE + self.mod.LOGO_WASH:
+            self.assertTrue(0 <= t0 < t1 <= 1, (t0, t1))
+
+    def test_the_pen_goes_round_the_outline(self):
+        cr = self.cairo.Context(self.bare)
+        square = [(0, 0), (2, 0), (2, 2), (0, 2)]
+        for part, at in ((0, (0, 0)), (0.125, (1, 0)), (0.5, (2, 2)), (0.875, (0, 1)), (1, (0, 0))):
+            self.assertEqual(self.mod.trace(cr, square, part), at)
+
+    def test_see_through_half_drawn_is_one_blend(self):
+        """Half shown, the lambda half filled: half the mix, not the logo laid twice."""
+        got = self.pixel(self.drawn(0.5, 0.75), self.at)
+        mix = self.pixel(self.drawn(1.0, 0.75), self.at)
         self.assertLessEqual(abs(got[3] - 128), 1)
         for g, m in zip(got[:3], mix[:3]):   # premultiplied
             self.assertLessEqual(abs(g - m / 2), 1.5, (got, mix))

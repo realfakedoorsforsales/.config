@@ -10,7 +10,7 @@
 --          battery       left: details; right: charge limit 80% / 100%
 --          clock         calendar; scroll for other months
 --          USB drive     open, mount or eject (shown only while one is in)
---          volume        left: mute   scroll: volume up/down
+--          volume        left: mute   right: pick the output   scroll: volume up/down
 --          microphone    mute on/off (red while muted)
 --          power         next profile (power-saver / balanced / performance)
 --          bell          do not disturb on/off (red while pop-ups wait)
@@ -83,7 +83,7 @@ Config
       \<action=`xm-wifi menu` button=1><action=`xm-wifi toggle` button=3>%wifi%</action></action>  \
       \<action=`xm-bt menu` button=1><action=`xm-bt toggle` button=3>%bt%</action></action>  \
       \<action=`xm-usb menu`>%usb%</action>\
-      \<action=`xm-volume mute` button=1><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%_XM_VOL%</action></action></action> <action=`xm-volume mic`>%_XM_MIC%</action>  \
+      \<action=`xm-volume mute` button=1><action=`xm-volume output` button=3><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%_XM_VOL%</action></action></action></action> <action=`xm-volume mic`>%_XM_MIC%</action>  \
       \<action=`xm-battery` button=1><action=`xm-charge toggle` button=3>%battery%%charge%</action></action>  \
       \<action=`xm-power cycle`><fn=1>%_XM_POWER%</fn></action>  <action=`xm-dnd toggle`>%_XM_DND%</action>\
       \  <fc=#453a62>|</fc>  <fn=1><fc=#8f4e8b>󰌌</fc></fn> %kbd%  <action=`xm-calendar` button=1><action=`xm-calendar prev` button=4><action=`xm-calendar next` button=5>%date%</action></action></action> %_XMONAD_TRAYPAD%"

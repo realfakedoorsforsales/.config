@@ -106,7 +106,8 @@ case ${1:-bar} in
     ssid=${ssid_of[$choice]:-}
     [[ -n $ssid ]] || exit 0
     xm-notify network $'\U000F0928  Connecting…' "$(printf '%s' "$ssid")"
-    if nmcli -g NAME connection show | grep -Fxq -- "$ssid"; then
+    # -e no: names as they are ("Cafe\: guests" was never found among the saved ones)
+    if nmcli -e no -g NAME connection show | grep -Fxq -- "$ssid"; then
       nmcli connection up id "$ssid" >/dev/null ||
         xm-notify -u critical network $'\U000F092E  Could not connect' "$ssid"
     elif nmcli dev wifi connect "$ssid" >/dev/null 2>&1; then

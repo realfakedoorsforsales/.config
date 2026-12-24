@@ -4,7 +4,7 @@
 # desktop (lock, pop-ups, the bar, apps, pkill) is a stub that only logs.
 #   tests/run                 everything (~70 s: the test classes run side by side;
 #                             the first run also builds xmonad.hs, ~1 min)
-#   tests/run xmonad          one file: static, xmonad, wallpaper, lock, scripts, hardware, perf
+#   tests/run xmonad          one file: static, xmonad, overview, wallpaper, lock, scripts, hardware, wireless, perf
 #   tests/run -k Fullscreen   only tests whose name contains this
 #   XM_TEST_JOBS=4 tests/run  at most 4 at once (default: half the cores)
 #   tests/run -v              list every test (each class's list once it's done)
@@ -86,6 +86,15 @@ if [[ ${1:-} == --live ]]; then
   exit "$rc"
 fi
 
+# One run at a time, the pre-push hook's too: two at once slowed each other
+# until tests that watch the clock or the screen failed. Its own fd, closed for
+# what the tests start: a program left behind would keep the lock.
+exec 9>"$(dirname "$log")/run.lock"
+if ! flock -n 9; then
+  echo "tests/run: another run is under way, waiting for it" >&2
+  flock 9
+fi
+
 files=(test_*.py)
 if (( $# )) && [[ -f test_$1.py ]]; then
   files=("test_$1.py")
@@ -93,7 +102,7 @@ if (( $# )) && [[ -f test_$1.py ]]; then
 fi
 
 # Side by side, one process per test class, and per test for the slowest
-# class (wallpaper Fade, 33 s in one go). Each X test has its own hidden X
+# classes (wallpaper Fade, 33 s in one go; the overview, 24 s). Each X test has its own hidden X
 # server, so they don't meet. One after another took ~1.7 min; one process
 # per file ~45 s, the slowest file setting the time; then ~35 s (240 tests), now ~70 s (364).
 start=$SECONDS
@@ -104,7 +113,7 @@ trap 'rm -rf "$out"' EXIT
 python3 - "${files[@]}" >"$out/units" <<'EOF' || { echo "tests/run: could not list the tests" >&2; exit 1; }
 import sys
 import unittest
-PER_TEST = {"test_wallpaper.Fade"}
+PER_TEST = {"test_wallpaper.Fade", "test_overview.Overview"}
 
 def tests(suite):
     for t in suite:
@@ -174,7 +183,7 @@ for u in "${units[@]}"; do
   else
     while ((running >= jobs)); do reap; done
   fi
-  python3 -m unittest "$u" "$@" >"$out/$u.log" 2>&1 &
+  python3 -m unittest "$u" "$@" >"$out/$u.log" 2>&1 9>&- &
   pids+=($!) names+=("$u"); running=$((running + 1))
 done
 

@@ -69,7 +69,7 @@ otherwise (Alt+Q restarts it) is already gone when its unmap comes.
 The tray sits inside the bar: inside a puff still up it gets none of its
 own (two panes over each other were twice the tint).
 
-Glass windows (the help window, the net panel: see-through, picom blurs
+Glass windows (the help window, the net panel, the workspaces: see-through, picom blurs
 behind them) get no frost: it is opaque and light, they are dark and
 see-through. xmonad marks them 2 and hides them (opacity 0) instead; once
 GTK has drawn them (it draws all at once: GLASS_QUIET) they fade in, blur
@@ -108,7 +108,7 @@ PUFF = 0.25   # seconds the frost puff of a closed window takes to fade out
 BAR_IN = 0.3        # seconds an opening bar or tray then takes to fade in over it
 PUFF_START = 0.88   # its opacity at first: below frost.glsl's 0.90-0.99 band
 PUFF_TINT = (0.96, 0.95, 0.98, 0.45)   # frost.glsl's lavender white, 45% over the blur
-GLASS = {b"xm-keys", b"xm-netwatch"}   # help window, net panel: see-through (glass), no puff
+GLASS = {b"xm-keys", b"xm-netwatch", b"xm-overview"}   # help window, net panel, workspaces: see-through (glass), no puff
 GLASS_TOP = 0.89     # their fade in ends here, below frost.glsl's band, then 1.0
 GLASS_FADE = 0.2     # seconds they take to fade in
 GLASS_QUIET = 0.05   # GTK draws the whole window in one go

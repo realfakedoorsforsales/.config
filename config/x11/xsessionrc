@@ -33,7 +33,8 @@ fi
 # it (and drain the battery) or decode there. The AMD node is looked up at
 # every login, since the numbers can change. xm-nvrun undoes all three for
 # programs meant for NVIDIA.
-for node in /sys/class/drm/renderD*; do
+# (XM_SYS is for the tests: a fake /sys.)
+for node in "${XM_SYS:-/sys}"/class/drm/renderD*; do
   if [ "$(basename "$(readlink -f "$node/device/driver")")" = amdgpu ]; then
     MOZ_DRM_DEVICE=/dev/dri/$(basename "$node")   # Firefox / LibreWolf VA-API device
     LIBVA_DRIVER_NAME=radeonsi

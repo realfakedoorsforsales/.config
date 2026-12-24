@@ -13,7 +13,7 @@ import time
 import unittest
 from pathlib import Path
 
-from xmtest import LOG_STUB, Sandbox, wait_for
+from xmtest import LOG_STUB, REPO, Sandbox, wait_for
 
 
 def visible(markup):
@@ -124,6 +124,66 @@ BRIGHTNESSCTL = LOG_STUB + """case "$*" in
 esac
 exit 0
 """
+
+
+class LastMinute(Case):
+    """xm-battery last-minute, at 2%: counts down, then shuts down cleanly;
+    the charger calls it off. XM_LAST_MINUTE shortens the minute."""
+    real = ("xm-battery",)
+
+    def setUp(self):
+        super().setUp()
+        self.ac = self.write("class/power_supply/AC0/online", 0)
+        self.sb.env["XM_LAST_MINUTE"] = "2"
+
+    def ended(self):
+        return [c for c in self.sb.calls() if "poweroff" in c]
+
+    def test_counts_down_then_shuts_down(self):
+        self.assertEqual(self.sb.run("xm-battery", "last-minute").returncode, 0)
+        first, second = self.popups()
+        self.assertIn("-u critical -v 100 shutdown", first)   # shows during do not disturb too
+        self.assertIn("shutting down in 2 s", first)
+        self.assertIn("-v 50", second)
+        self.assertIn("shutting down in 1 s", second)
+        self.assertEqual(self.ended(), ["xm-splash goodbye poweroff"])
+
+    def test_a_minute_by_default(self):
+        self.sb.env.pop("XM_LAST_MINUTE")
+        proc = self.sb.popen("xm-battery", "last-minute")
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        wait_for(self.popups, what="the countdown")
+        self.assertIn("shutting down in 60 s", self.popups()[0])
+
+    def test_the_charger_calls_it_off(self):
+        self.sb.env["XM_LAST_MINUTE"] = "30"
+        proc = self.sb.popen("xm-battery", "last-minute")
+        wait_for(self.popups, what="the countdown")
+        self.ac.write_text("1\n")
+        self.assertEqual(proc.wait(5), 0)
+        self.assertIn("Shutdown called off", self.popups()[-1])
+        self.assertEqual(self.ended(), [])
+
+    def test_one_countdown_at_a_time(self):
+        self.sb.env["XM_LAST_MINUTE"] = "30"
+        proc = self.sb.popen("xm-battery", "last-minute")
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(proc.terminate)
+        wait_for(self.popups, what="the countdown")
+        self.assertEqual(self.sb.run("xm-battery", "last-minute", timeout=5).returncode, 0)
+        self.assertEqual(self.ended(), [])
+
+    def test_locked_it_shuts_down_without_the_goodbye_screen(self):
+        self.sb.env["XM_TEST_RUNNING"] = "i3lock"
+        self.sb.run("xm-battery", "last-minute")
+        self.assertEqual(self.ended(), ["systemctl poweroff"])
+
+    def test_upower_only_steps_in_below_it(self):
+        """At 2% too it cut in after 20 s of ours."""
+        conf = (REPO / "config/system/upower/70-xm-critical.conf").read_text()
+        self.assertRegex(conf, r"(?m)^PercentageAction=1\.0$")
+        self.assertRegex(conf, r"(?m)^CriticalPowerAction=PowerOff$")
 
 
 class Brightness(Case):
@@ -407,6 +467,74 @@ class Display(Case):
         self.assertEqual(r.returncode, 1)
         self.assertEqual(self.changes(), [])
         self.assertIn("Use letters, digits", self.popups()[-1])
+
+
+PLUGGED = LOG_STUB + """case "$1" in --query)
+  echo "Screen 0: minimum 320 x 200, current 2880 x 1620, maximum 16384 x 16384"
+  for o in DP-1 HDMI-1 eDP-1; do
+    case " $(cat "$XM_TEST_LOG.monitors") " in
+      *" $o "*) echo "$o connected 1920x1080+0+0 (normal left inverted right) 309mm x 174mm" ;;
+      *) echo "$o disconnected 1920x1080+1920+0 (normal left inverted right x axis y axis)" ;;
+    esac
+  done ;;
+esac
+exit 0
+"""
+
+
+class Plugged(Case):
+    """xm-display plugged (xm-xwatch, when X says a monitor came or went):
+    without a saved profile autorandr does nothing. Pulled out after
+    "External only", the laptop's own screen stayed dark."""
+    real = ("xm-display",)
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("xrandr", PLUGGED)
+        self.sb.stub("autorandr", LOG_STUB + '[ "$1" = --detected ] && printf "%s" "$XM_PROFILE"\nexit 0\n')
+        hook = self.sb.home / ".config/autorandr/postswitch"
+        hook.parent.mkdir(parents=True)
+        hook.write_text(LOG_STUB.replace('"$(basename "$0")', '"postswitch'))
+        hook.chmod(0o755)
+        self.sb.env["XM_DISPLAY_SETTLE"] = "0"
+
+    def connected(self, monitors):
+        """The layout changes made once these are what is connected."""
+        Path(f"{self.sb.log}.monitors").write_text(monitors)
+        self.sb.clear_calls()
+        r = self.sb.run("xm-display", "plugged")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        changes = [c for c in self.sb.calls() if c.startswith("xrandr --output")]
+        if changes:   # the wallpaper, the bar and the pop-up follow
+            wait_for(lambda: any(c.startswith("postswitch") for c in self.sb.calls()), what="postswitch")
+        return changes
+
+    def test_in_it_extends_out_the_laptop_is_back(self):
+        self.assertEqual(self.connected("eDP-1"), [], "at login nothing was plugged")
+        self.assertEqual(self.connected("eDP-1 HDMI-1"),
+                         ["xrandr --output eDP-1 --auto --primary --output HDMI-1 --auto --right-of eDP-1 "
+                          "--output DP-1 --off"])
+        self.assertIn("postswitch Extended: HDMI-1 + eDP-1", self.sb.calls())
+        self.assertEqual(self.connected("eDP-1"),
+                         ["xrandr --output eDP-1 --auto --primary --output DP-1 --off --output HDMI-1 --off"])
+        self.assertIn("postswitch Only eDP-1", self.sb.calls())
+
+    def test_the_same_monitors_change_nothing(self):
+        """Waking up, or a layout just picked in the menu (X reports that
+        too): "External only" must stay."""
+        self.connected("eDP-1 HDMI-1")
+        self.assertEqual(self.connected("eDP-1 HDMI-1"), [])
+
+    def test_a_saved_profile_is_autorandrs(self):
+        self.connected("eDP-1")
+        self.sb.env["XM_PROFILE"] = "desk"
+        self.assertEqual(self.connected("eDP-1 HDMI-1"), [])
+        self.sb.env["XM_PROFILE"] = ""
+        self.assertEqual(len(self.connected("eDP-1")), 1, "it missed the profile's monitors going")
+
+    def test_nothing_connected_leaves_the_screen_alone(self):
+        self.connected("eDP-1")
+        self.assertEqual(self.connected(""), [])
 
 
 class Postswitch(Case):
@@ -713,9 +841,26 @@ class Events(Case):
         self.assertEqual(len(self.calls_with("Battery critical")), 1)
         self.assertTrue(any("-u critical" in c for c in self.calls_with("Battery critical")))
 
+    def test_almost_empty_starts_the_countdown_once(self):
+        self.ac.write_text("0\n")
+        self.start()
+        self.write("class/power_supply/BAT0/capacity", 3)
+        self.wait_call("Battery critical")
+        self.assertEqual(self.calls_with("last-minute"), [])
+        self.write("class/power_supply/BAT0/capacity", 2)
+        self.wait_call("xm-battery last-minute")
+        self.write("class/power_supply/BAT0/capacity", 1)
+        time.sleep(0.6)
+        self.assertEqual(len(self.calls_with("last-minute")), 1)
+        # called off, then unplugged again: it counts anew
+        self.ac.write_text("1\n")
+        self.wait_call("xm-power charger on")
+        self.ac.write_text("0\n")
+        wait_for(lambda: len(self.calls_with("last-minute")) == 2, what="a second countdown")
+
     def test_no_battery_warning_while_charging(self):
         self.start()
-        self.write("class/power_supply/BAT0/capacity", 4)
+        self.write("class/power_supply/BAT0/capacity", 2)
         time.sleep(0.8)
         self.assertEqual(self.calls_with("Battery"), [])
 

@@ -4,7 +4,8 @@ Asus Zenbook UM535QE (AMD + NVIDIA, PRIME on-demand), Ubuntu 26.04, X11.
 Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 
 ## Keys
-- Alt = xmonad/system (windows, layouts, resize, workspaces); Super+letter = programs.
+- Alt = xmonad/system (windows, layouts, resize, workspaces); Super+letter = programs;
+  Super alone (a tap) = the overview of all workspaces.
   Never mix Mod+Shift into the program scheme.
 - Super+Space = keyboard layout, last used first (xm-kbd; not XKB's grp: toggle);
   Alt+Space = window layout. Alt+/ = help window, Alt+Ctrl+/ = net panel (both
@@ -26,7 +27,7 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   opens, a frost puff where it closed (xm-loading; the bar and tray, nearly
   black, open through such a puff too: frosted they were grey); the space it frees is
   taken only once its puff is gone (closingSlot in xmonad.hs). Only glass windows (help,
-  net panel) and the welcome/goodbye screens (xm-splash: a blur over the whole
+  net panel, workspaces) and the welcome/goodbye screens (xm-splash: a blur over the whole
   screen, like the lock) fade in and out instead. Hidden is not closed: a workspace
   switch or fullscreen video hiding something shows no effect either way
   (only Alt+Tab does: the window grows over the video and shrinks away).
@@ -50,8 +51,15 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
 - Deploy with `./install.sh --no-apt` (copy + recompile, no sudo). Anything needing
   sudo (`./install.sh`, apt): give the user the command and wait for "done".
 - Never leave xmonad.hs uncompiled (a broken build gives a black screen at login).
-  Before calling a change done, run `python3 -m unittest discover -s tests` and
-  name what only real hardware can confirm.
+  Before calling a change done, run `tests/run` and name what only real hardware
+  can confirm.
+- Tests run in parallel: `tests/run` (one process per test class, half the cores),
+  never `unittest discover`, which takes them one after another. While working, run
+  only the classes a change touches, independent ones side by side. So every
+  test stands alone: its own Sandbox and Xvfb, nothing shared, no fixed display, port
+  or file. A class over ~20 s: split it or add it to PER_TEST in tests/run. One that
+  counts frames or CPU: QUIET there (those run last), and a limit well clear of what
+  measuring itself takes. One `tests/run` at a time (a second waits).
 - Testing on the real machine (anything outside Xvfb that touches the live screen,
   sound, power, network or settings): first note the current settings, then show a
   dunst pop-up saying what is being tested and the clock time the settings will be

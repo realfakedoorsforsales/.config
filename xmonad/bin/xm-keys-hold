@@ -197,7 +197,7 @@ MOD_ORDER = ["Ctrl", "Alt", "Shift", "Super"]
 # what is printed on the key, for names that aren't a plain letter
 KEYCAPS = {
     "<Return>": ["Enter"], "<Tab>": ["Tab"], "<Space>": ["Space"],
-    "<L>": ["←"], "<R>": ["→"], "<Left>": ["←"], "<Right>": ["→"],
+    "<Super_L>": ["Super"], "<L>": ["←"], "<R>": ["→"], "<U>": ["↑"], "<Left>": ["←"], "<Right>": ["→"],
     "<Print>": ["PrtSc"], "<F1>": ["F1"],
     "<XF86AudioMute>": ["Fn", "F1"], "<XF86AudioLowerVolume>": ["Fn", "F2"],
     "<XF86AudioRaiseVolume>": ["Fn", "F3"], "<XF86MonBrightnessDown>": ["Fn", "F4"],

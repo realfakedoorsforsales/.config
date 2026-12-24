@@ -1,7 +1,46 @@
 #!/bin/bash
 # Monitor layout menu (Alt+Shift+D). Saved autorandr profiles are listed
 # too; autorandr also switches to a saved profile by itself when you plug in.
+#   xm-display           the menu
+#   xm-display plugged   a monitor was plugged in or out (xm-xwatch, on X's
+#                        word; also once at its start, to learn what is there).
+#                        With a saved profile for what is connected now,
+#                        autorandr does it. Else: a new monitor goes right of
+#                        the laptop's, and with none left the laptop's screen
+#                        comes back on (after "External only" everything stayed
+#                        dark, or windows were left on a monitor not there).
+# Nothing when the same monitors are still there: waking up or a layout you
+# picked in the menu changes nothing.
 set -euo pipefail
+
+plugged() {
+  local seen=${XDG_RUNTIME_DIR:-/tmp}/xm-display.connected before='' now q out args=() last=''
+  exec 9>"$seen.lock"
+  flock 9   # X reports one plug in several steps: one at a time
+  sleep "${XM_DISPLAY_SETTLE:-1}" 9>&-   # and autorandr goes first
+  q=$(xrandr --query)
+  now=$(awk '/ connected/ { print $1 }' <<<"$q" | sort | paste -sd' ')
+  if [[ ! -r $seen ]]; then echo "$now" >"$seen"; return 0; fi
+  read -r before <"$seen" || true
+  [[ $now != "$before" && -n $now ]] || return 0
+  echo "$now" >"$seen"
+  [[ -z $(autorandr --detected 2>/dev/null) ]] || return 0
+  while read -r out; do
+    if [[ -z $last ]]; then args+=(--output "$out" --auto --primary)
+    else args+=(--output "$out" --auto --right-of "$last"); fi
+    last=$out
+  done < <(awk '/ connected/ { print ($1 ~ /^eDP/ ? 0 : 1), $1 }' <<<"$q" | sort | cut -d' ' -f2)   # the laptop's first
+  while read -r out; do args+=(--output "$out" --off); done < <(awk '/ disconnected/ { print $1 }' <<<"$q")
+  xrandr "${args[@]}"
+  if [[ $now == *' '* ]]; then what="Extended: ${now// / + }"; else what="Only $now"; fi
+  "$HOME/.config/autorandr/postswitch" "$what" >/dev/null 2>&1 9>&- &
+}
+
+case ${1:-} in
+  '') ;;
+  plugged) plugged; exit 0 ;;
+  *) echo "usage: xm-display [plugged]" >&2; exit 2 ;;
+esac
 
 laptop=$(xrandr --query | awk '/^eDP[^ ]* connected/ { print $1; exit }')
 external=$(xrandr --query | awk '/ connected/ && $1 !~ /^eDP/ { print $1; exit }')

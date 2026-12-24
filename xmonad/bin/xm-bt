@@ -36,6 +36,22 @@ power() { # on|off
   refresh >/dev/null
 }
 
+# A headset's battery running low: a pop-up at 15% and a critical one at 5%,
+# once each until it is charged (above 20%) or gone. The bar asks for the
+# level at least every 30 s.
+low=${XDG_RUNTIME_DIR:-/tmp}/xm-bt.low   # "MAC level": the last one warned at
+warn_low() { # mac percent
+  local mac='' at=100 now=100 name
+  [[ -r $low ]] && read -r mac at <"$low"
+  [[ $mac == "$1" ]] || at=100
+  if (($2 <= 5)); then now=5; elif (($2 <= 15)); then now=15; elif (($2 > 20)); then rm -f "$low"; fi
+  ((now < at)) || return 0
+  echo "$1 $now" >"$low"
+  name=$(devices Connected | grep -m1 -F "$1" | cut -f2) || true
+  if ((now == 5)); then xm-notify -u critical -v "$2" btbattery $'\U000F0083  Headset battery critical' "${name:-Headset}: $2%"
+  else xm-notify -u normal -v "$2" btbattery $'\U000F007B  Headset battery low' "${name:-Headset}: $2%"; fi
+}
+
 render() {
   if ! powered; then echo "<fn=1><fc=#555555>$g_off</fc></fn>$(battery_slot)"; return; fi
   # icon only (the bar is full): the connected icon says a device is on;
@@ -46,8 +62,10 @@ render() {
     # headset battery, when the device reports it ("Battery Percentage: 0x55 (85)")
     [[ $(bluetoothctl info "$mac" 2>/dev/null) =~ Battery\ Percentage:[^\(]*\(([0-9]+)\) ]] &&
       batt=${BASH_REMATCH[1]}
+    if [[ -n $batt ]]; then warn_low "$mac" "$batt" >/dev/null; fi
     echo "<fn=1><fc=$colour>$g_conn</fc></fn>$(battery_slot "$batt")"
   else
+    rm -f "$low"
     echo "<fn=1><fc=$colour>$g_on</fc></fn>$(battery_slot)"
   fi
 }

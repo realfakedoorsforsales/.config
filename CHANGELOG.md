@@ -6,6 +6,42 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.7.0 — 2026-12-24
+
+- Super on its own (a tap) shows all nine workspaces in small, as they looked
+  when you left them: arrows pick, Enter or a click goes there, Escape or
+  Super stays (`xm-overview`). Super+letter works as before.
+- Alt+Ctrl+↑: back to the last workspace, and again to flip between the two.
+- Battery: at 2% a pop-up counts 60 s down, then the laptop shuts down through
+  the goodbye screen; plugging in calls it off. UPower cut the session off
+  there 20 s after a silent 2%; it is the net under it now, at 1% (needs
+  `./install.sh`, with sudo).
+- A headset's battery: a pop-up at 15%, a critical one at 5%.
+- Right click on the bar's volume: pick the sound output.
+- Alt+Shift+A: keep awake, no dimming or locking until it is off again or the
+  session ends.
+- Monitors: one plugged in without a saved profile goes right of the laptop's;
+  pulled out, the laptop's screen comes back on. Autorandr did nothing then:
+  after "External only" the screen stayed dark.
+- `./install.sh --check`: what is installed differs from the repo, and which of
+  the session's programs aren't running. An unknown option stops it (it
+  installed everything).
+- Wi-Fi: a saved network with ":" in its name is found again.
+- Tests: nothing a test started outlives it (xmonad's late "copyq" started the
+  real CopyQ, which left its warnings as files in `tests/`); a second
+  `tests/run` waits for the first; the splash test that failed half the time
+  counts looks instead of time; an X error xmonad makes fails the test. New:
+  the Wi-Fi and Bluetooth menus, the Wi-Fi password agent, `~/.xsessionrc`, a
+  monitor going away, `install.sh`'s backups and failed build.
+
+## 1.6.0 — 2026-12-24
+
+- Experimental: the Haskell logo is drawn at login. A pen of light traces the
+  outline of each shape and the purple washes in behind it (1.2 s; it faded in
+  over 0.4 s). The welcome screen stays until the drawing is done (it was 1 s
+  at least). Log out, reboot and shut down play it backwards (0.8 s, as the
+  fade out before it).
+
 ## 1.5.1 — 2026-12-24
 
 - A pop-up stays in view when a window opens: a program that raises its window

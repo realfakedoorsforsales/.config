@@ -138,7 +138,32 @@ class Sandbox:
         return subprocess.Popen([str(c) for c in cmd], env=self.env, **kw)
 
     def cleanup(self):
+        """Stops what the test left running first. xmonad's late start-up
+        commands ("sleep 2; copyq") outlive it (each has a session of its
+        own): with the stubs gone they found the real /usr/bin/copyq, which
+        made this folder again and left its warnings as files in tests/."""
+        for _ in range(20):   # again: one being killed may just have started another
+            left = self.left_running()
+            if not left:
+                break
+            for pid in left:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            time.sleep(0.01)
         shutil.rmtree(self.root, ignore_errors=True)
+
+    def left_running(self):
+        """Processes started with this sandbox's environment, still alive."""
+        mine, out = f"XM_TEST_LOG={self.log}".encode(), []
+        for env in Path("/proc").glob("[0-9]*/environ"):
+            try:   # a zombie's is empty
+                if mine in env.read_bytes().split(b"\0"):
+                    out.append(int(env.parent.name))
+            except OSError:
+                continue
+        return out
 
 
 def wait_for(fn, timeout=5.0, interval=0.05, what="condition"):

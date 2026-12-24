@@ -29,7 +29,21 @@ class XmonadCase(unittest.TestCase):
         self.addCleanup(self.x.stop)
         self.xm = Xmonad(self.x)
         self.addCleanup(self.xm.stop)
+        self.addCleanup(self.no_x_errors)
         self.wait_startup()
+
+    # X errors xmonad logs that are known and do nothing: xmonad-contrib's ewmh
+    # at every start (a plain config too), and the border colour xmonad gives
+    # every window, closingSlot's invisible stand-in too, which can't have one
+    KNOWN_ERRORS = ("BadAtom (invalid Atom parameter), request code=18",
+                    "BadMatch (invalid parameter attributes), request code=2,",
+                    # a window that closed as xmonad asked about it: nobody's mistake
+                    "BadWindow", "BadDrawable", "BadColor")
+
+    def no_x_errors(self):
+        errors = [line for line in self.xm.log_text().splitlines() if "X11 error" in line
+                  and not any(k in line for k in self.KNOWN_ERRORS)]
+        self.assertEqual(errors, [], "xmonad made a request X refused")
 
     def wait_startup(self):
         """Until xmonad's start-up commands have all run. Under load they
@@ -111,6 +125,17 @@ class Tiling(XmonadCase):
         wait_for(lambda: self.x.desktop_of(w.id) == 1, what="window taken to workspace 2")
         self.assertEqual(self.x.current_ws(), 1)
         self.assertTrue(w.mapped())
+
+    def test_back_to_the_last_workspace(self):
+        """Alt+Ctrl+Up flips between the two latest; the drop-down terminal's
+        hidden workspace is never one of them."""
+        there = lambda n: wait_for(lambda: self.x.current_ws() == n, what=f"workspace {n + 1}")
+        self.x.key("ctrl+alt+Right", "ctrl+alt+Right")
+        there(2)
+        self.x.key("ctrl+alt+Up")
+        there(1)
+        self.x.key("ctrl+alt+Up")
+        there(2)
 
     def test_workspace_keys_skip_the_drop_down_terminals_workspace(self):
         """Alt+` hides the drop-down terminal on a hidden workspace (NSP):
@@ -1268,6 +1293,34 @@ class OpenedFullscreen(XmonadCase):
         self.assertEqual(w.info()["border"], 3)
 
 
+class MonitorGoesAway(unittest.TestCase):
+    """The second monitor unplugged: what was on it can still be reached."""
+
+    def test_its_windows_stay_on_their_workspace(self):
+        sb = Sandbox()
+        self.addCleanup(sb.cleanup)
+        x = Xvfb(sb, size=(2 * SCREEN[0], SCREEN[1]))
+        self.addCleanup(x.stop)
+        x._run("xrandr", "--setmonitor", "A", f"{SCREEN[0]}/500x{SCREEN[1]}/300+0+0", "screen")
+        x._run("xrandr", "--setmonitor", "B", f"{SCREEN[0]}/500x{SCREEN[1]}/300+{SCREEN[0]}+0", "none")
+        xm = Xmonad(x)
+        self.addCleanup(xm.stop)
+        x.key("alt+e")
+        wait_for(lambda: x.current_ws() == 1, what="the second monitor")
+        w = Window(x, cls="Far")
+        self.addCleanup(w.close)
+        wait_for(lambda: x.desktop_of(w.id) == 1 and w.info()["x"] >= SCREEN[0], what="the window over there")
+        x._run("xrandr", "--delmonitor", "B")
+        x._run("xrandr", "--delmonitor", "A")
+        x._run("xrandr", "--setmonitor", "A", f"{SCREEN[0]}/500x{SCREEN[1]}/300+0+0", "screen")
+        xm.restart()   # postswitch does, after every layout change
+        self.assertEqual(x.desktop_of(w.id), 1)
+        if x.current_ws() != 1:
+            x.key("ctrl+alt+Right")
+        wait_for(lambda: x.current_ws() == 1 and w.mapped() and w.info()["x"] + w.info()["width"] <= SCREEN[0],
+                 what="the window on the monitor left")
+
+
 class IdleDim(XmonadCase):
     """xm-dim idle (xss-lock, after 5 min idle): dims, unless a video plays
     or a window covers the screen. Never dims or locks during video; does
@@ -1314,6 +1367,13 @@ class IdleDim(XmonadCase):
     def test_browser_video_does_not(self):
         self.window()
         self.assertEqual(self.idle("librewolf Playing"), "skipped")
+
+    def test_keep_awake_does_not(self):
+        self.window()
+        self.sb.run("xm-dim", "awake", check=True)
+        self.assertEqual(self.idle(), "skipped")
+        self.sb.run("xm-dim", "awake", check=True)
+        self.assertEqual(self.idle(), "dimmed")
 
     def test_activity_puts_the_brightness_back(self):
         """xss-lock kills it (TERM) on activity: the brightness from before."""

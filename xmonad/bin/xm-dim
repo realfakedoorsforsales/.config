@@ -1,9 +1,12 @@
 #!/bin/bash
 # Screen dimming.
 #   xm-dim toggle   dim the screen now / restore it (M-z)
+#   xm-dim awake    keep awake on/off (Alt+Shift+A): no dimming or locking on
+#                   its own until it is off again, or the session ends
 #   xm-dim idle     run by xss-lock after 5 min idle: fade down and stay dim
 #                   until xss-lock kills it (activity or lock), then restore.
-#                   Skipped while a video plays or a window covers a monitor.
+#                   Skipped while a video plays, a window covers a monitor
+#                   or keep awake is on.
 # Both ways it fades, smoothly: FADE_MS, a step a frame.
 # XM_SYS is for the tests: a fake /sys.
 set -euo pipefail
@@ -11,6 +14,7 @@ set -euo pipefail
 run=${XDG_RUNTIME_DIR:-/tmp}
 saved=$run/xm-dim.saved      # brightness before a manual dim
 quiet=$run/xm-dim.quiet      # tells xm-events not to show brightness pop-ups
+awake=$run/xm-awake          # there: keep awake is on (xmonad removes it at login)
 dim_to=10       # percent
 FADE_MS=300     # was ~0.7 s down in 9 steps, and at once back up
 
@@ -38,6 +42,7 @@ covers_monitor() { # window id
 }
 
 media_active() {
+  [[ -e $awake ]] && return 0
   # Browsers and video players report playback over MPRIS.
   playerctl -a status -f '{{playerInstance}} {{status}}' 2>/dev/null |
     awk -v re="$video_players" '$2 == "Playing" && tolower($1) ~ re { found = 1 } END { exit !found }' &&
@@ -108,6 +113,16 @@ case ${1:-} in
     fi
     (sleep 1.5; rm -f "$quiet") 8>&- & ;;
 
+  awake)
+    if [[ -e $awake ]]; then
+      rm -f "$awake"
+      xm-notify awake $'\U000F06CA  Keep awake off' 'Dims and locks when idle again'
+    else
+      : >"$awake"
+      xset s reset   # counts the idle time from now
+      xm-notify awake $'\U000F0176  Keep awake on' 'No dimming or locking until Alt+Shift+A'
+    fi ;;
+
   idle)
     if media_active; then
       xset s reset   # restart the idle timer: no dim, no lock
@@ -127,5 +142,5 @@ case ${1:-} in
     sleep infinity &
     wait ;;
 
-  *) echo "usage: xm-dim toggle|idle" >&2; exit 2 ;;
+  *) echo "usage: xm-dim toggle|awake|idle" >&2; exit 2 ;;
 esac

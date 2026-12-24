@@ -1,11 +1,12 @@
 -- xmonad.hs: a light config.
 -- Bar: xmobar (~/.config/xmobar/xmobarrc). Helper scripts: ~/.local/bin/xm-*.
 -- In the repo: xmonad/xmonad.hs, xmonad/xmobar/, xmonad/bin/.
--- Keys: Alt (mod) for windows and system, Super+letter starts programs.
+-- Keys: Alt (mod) for windows and system, Super+letter starts programs,
+-- Super alone shows all workspaces.
 -- Every shortcut: hold Alt+/.
 
 import XMonad
-import XMonad.Actions.CycleWS (Direction1D (Next, Prev), WSType, ignoringWSs, moveTo, shiftTo)
+import XMonad.Actions.CycleWS (Direction1D (Next, Prev), WSType, ignoringWSs, moveTo, shiftTo, toggleWS')
 import XMonad.Hooks.EwmhDesktops (addEwmhWorkspaceSort, ewmh, ewmhFullscreen, setEwmhFullscreenHooks)
 import XMonad.Hooks.ManageDocks (avoidStruts, checkDock, docks)
 import XMonad.Hooks.ManageHelpers (doCenterFloat, doFullFloat, doSink, isDialog, isFullscreen)
@@ -108,6 +109,7 @@ myKeys c = keymap
         , ("M-S-z", run "Night light on/off"       "xm-nightlight toggle")
         , ("M-S-p", run "Next power profile"       "xm-power cycle")
         , ("M-S-n", run "Do not disturb on/off"    "xm-dnd toggle")
+        , ("M-S-a", run "Keep awake on/off"        "xm-dim awake")
         , ("M-C-/", addName "Net panel: who talks to whom" (toggleWindow "xm-netwatch" (spawn "xm-netwatch --key")))
         ]
 
@@ -132,7 +134,11 @@ myKeys c = keymap
         ]
 
       ^++^ section "Workspaces"
-        [ ("M-C-<Left>",    addName "Previous / next workspace"     (moveTo Prev real))
+          -- a tap of Super alone: pressing it does nothing yet (Super+letter
+          -- may follow), superTap opens the overview as it comes up
+        [ ("<Super_L>",     addName "All of them, in small"         (pure ()))
+        , ("M-C-<Up>",      addName "Back to the last one"          (toggleWS' [scratchpadWorkspaceTag]))
+        , ("M-C-<Left>",    addName "Previous / next workspace"     (moveTo Prev real))
         , ("M-C-<Right>",   addName "Previous / next workspace"     (moveTo Next real))
         , ("M-C-S-<Left>",  addName "Same, taking the window"      (shiftTo Prev real >> moveTo Prev real))
         , ("M-C-S-<Right>", addName "Same, taking the window"      (shiftTo Next real >> moveTo Next real))
@@ -201,6 +207,41 @@ toggleWindow res start = do
           brought <- getAtom "_XM_BROUGHT"
           io $ changeProperty32 d w brought cARDINAL propModeReplace [1]
           windows (W.focusWindow w . W.shiftWin (W.currentTag ws) w)
+
+-- Super on its own: pressed and let go within tapTime with no other key in
+-- between opens the overview of all workspaces (xm-overview), or closes it.
+-- Binding Super_L in myKeys has X send xmonad every key while it is down,
+-- its release too, so Super+letter still works and still isn't a tap.
+newtype SuperDown = SuperDown (Maybe Time)
+instance ExtensionClass SuperDown where
+  initialValue = SuperDown Nothing
+
+tapTime :: Time
+tapTime = 400   -- ms; held longer you were about to press something
+
+superTap :: Event -> X All
+superTap KeyEvent { ev_event_type = t, ev_keycode = code, ev_time = now } = do
+  sym <- withDisplay $ \d -> io (keycodeToKeysym d code 0)
+  SuperDown since <- XS.get
+  case () of
+    _ | t == keyPress -> XS.put (SuperDown (if sym == xK_Super_L then Just now else Nothing))
+      | sym == xK_Super_L -> do
+          XS.put (SuperDown Nothing)
+          when (maybe False (\pressed -> now - pressed < tapTime) since) $
+            toggleWindow "xm-overview" (spawn "xm-overview")
+      | otherwise -> pure ()
+  pure (All True)
+superTap _ = pure (All True)
+
+-- While the overview is open the mouse passing over another window doesn't
+-- take the focus from it: its arrow keys would stop working. A click does.
+keepOverview :: Event -> X All
+keepOverview CrossingEvent { ev_window = w, ev_event_type = t } | t == enterNotify = do
+  focused <- gets (W.peek . windowset)
+  case focused of
+    Just f | f /= w -> All . not <$> runQuery (resource =? "xm-overview") f
+    _               -> pure (All True)
+keepOverview _ = pure (All True)
 
 -- Writes the cheat sheet to a file and opens it with the given viewer.
 showSheet :: String -> [((KeyMask, KeySym), NamedAction)] -> X ()
@@ -437,7 +478,7 @@ markLoading :: ManageHook
 markLoading = do
   w <- ask
   dock <- checkDock
-  glass <- resource =? "xm-keys" <||> resource =? "xm-netwatch"
+  glass <- resource =? "xm-keys" <||> resource =? "xm-netwatch" <||> resource =? "xm-overview"
   shown <- liftX (alreadyShown w)
   program <- role =? "btop"
   liftX $ unless shown $ if dock then firstShow w (markWindow Bar w) else
@@ -511,6 +552,7 @@ myManageHook = composeAll
   [ isDialog                 --> doCenterFloat
   , resource  =? "xm-keys"   --> doCenterFloat   -- help window (Alt+/)
   , resource  =? "xm-netwatch" --> doCenterFloat -- net panel (Alt+Ctrl+/)
+  , resource  =? "xm-overview" --> doCenterFloat -- all workspaces (Super)
   , className =? "Nsxiv"     --> doCenterFloat
   , className =? "flameshot" --> doFullFloat
   , className =? "copyq"     --> doCenterFloat
@@ -581,6 +623,8 @@ myStartupHook = do
   -- frosted new windows: on every start and restart (Alt+Q), not once, so a
   -- watcher that died comes back; a second copy sees the first and exits
   spawn "xm-loading"
+  spawn "xm-overview watch"   -- the pictures of hidden windows, for Super's overview; the same
+  spawnOnce "rm -f \"${XDG_RUNTIME_DIR:-/tmp}/xm-awake\""   -- keep awake (Alt+Shift+A) ends with the session
   -- dim after 5 min idle, lock 60 s later; screen off after 10 min
   spawnOnce "xset s 300 60; xset dpms 600 600 600; xss-lock -n 'xm-dim idle' --transfer-sleep-lock -- xm-lock"
   -- every start and restart: Alt+Q brings the bar back (withSB), so the tray
@@ -668,6 +712,7 @@ programNames = M.fromList
   , ("nsxiv",                "nsxiv")
   , ("xm-keys",              "Help")        -- Alt+/
   , ("xm-netwatch",          "Net panel")   -- Alt+Ctrl+/
+  , ("xm-overview",          "Workspaces")  -- Super
   ]
 
 -- the scratchpad's hidden workspace stays out of the bar
@@ -813,7 +858,7 @@ myConfig = markFirst . zoomJumps . noDesktopRequests . ewmhFullscreen . setEwmhF
          , focusedBorderColor = cFocus
          , layoutHook         = myLayout
          , manageHook         = myManageHook <> manageHook def
-         , handleEventHook    = closingSlot <> keepOverFullscreen <> logout <> trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
+         , handleEventHook    = closingSlot <> superTap <> keepOverFullscreen <> keepOverview <> logout <> trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
          , startupHook        = myStartupHook
          , logHook            = overFullscreen <> fullscreenBar
          }

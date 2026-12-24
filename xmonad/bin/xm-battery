@@ -2,7 +2,44 @@
 # Battery details as a pop-up (click on the battery in the bar): state,
 # charge, time to full or empty, power draw, and health (how much of its
 # original capacity the battery still holds).
+#   xm-battery               the pop-up
+#   xm-battery last-minute   at 2%: counts 60 s down in a pop-up, then shuts
+#                            down through the goodbye screen (xm-events starts
+#                            it). Plugging the charger in calls it off.
+# Why at 2%: the cells are cut off by the battery's own electronics well before
+# harm, but near empty the percentage is a guess and can fall to 0 at once; 2%
+# still lasts a few minutes, enough for a clean shutdown. UPower stays as
+# the net under it, at 1% (config/system/upower).
+# XM_SYS and XM_LAST_MINUTE (seconds) are for the tests.
 set -euo pipefail
+
+last_minute() {
+  local sys=${XM_SYS:-/sys} left total=${XM_LAST_MINUTE:-60} f online ac=()
+  exec 9>"${XDG_RUNTIME_DIR:-/tmp}/xm-battery.lock"
+  flock -n 9 || return 0   # counting already
+  for f in "$sys"/class/power_supply/{AC,ADP}*/online; do [[ -r $f ]] && ac+=("$f"); done
+  for ((left = total; left > 0; left--)); do
+    for f in "${ac[@]}"; do
+      read -r online <"$f" || online=0
+      if [[ $online == 1 ]]; then
+        xm-notify -u normal shutdown $'\U000F0084  Shutdown called off' 'The charger is in' 9>&-
+        return 0
+      fi
+    done
+    xm-notify -u critical -v $((left * 100 / total)) shutdown \
+      $'\U000F0083  Battery empty: shutting down in '"$left s" 'Plug in to stay on. Save your work.' 9>&- || true
+    sleep 1 9>&-
+  done
+  # locked: the goodbye screen can't show over the lock
+  if pgrep -xu "$EUID" i3lock >/dev/null; then exec systemctl poweroff; fi
+  exec xm-splash goodbye poweroff
+}
+
+case ${1:-} in
+  '') ;;
+  last-minute) last_minute; exit 0 ;;
+  *) echo "usage: xm-battery [last-minute]" >&2; exit 2 ;;
+esac
 
 bat=$(upower -e | grep -m1 -i battery) || { xm-notify power $'\U000F0083  No battery found'; exit 0; }
 info=$(upower -i "$bat")
