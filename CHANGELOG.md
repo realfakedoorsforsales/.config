@@ -6,6 +6,28 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.3.0 — 2026-12-24
+
+- Pop-ups: a left click does what the program offers (Telegram opens the
+  chat) and closes it; it only closed before. Alt+A goes to the program of
+  the latest pop-up that came from one, on any workspace, also after the
+  pop-up has gone; Telegram and Claude closed to the tray are started again
+  (`xm-popjump`).
+- The bar's volume, microphone, do-not-disturb bell and power profile are
+  put on it when they change (root window properties) instead of asked for
+  every 1-5 s: the bar's scripts used ~3.6% of a core here, about half of
+  it on these.
+- `xm-events`: Bluetooth devices from BlueZ's own signals instead of
+  `bluetoothctl` every 5 s (half of its CPU); the charger and the power
+  profile checked every second (bash reading the files, no process
+  started). xmonad starts it on every restart too: a copy that died comes
+  back.
+- Tests: pyflakes checks the Python scripts, as shellcheck does the bash
+  ones (needs `python3-pyflakes`, which `install.sh` installs). The README
+  no longer states a test count that went stale. pyflakes found two
+  unused names (`xm-wifi-agent`, `test_splash.py`), now gone.
+- The bar config: the old commented-out network monitor block is gone.
+
 ## 1.2.0 — 2026-12-24
 
 - Welcome screen: the Haskell logo comes up out of the login screen's

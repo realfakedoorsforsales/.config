@@ -5,19 +5,18 @@
 #   xm-volume micnotify          the microphone's pop-up only (xm-events: muted elsewhere)
 #   xm-volume bar                print the xmobar segment
 #   xm-volume micbar             the microphone's segment: grey mic, red when muted
-#   xm-volume refresh            re-read both into the cache (xm-events, on a change)
+#   xm-volume refresh            put both on the bar (xm-events, on every change)
 set -euo pipefail
 
 sink=@DEFAULT_AUDIO_SINK@
 source=@DEFAULT_AUDIO_SOURCE@
 step=5%
 
-# The bar runs this every second or two. wpctl takes ~21 ms of CPU, so the
-# bar reads the last values from a cache instead: every read below writes
-# it, xm-events refreshes it on every volume event, and the bar asks wpctl
-# itself once the cache is 30 s old (if xm-events isn't running).
-cache=${XDG_RUNTIME_DIR:-/tmp}/xm-volume
-max_age=30
+# The bar doesn't ask: it shows the root window's _XM_VOL and _XM_MIC
+# (xmobar's XPropertyLog), set here after our keys and by xm-events on every
+# change made elsewhere. Polling wpctl (~21 ms of CPU) every second or two,
+# even through a cache, was a quarter of what the bar cost.
+publish() { LC_ALL=C.UTF-8 xprop -root -f "$1" 8u -set "$1" "$2" 2>/dev/null || true; }
 
 # "Volume: 0.45" or "Volume: 1.00 [MUTED]" -> pct=45 muted=0 / pct=100 muted=1
 pct=0 muted=0
@@ -30,17 +29,7 @@ read_volume() { # device
   f=${f}00; f=${f:0:3}
   pct=$((10#$i * 100 + (10#$f + 5) / 10))
   [[ $out == *MUTED* ]] && muted=1 || muted=0
-  echo "$pct $muted $EPOCHSECONDS" >"$cache.${1//@/}.new" && mv -f "$cache.${1//@/}.new" "$cache.${1//@/}"
   return 0
-}
-
-cached_volume() { # device: from the cache while it's fresh, else wpctl
-  local when=0
-  if [[ -r $cache.${1//@/} ]] && read -r pct muted when <"$cache.${1//@/}" &&
-     ((EPOCHSECONDS - when < max_age)); then
-    return 0
-  fi
-  read_volume "$1"
 }
 
 glyph() { # percent muted -> $icon
@@ -50,8 +39,23 @@ glyph() { # percent muted -> $icon
   else icon=$'\U000F057E'; fi                         # high
 }
 
+bar() { # -> REPLY: the speaker's segment, fixed width
+  local num
+  if ! read_volume "$sink"; then glyph 0 1; REPLY="<fn=1><fc=#555555>$icon</fc></fn><fc=#555555>     </fc>"; return; fi   # " 100%" blank
+  glyph "$pct" "$muted"
+  printf -v num '%3s' "$pct"   # fixed width: the bar doesn't shift at 9% or 100%
+  if ((muted)); then REPLY="<fn=1><fc=#555555>$icon</fc></fn><fc=#555555> $num%</fc>"
+  else REPLY="<fn=1><fc=#d2a8ff>$icon</fc></fn> $num%"; fi
+}
+
+micbar() { # -> REPLY: always there (fixed width): grey while on, red crossed out when muted
+  if ! read_volume "$source"; then REPLY="<fn=1><fc=#555555>"$'\U000F036D'"</fc></fn>"
+  elif ((muted)); then REPLY="<fn=1><fc=#ff7b72>"$'\U000F036D'"</fc></fn>"
+  else REPLY="<fn=1><fc=#555555>"$'\U000F036C'"</fc></fn>"; fi
+}
+
 notify() {
-  read_volume "$sink"
+  bar; publish _XM_VOL "$REPLY"   # bar read the volume: pct, muted
   glyph "$pct" "$muted"
   if ((muted)); then
     xm-notify -v "$pct" volume "$icon  Muted"
@@ -61,7 +65,7 @@ notify() {
 }
 
 micnotify() {
-  read_volume "$source"
+  micbar; publish _XM_MIC "$REPLY"   # micbar read it: muted
   if ((muted)); then xm-notify mic $'\U000F036D  Microphone muted'
   else xm-notify mic $'\U000F036C  Microphone on'; fi
 }
@@ -73,16 +77,8 @@ case ${1:-notify} in
   mic) wpctl set-mute "$source" toggle; micnotify ;;
   micnotify) micnotify ;;
   notify) notify ;;
-  refresh) read_volume "$sink" || true; read_volume "$source" || true ;;
-  bar)
-    if ! cached_volume "$sink"; then glyph 0 1; echo "<fn=1><fc=#555555>$icon</fc></fn><fc=#555555>     </fc>"; exit 0; fi   # " 100%" blank
-    glyph "$pct" "$muted"
-    printf -v num '%3s' "$pct"   # fixed width: the bar doesn't shift at 9% or 100%
-    if ((muted)); then echo "<fn=1><fc=#555555>$icon</fc></fn><fc=#555555> $num%</fc>"
-    else echo "<fn=1><fc=#d2a8ff>$icon</fc></fn> $num%"; fi ;;
-  micbar)   # always there (fixed width): grey while on, red crossed out when muted
-    cached_volume "$source" || { echo "<fn=1><fc=#555555>"$'\U000F036D'"</fc></fn>"; exit 0; }
-    if ((muted)); then echo "<fn=1><fc=#ff7b72>"$'\U000F036D'"</fc></fn>"
-    else echo "<fn=1><fc=#555555>"$'\U000F036C'"</fc></fn>"; fi ;;
+  refresh) bar; publish _XM_VOL "$REPLY"; micbar; publish _XM_MIC "$REPLY" ;;
+  bar) bar; echo "$REPLY" ;;
+  micbar) micbar; echo "$REPLY" ;;
   *) echo "usage: xm-volume up|down|mute|mic|notify|micnotify|bar|micbar|refresh" >&2; exit 2 ;;
 esac

@@ -1,0 +1,85 @@
+#!/bin/bash
+# Back to the program a pop-up came from.
+#   xm-popjump   (Alt+A) go to the program of the latest pop-up that came
+#                from one: its window, on whatever workspace it is (xmonad
+#                switches there). Telegram and Claude closed to the tray are
+#                started again, which brings their window back. That pop-up
+#                closes, if it was still up.
+# dunst runs it too, for every pop-up (dunstrc's [xm_popjump] rule, DUNST_*
+# set): then it only notes the pop-up's program in $XDG_RUNTIME_DIR/xm-popups
+# (the last 20; not our own pop-ups, which come from "xmonad").
+# A click on a pop-up does the program's own default action instead
+# (Telegram: that chat), and the program brings its window up itself.
+set -uo pipefail
+
+log=${XDG_RUNTIME_DIR:-/tmp}/xm-popups
+keep=20
+
+# "Telegram Desktop", "org.telegram.desktop", "TelegramDesktop" -> letters
+# and digits in lower case, so the pop-up's names and the window's compare
+norm() { local s=${1,,}; REPLY=${s//[^a-z0-9]/}; }
+
+if [[ -n ${DUNST_ID:-} ]]; then
+  app=${DUNST_APP_NAME:-}
+  [[ -z $app || $app == xmonad ]] && exit 0
+  entry=${DUNST_DESKTOP_ENTRY:-}
+  exec 9>"$log.lock"
+  flock 9   # pop-ups close together: their notes one at a time
+  {
+    tail -n $((keep - 1)) "$log" 2>/dev/null
+    printf '%s\t%s\t%s\n' "$DUNST_ID" "${app//[$'\t\n']/ }" "${entry//[$'\t\n']/ }"
+  } >"$log.new" && mv -f "$log.new" "$log"
+  exit 0
+fi
+
+# The windows xmonad manages, every workspace, with the names they go by:
+# instance and class from WM_CLASS, and the class's last dotted part
+# ("com.anthropic.Claude": "claude").
+wins=() names=()
+read -r -a ids <<<"$(xprop -root _NET_CLIENT_LIST 2>/dev/null | grep -o '0x[0-9a-f]*' | tr '\n' ' ')"
+for w in "${ids[@]}"; do
+  cls=$(xprop -id "$w" WM_CLASS 2>/dev/null)
+  [[ $cls =~ \"([^\"]*)\",\ \"([^\"]*)\" ]] || continue
+  n=" "
+  for s in "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[2]##*.}"; do
+    norm "$s"; [[ -n $REPLY ]] && n+="$REPLY "
+  done
+  wins+=("$w") names+=("$n")
+done
+
+# The program's own start, as Super+T / Super+C: brings a window closed to
+# the tray back (both run one copy and show it).
+starter() {
+  case $1 in
+    telegramdesktop|telegram|orgtelegramdesktop) REPLY=telegram-desktop ;;
+    claude|comanthropicclaude) REPLY=xm-claude ;;
+    *) REPLY= ;;
+  esac
+}
+
+go() { # window or command, pop-up id
+  if [[ $1 == 0x* ]]; then xdotool windowactivate "$1" 2>/dev/null
+  else setsid -f "$1" >/dev/null 2>&1; fi
+  dunstctl close "$2" 2>/dev/null
+  exit 0
+}
+
+if [[ -r $log ]]; then
+  mapfile -t notes < <(tac "$log")
+  for line in "${notes[@]}"; do
+    IFS=$'\t' read -r id app entry <<<"$line"
+    keys=()
+    norm "$app"; [[ -n $REPLY ]] && keys+=("$REPLY")
+    norm "$entry"; [[ -n $REPLY ]] && keys+=("$REPLY")
+    for k in "${keys[@]}"; do
+      for i in "${!wins[@]}"; do
+        [[ ${names[i]} == *" $k "* ]] && go "${wins[i]}" "$id"
+      done
+    done
+    for k in "${keys[@]}"; do
+      starter "$k"
+      [[ -n $REPLY ]] && go "$REPLY" "$id"
+    done
+  done
+fi
+xm-notify popjump $'\U000F009A  No program to go back to' 'No pop-up came from a program with a window'

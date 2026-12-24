@@ -1,7 +1,6 @@
 """xm-splash: the welcome screen at login and the goodbye screen of the
 session menu, in Xvfb. systemctl, loginctl and pop-ups are stubs: nothing
 here logs you out or powers anything off."""
-import re
 import sys
 import subprocess
 import time

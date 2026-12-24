@@ -14,8 +14,6 @@
 --          microphone    mute on/off (red while muted)
 --          power         next profile (power-saver / balanced / performance)
 --          bell          do not disturb on/off (red while pop-ups wait)
---
--- Wi-Fi interface is wlp3s0 (see `ip -br link`); change it below if it differs.
 
 Config
   { font            = "JetBrainsMono Nerd Font 10"
@@ -47,22 +45,20 @@ Config
       , Run Memory
           [ "-t", "<fn=1><fc=#f2cc60>\xf035b</fc></fn> <usedratio>%"
           , "-p", "3", "-H", "85", "--high", "#ff7b72" ] 20
-      -- Experiment: xm-net centres the speeds (xmobar's Network monitor can't).
-      -- To go back: delete the xm-net line, uncomment the Network block, and
-      -- change %net% back to %wlp3s0% in the template.
+      -- xm-net: the speeds centred in a fixed width (xmobar's Network monitor
+      -- can't), on whichever interface has the default route
       , Run Com "xm-net" [] "net" 10
---    , Run Network "wlp3s0"
---        [ "-t", "<fn=1><fc=#f778ba>\xf01da</fc></fn><rx> <fn=1><fc=#f778ba>\xf0552</fc></fn><tx>"
---        -- fixed 8-character width: the items to the left don't shift
---        , "-S", "True", "-m", "8", "-M", "8", "-a", "l" ] 10
       , Run Com "xm-ip"     ["bar"] "ip"   50
       , Run Com "xm-wifi"   ["bar"] "wifi" 50
       , Run Com "xm-bt"     ["bar"] "bt"   50
       , Run Com "xm-usb"    ["bar"] "usb"  50   -- empty unless a USB drive is in
-      , Run Com "xm-volume" ["bar"] "vol"  10
-      , Run Com "xm-volume" ["micbar"] "mic" 20
-      , Run Com "xm-dnd"    ["bar"] "dnd"  20
-      , Run Com "xm-power"  ["bar"] "power" 50
+      -- Volume, microphone, do not disturb, power profile: not asked for on
+      -- a timer; their scripts put them on the root window when they change
+      -- (xm-volume, xm-dnd, xm-power; xm-events for changes made elsewhere)
+      , Run XPropertyLog "_XM_VOL"
+      , Run XPropertyLog "_XM_MIC"
+      , Run XPropertyLog "_XM_DND"
+      , Run XPropertyLog "_XM_POWER"
       , Run Kbd [("gb", "GB"), ("by", "BY"), ("ru", "RU")]
       , Run BatteryP ["BAT0"]
           [ "-t", "<acstatus><left>%", "-p", "3"
@@ -87,8 +83,8 @@ Config
       \<action=`xm-wifi menu` button=1><action=`xm-wifi toggle` button=3>%wifi%</action></action>  \
       \<action=`xm-bt menu` button=1><action=`xm-bt toggle` button=3>%bt%</action></action>  \
       \<action=`xm-usb menu`>%usb%</action>\
-      \<action=`xm-volume mute` button=1><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%vol%</action></action></action> <action=`xm-volume mic`>%mic%</action>  \
+      \<action=`xm-volume mute` button=1><action=`xm-volume up` button=4><action=`xm-volume down` button=5>%_XM_VOL%</action></action></action> <action=`xm-volume mic`>%_XM_MIC%</action>  \
       \<action=`xm-battery` button=1><action=`xm-charge toggle` button=3>%battery%%charge%</action></action>  \
-      \<action=`xm-power cycle`><fn=1>%power%</fn></action>  <action=`xm-dnd toggle`>%dnd%</action>\
+      \<action=`xm-power cycle`><fn=1>%_XM_POWER%</fn></action>  <action=`xm-dnd toggle`>%_XM_DND%</action>\
       \  <fc=#453a62>|</fc>  <fn=1><fc=#8f4e8b>󰌌</fc></fn> %kbd%  <action=`xm-calendar` button=1><action=`xm-calendar prev` button=4><action=`xm-calendar next` button=5>%date%</action></action></action> %_XMONAD_TRAYPAD%"
   }

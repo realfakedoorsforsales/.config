@@ -5,13 +5,19 @@
 # level back afterwards, so locking doesn't end do-not-disturb.
 #   xm-dnd toggle   on/off (Alt+Shift+N, or a click on the bell in the bar)
 #   xm-dnd bar      print the xmobar segment (grey bell, or red crossed bell)
+#   xm-dnd refresh  put it on the bar (xm-events, when dunst's pause level changes)
 set -uo pipefail
+
+# The bar shows the root window's _XM_DND (xmobar's XPropertyLog), set here
+# and by xm-events when dunst says its pause level changed (the lock screen
+# too): nothing polls dunst.
+publish() { LC_ALL=C.UTF-8 xprop -root -f "$1" 8u -set "$1" "$2" 2>/dev/null || true; }
 
 level=50
 bell=$'\U000F009A' bell_off=$'\U000F009B'
 
-# dunst's pause level. The bar asks every 2 s: busctl straight to dunst is
-# ~7 ms, dunstctl (a shell script around it) ~20 ms.
+# dunst's pause level: busctl straight to dunst is ~7 ms, dunstctl (a shell
+# script around it) ~20 ms.
 current() {
   local v
   v=$(busctl --user get-property org.freedesktop.Notifications /org/freedesktop/Notifications \
@@ -20,19 +26,25 @@ current() {
   else dunstctl get-pause-level 2>/dev/null || echo 0; fi
 }
 
+segment() {
+  if (($(current) > 0)); then echo "<fn=1><fc=#ff7b72>$bell_off</fc></fn>"
+  else echo "<fn=1><fc=#555555>$bell</fc></fn>"; fi
+}
+
 case ${1:-bar} in
-  bar)
-    if (($(current) > 0)); then echo "<fn=1><fc=#ff7b72>$bell_off</fc></fn>"
-    else echo "<fn=1><fc=#555555>$bell</fc></fn>"; fi ;;
+  bar) segment ;;
+  refresh) publish _XM_DND "$(segment)" ;;
   toggle)
     if (($(current) > 0)); then
       waiting=$(dunstctl count waiting 2>/dev/null || echo 0)
       dunstctl set-pause-level 0
+      publish _XM_DND "$(segment)"
       xm-notify dnd "$bell  Do not disturb off" "$( ((waiting)) && echo "$waiting pop-ups waited")"
     else
       # dunst.rc lets the "dnd" pop-up through a pause level up to 60
       dunstctl set-pause-level "$level"
+      publish _XM_DND "$(segment)"
       xm-notify dnd "$bell_off  Do not disturb on" 'Pop-ups wait until Alt+Shift+N'
     fi ;;
-  *) echo "usage: xm-dnd toggle|bar" >&2; exit 2 ;;
+  *) echo "usage: xm-dnd toggle|bar|refresh" >&2; exit 2 ;;
 esac

@@ -23,6 +23,7 @@ for p in Xvfb shellcheck ghc xdotool xprop xwininfo xrandr; do
   command -v "$p" >/dev/null || missing+=("$p")
 done
 python3 -c 'import PIL' 2>/dev/null || missing+=(python3-pil)
+python3 -c 'import pyflakes' 2>/dev/null || missing+=(python3-pyflakes)
 if (( ${#missing[@]} )); then
   echo "tests/run: missing ${missing[*]} (install.sh installs them)" >&2
   exit 2

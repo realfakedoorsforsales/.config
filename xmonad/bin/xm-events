@@ -1,23 +1,30 @@
 #!/bin/bash
 # Background listener: shows a pop-up for changes that did not come from our
 # keys (another app, a headset, the firmware, plugging the charger...).
-#   volume / mute,      pactl subscribe     (event stream; also keeps the bar's
-#   microphone mute                          volume and mic cache current)
+#   volume / mute,      pactl subscribe     (event stream; also puts volume and
+#   microphone mute                          mic on the bar, xm-volume refresh)
 #   Wi-Fi               nmcli monitor       (event stream; also keeps the bar's
 #                                            Wi-Fi cache current)
+#   Bluetooth devices   BlueZ's D-Bus signals (event stream; also keeps the
+#                       bar's Bluetooth cache current)
+#   do not disturb      dunst's D-Bus signals (event stream): only the bar's
+#                       bell, no pop-up (xm-dnd; the lock pauses dunst too)
 #   brightness, kbd     sysfs, every 1 s    (backlight changes send no events)
-#   battery, charger    sysfs, every 5 s (plugging in or out also switches the
+#   power profile       sysfs platform_profile, every 1 s (Settings; also the
+#                       bar's icon, xm-power)
+#   charger             sysfs, every 1 s (plugging in or out also switches the
 #                       power profile: balanced / power saver, see xm-power)
-#   Bluetooth devices   bluetoothctl, every 5 s (and the bar's Bluetooth cache)
+#   battery             sysfs, every 5 s
 #   Bluetooth on / off  rfkill in sysfs, every 5 s (Settings, rfkill)
-#   power profile       sysfs platform_profile, every 5 s (Settings)
 #   CPU temperature     sysfs, every 5 s: warns at 90 °C (the bar's colour
 #                       can't be seen while fullscreen video hides it)
 #   NVIDIA card         sysfs, every 5 s: warns when it stays awake on battery
 #                       for a minute, naming the programs that keep it awake
 #   keyboard layout,    xm-xwatch (also keeps the clipboard alive)
 #   Caps Lock
-# Started once by xmonad; a lock file keeps it to a single copy, held by
+# The sysfs checks are bash reading files itself: no process is started
+# unless something changed.
+# Started by xmonad; a lock file keeps it to a single copy, held by
 # this process alone: its parts start without the lock's fd (9>&-). Their
 # listeners and sleeps outlived a stopped copy, held the lock, and a copy
 # started again quit at once.
@@ -81,6 +88,59 @@ watch_network() {
   done
 }
 
+# A D-Bus signal stream: runs the function named in $3 for each line of
+# "gdbus monitor --BUS --dest NAME", in this shell. Subscribes again when the
+# bus or the service restarts. Stopped with this listener: left alone it
+# waited for its next signal (BlueZ: maybe hours later, past a log out).
+follow_dbus() { # system|session name handler
+  local fd mon='' line
+  trap 'kill "$mon" 2>/dev/null; exit 0' TERM
+  while true; do
+    exec {fd}< <(exec gdbus monitor --"$1" --dest "$2" 2>/dev/null)
+    mon=$!
+    while read -r -u "$fd" line; do "$3" "$line"; done
+    exec {fd}<&-
+    sleep 2
+  done
+}
+
+# Bluetooth connect / disconnect: a pop-up for each device that came or went.
+# BlueZ says when a device's Connected changes; the device list is asked
+# only then (bluetoothctl every 5 s was half of this listener's CPU).
+bt_last=
+bt_check() {
+  local bt line
+  bt=$(bluetoothctl devices Connected 2>/dev/null)
+  [[ $bt == "$bt_last" ]] && return
+  while read -r line; do
+    [[ $line == Device* ]] || continue
+    grep -qxF "$line" <<<"$bt_last" ||
+      xm-notify bluetooth $'\U000F00B1  Connected' "$(cut -d' ' -f3- <<<"$line")"
+  done <<<"$bt"
+  while read -r line; do
+    [[ $line == Device* ]] || continue
+    grep -qxF "$line" <<<"$bt" ||
+      xm-notify bluetooth $'\U000F00AF  Disconnected' "$(cut -d' ' -f3- <<<"$line")"
+  done <<<"$bt_last"
+  bt_last=$bt
+  xm-bt refresh   # the bar reads Bluetooth from this cache
+}
+bt_signal() { # a device connecting or leaving; bluetoothd (re)started
+  [[ $1 == *"'Connected'"* || $1 == *InterfacesRemoved* || $1 == *"is owned by"* ]] && bt_check
+  return 0
+}
+watch_bluetooth() {
+  bt_last=$(bluetoothctl devices Connected 2>/dev/null)
+  follow_dbus system org.bluez bt_signal
+}
+
+# Do not disturb's bell on the bar: dunst says when its pause level changes
+# (Alt+Shift+N, the lock screen), and when it (re)starts.
+dnd_signal() {
+  [[ $1 == *pauseLevel* || $1 == *"is owned by"* ]] && xm-dnd refresh
+  return 0
+}
+
 # Your programs that have the NVIDIA card open ("steam, glxgears"). Xorg
 # always holds it (offload mode) without waking it, so it isn't named.
 # One find over /proc: a readlink per file descriptor took 24 s.
@@ -115,7 +175,7 @@ poll() {
       { nv=$dev/power/runtime_status; break; }
   done
 
-  local bl_last='' kbd_last='' ac_last='' warned=100 bt_last='' tick=0 v cap online bt line
+  local bl_last='' kbd_last='' ac_last='' warned=100 tick=0 v cap online
   local hot=0 nv_awake=0 nv_warned=0 users radio_last pp_last
 
   # A sysfs value, read by bash itself: a `cat` per read, twice a second,
@@ -129,9 +189,9 @@ poll() {
   read_file "$bl/brightness"; bl_last=$REPLY
   read_file "$kbd/brightness"; kbd_last=$REPLY
   read_file "$ac/online"; ac_last=$REPLY
-  bt_last=$(bluetoothctl devices Connected 2>/dev/null)
   bt_radio; radio_last=$REPLY
   read_file "$profile"; pp_last=$REPLY
+  xm-power refresh   # the bar's power profile icon
 
   while true; do
     # brightness: skip pop-ups while xm-dim is fading
@@ -147,23 +207,18 @@ poll() {
       kbd_last=$v
     fi
 
+    # charger: the pop-up, and the power profile that goes with it. Every
+    # tick, like the profile below: a profile change seen before the plug
+    # change that caused it had a pop-up of its own.
+    read_file "$ac/online"; online=$REPLY
+    if [[ -n $online && $online != "$ac_last" ]]; then
+      if ((online)); then xm-power charger on; else xm-power charger off; fi
+      ac_last=$online
+      warned=100
+      read_file "$profile"; pp_last=$REPLY   # that change has its pop-up
+    fi
+
     if ((tick % 5 == 0)); then
-      # charger
-      read_file "$ac/online"; online=$REPLY
-      if [[ -n $online && $online != "$ac_last" ]]; then
-        # the pop-up, and the power profile that goes with it
-        if ((online)); then xm-power charger on; else xm-power charger off; fi
-        ac_last=$online
-        warned=100
-        read_file "$profile"; pp_last=$REPLY   # that change has its pop-up
-      fi
-      # power profile changed elsewhere (Settings); Alt+Shift+P's own pop-up
-      # is replaced by the same one
-      read_file "$profile"
-      if [[ -n $REPLY && $REPLY != "$pp_last" ]]; then
-        pp_last=$REPLY
-        xm-power notify
-      fi
       # low battery: warn once at 15%, again at 5%
       read_file "$bat/capacity"; cap=$REPLY
       if [[ -n $cap && ${online:-0} != 1 ]]; then
@@ -174,22 +229,6 @@ poll() {
           xm-notify -u normal -v "$cap" power $'\U000F007B  Battery low' "$cap% left"
           warned=15
         fi
-      fi
-      # Bluetooth connect / disconnect
-      bt=$(bluetoothctl devices Connected 2>/dev/null)
-      if [[ $bt != "$bt_last" ]]; then
-        while read -r line; do
-          [[ $line == Device* ]] || continue
-          grep -qxF "$line" <<<"$bt_last" ||
-            xm-notify bluetooth $'\U000F00B1  Connected' "$(cut -d' ' -f3- <<<"$line")"
-        done <<<"$bt"
-        while read -r line; do
-          [[ $line == Device* ]] || continue
-          grep -qxF "$line" <<<"$bt" ||
-            xm-notify bluetooth $'\U000F00AF  Disconnected' "$(cut -d' ' -f3- <<<"$line")"
-        done <<<"$bt_last"
-        bt_last=$bt
-        xm-bt refresh   # the bar reads Bluetooth from this cache
       fi
       # Bluetooth turned on or off elsewhere (Settings, rfkill)
       bt_radio
@@ -221,6 +260,15 @@ poll() {
       fi
     fi
 
+    # power profile changed elsewhere (Settings): the pop-up and the bar's
+    # icon; Alt+Shift+P's own pop-up is replaced by the same one. After the
+    # charger's check: its profile change has its own pop-up.
+    read_file "$profile"
+    if [[ -n $REPLY && $REPLY != "$pp_last" ]]; then
+      pp_last=$REPLY
+      xm-power notify
+    fi
+
     tick=$((tick + 1))
     read -rt "$tick_s" -u "$sleep_fd" || true   # sleep 1 s without starting a process
   done
@@ -228,6 +276,8 @@ poll() {
 
 watch_volume 9>&- &
 watch_network 9>&- &
+watch_bluetooth 9>&- &
+follow_dbus session org.freedesktop.Notifications dnd_signal 9>&- &
 poll 9>&- &
 xm-xwatch 9>&- &   # keyboard layout and Caps Lock pop-ups, clipboard kept after the source app closes
 wait

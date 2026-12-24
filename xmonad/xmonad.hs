@@ -102,6 +102,7 @@ myKeys c = keymap
         , ("M-v",   run "Clipboard history"        "copyq menu")
         , ("M-S-`", run "Last pop-up / close all"  "dunstctl history-pop")
         , ("M-C-`", run "Last pop-up / close all"  "dunstctl close-all")
+        , ("M-a",   run "Go to the last pop-up's program" "xm-popjump")
         , ("M-S-d", run "Display layout"           "xm-display")
         , ("M-S-z", run "Night light on/off"       "xm-nightlight toggle")
         , ("M-S-p", run "Next power profile"       "xm-power cycle")
@@ -435,7 +436,10 @@ myStartupHook = do
   spawnOnce "autorandr --change >/dev/null 2>&1; xm-wallpaper restore; xm-nightlight restore"
   spawnOnce "picom -b --config ~/.config/picom/picom.conf"
   spawnOnce "dunst"
-  spawnOnce "xm-events"
+  -- every start and restart (Alt+Q), so a listener that died comes back: the
+  -- bar's volume, mic, bell and power icon follow changes made elsewhere
+  -- through it; a second copy sees the first (its lock) and exits
+  spawn "xm-events"
   spawnOnce "xm-gestures"   -- three-finger swipe: previous / next workspace
   -- frosted new windows: on every start and restart (Alt+Q), not once, so a
   -- watcher that died comes back; a second copy sees the first and exits

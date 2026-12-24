@@ -220,6 +220,7 @@ NMCLI = LOG_STUB + """case "$*" in
 esac
 exit 0
 """
+GDBUS = LOG_STUB + '[ "$1" = monitor ] && exec sleep 1000\nexit 0\n'
 
 
 class Pollers(unittest.TestCase):
@@ -248,6 +249,7 @@ class Pollers(unittest.TestCase):
         `sleep` process per round it used ~3% of a core."""
         self.sb.stub("pactl", PACTL)
         self.sb.stub("nmcli", NMCLI)
+        self.sb.stub("gdbus", GDBUS)
         self.sb.stub("xm-xwatch")   # measured on its own below (needs an X screen)
         share = self.share("xm-events")
         self.assertLess(share, 0.01, f"xm-events uses {share:.1%} of a core")

@@ -44,7 +44,7 @@ packages=(
   udiskie                             # USB drives: auto-mount, eject from the tray
   mesa-va-drivers vainfo              # AMD hardware video decoding (VA-API), check tool
   python3-pil                         # wallpaper fade, lock and login images (xm-wallpaper-fade, xm-lock-image, xm-login-image)
-  xvfb shellcheck                     # tests/run: a hidden X screen, script checks
+  xvfb shellcheck python3-pyflakes    # tests/run: a hidden X screen, script checks (bash, Python)
 )
 
 if [[ ${1:-} != --no-apt ]]; then

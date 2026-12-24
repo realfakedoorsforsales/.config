@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -37,6 +38,14 @@ class Scripts(unittest.TestCase):
             with self.subTest(script=p.name):
                 compile(p.read_text(), str(p), "exec")
 
+    def test_python_scripts_pass_pyflakes(self):
+        """What shellcheck is for the bash scripts: a misspelt name or a
+        missing import in a branch that rarely runs (an error path) only
+        failed when it ran."""
+        files = [str(p) for p in PY_SCRIPTS + sorted((REPO / "tests").glob("*.py"))]
+        r = subprocess.run([sys.executable, "-m", "pyflakes", *files], capture_output=True, text=True)
+        self.assertEqual(r.stdout + r.stderr, "", "pyflakes warnings")
+
     def test_every_script_is_executable_in_the_repo(self):
         for p in sorted(BIN.glob("xm-*")):
             with self.subTest(script=p.name):
@@ -58,7 +67,7 @@ class Scripts(unittest.TestCase):
         self.assertIn('$src/VERSION', text("install.sh"))
 
     def test_install_sh_installs_what_the_tests_need(self):
-        for pkg in ("xvfb", "shellcheck"):
+        for pkg in ("xvfb", "shellcheck", "python3-pyflakes"):
             self.assertIn(pkg, install_packages())
 
     def test_install_sh_turns_on_the_pre_push_tests(self):
@@ -286,6 +295,23 @@ class ChosenSettings(unittest.TestCase):
         self.assertEqual((h, left, right, bottom), (24, 6, 6, 6))
         self.assertIn("--height 24", tray)
         self.assertIn("--margin 6 --distance 6", tray)
+
+    def test_bar_fields_that_wait_for_changes(self):
+        """Volume, mic, do not disturb and the power profile come from root
+        window properties their scripts set when they change, not from
+        scripts the bar runs every second or few (a quarter of its cost)."""
+        bar = text("xmonad/xmobar/xmobarrc")
+        template = re.search(r"template\s*=(.*?)\n\s*}", bar, re.S).group(1)
+        for prop, script in (("_XM_VOL", "xm-volume"), ("_XM_MIC", "xm-volume"),
+                             ("_XM_DND", "xm-dnd"), ("_XM_POWER", "xm-power")):
+            with self.subTest(prop=prop):
+                self.assertIn(f'Run XPropertyLog "{prop}"', bar)
+                self.assertEqual(template.count(f"%{prop}%"), 1)
+                self.assertIn(f"publish {prop} ", text(f"xmonad/bin/{script}"))
+                self.assertNotRegex(bar, rf'Run Com "{script}"', "asked for on a timer again")
+        events = text("xmonad/bin/xm-events")
+        for refresh in ("xm-volume refresh", "xm-dnd refresh", "xm-power refresh", "xm-power notify"):
+            self.assertIn(refresh, events)
 
     def test_keyboard_layout_sits_next_to_the_clock(self):
         template = re.search(r"template\s*=(.*?)\n\s*}", text("xmonad/xmobar/xmobarrc"), re.S).group(1)

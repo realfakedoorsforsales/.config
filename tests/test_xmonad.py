@@ -325,6 +325,70 @@ class Keys(XmonadCase):
         self.assertEqual(self.calls(), [])
 
 
+class PopupJump(XmonadCase):
+    """Alt+A (xm-popjump): to the window of the program the latest pop-up came
+    from, wherever it is; Telegram and Claude closed to the tray started again.
+    The notes are what dunst's [xm_popjump] rule has xm-popjump write."""
+    real = ("xm-popjump",)
+
+    def notes(self, *lines):
+        (self.sb.run_dir / "xm-popups").write_text("".join("\t".join(l) + "\n" for l in lines))
+
+    def jump(self):
+        self.sb.clear_calls()
+        self.x.key("alt+a")
+
+    def test_to_the_window_on_another_workspace(self):
+        tg = self.window(cls="TelegramDesktop")
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
+        other = self.window(cls="Other")
+        self.notes(("7", "Telegram Desktop", "org.telegram.desktop"))
+        self.jump()
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == tg.id, what="Telegram focused")
+        self.assertEqual(self.x.current_ws(), 0)
+        self.assertTrue(other.info() and not other.mapped(), "workspace 2 left")
+        self.wait_calls("dunstctl close 7")
+
+    def test_newest_pop_up_first_by_class_or_desktop_entry(self):
+        claude = self.window(cls="com.anthropic.Claude")
+        tg = self.window(cls="org.telegram.desktop")
+        self.notes(("3", "Telegram Desktop", "org.telegram.desktop"), ("4", "Claude", ""))
+        self.jump()
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == claude.id, what="Claude focused")
+        self.notes(("3", "Claude", ""), ("4", "Telegram Desktop", "org.telegram.desktop"))
+        self.jump()
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == tg.id, what="Telegram focused")
+
+    def test_closed_to_the_tray_starts_it_again(self):
+        self.window(cls="TelegramDesktop")
+        self.notes(("3", "Telegram Desktop", ""), ("4", "Claude", ""))
+        self.jump()
+        self.wait_calls("xm-claude")
+        self.wait_calls("dunstctl close 4")
+        self.notes(("5", "Telegram Desktop", "org.telegram.desktop"))
+        a = self.x.window_id_prop("_NET_ACTIVE_WINDOW")
+        self.jump()   # Telegram's window is there: focused, not started
+        time.sleep(0.4)
+        self.assertNotIn("telegram-desktop", self.sb.calls())
+        self.assertEqual(self.x.window_id_prop("_NET_ACTIVE_WINDOW"), a)
+
+    def test_skips_a_program_without_a_window(self):
+        tg = self.window(cls="TelegramDesktop")
+        self.window(cls="Other")
+        self.notes(("3", "Telegram Desktop", ""), ("4", "Some Daemon", ""))
+        self.jump()
+        wait_for(lambda: self.x.window_id_prop("_NET_ACTIVE_WINDOW") == tg.id, what="Telegram focused")
+
+    def test_nothing_to_go_to_says_so(self):
+        for lines in ((), (("4", "Some Daemon", ""),)):
+            with self.subTest(notes=lines):
+                self.notes(*lines)
+                self.jump()
+                wait_for(lambda: any(c.startswith("xm-notify popjump") for c in self.sb.calls()),
+                         what="the pop-up")
+
+
 class AltTab(XmonadCase):
     def test_alt_tab_goes_through_the_windows_on_this_workspace(self):
         """Not the workspaces: it was "back to the last workspace" for a while."""

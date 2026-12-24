@@ -8,6 +8,7 @@ import json
 import os
 import re
 import signal
+import subprocess
 import time
 import unittest
 from pathlib import Path
@@ -596,6 +597,15 @@ esac
 """
 EV_NMCLI = LOG_STUB + 'case "$*" in monitor) exec sleep 1000 ;; esac\nexit 0\n'
 EV_BLUETOOTHCTL = LOG_STUB + 'case "$*" in "devices Connected") cat "$XM_TEST_LOG.bt" 2>/dev/null ;; esac\nexit 0\n'
+# gdbus monitor: BlueZ's and dunst's signals, one line each, from files
+EV_GDBUS = LOG_STUB + """case "$*" in
+  *org.bluez*) exec tail -n +1 -f "$XM_TEST_LOG.bluez" ;;
+  *Notifications*) exec tail -n +1 -f "$XM_TEST_LOG.dunst" ;;
+esac
+exit 0
+"""
+BT_SIGNAL = ("/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF: org.freedesktop.DBus.Properties.PropertiesChanged "
+             "('org.bluez.Device1', {'Connected': <%s>}, @as [])")
 
 
 class Events(Case):
@@ -620,12 +630,19 @@ class Events(Case):
         self.sb.stub("wpctl", EV_WPCTL)
         self.sb.stub("nmcli", EV_NMCLI)
         self.sb.stub("bluetoothctl", EV_BLUETOOTHCTL)
+        self.sb.stub("gdbus", EV_GDBUS)
         self.file("pactl", "")
+        self.file("bluez", "")
+        self.file("dunst", "")
         self.file("sink", "Volume: 0.40")
         self.file("mic", "Volume: 1.00")
 
     def file(self, name, text):
         Path(f"{self.sb.log}.{name}").write_text(text + "\n" if text else "")
+
+    def signal(self, name, line):
+        with open(f"{self.sb.log}.{name}", "a") as f:
+            f.write(line + "\n")
 
     def nvidia(self, status):
         self.write("bus/pci/devices/0000:01:00.0/vendor", "0x10de")
@@ -716,9 +733,57 @@ class Events(Case):
     def test_bluetooth_device_connects_and_goes(self):
         self.start()
         self.file("bt", "Device AA:BB:CC:DD:EE:FF My Headset")
+        self.signal("bluez", BT_SIGNAL % "true")
         self.wait_call("Connected My Headset")
+        self.assertIn("xm-bt refresh", self.sb.calls())
         self.file("bt", "")
+        self.signal("bluez", BT_SIGNAL % "false")
         self.wait_call("Disconnected My Headset")
+
+    def test_bluetooth_asked_only_when_bluez_says_so(self):
+        """bluetoothctl every 5 s was half of this listener's CPU: now only
+        on a device's Connected changing (not its signal strength)."""
+        self.start()
+        self.sb.clear_calls()
+        self.signal("bluez", "/org/bluez/hci0/dev_AA: org.freedesktop.DBus.Properties.PropertiesChanged "
+                             "('org.bluez.Device1', {'RSSI': <int16 -60>}, @as [])")
+        time.sleep(0.6)   # many 5-tick checks
+        self.assertEqual(self.calls_with("bluetoothctl"), [])
+        self.signal("bluez", BT_SIGNAL % "true")
+        self.wait_call("bluetoothctl devices Connected")
+
+    def test_do_not_disturb_bell_follows_dunst(self):
+        """The lock screen pauses dunst too: the bar's bell follows dunst's
+        own signal, and its start."""
+        self.start()
+        self.sb.clear_calls()
+        self.signal("dunst", "/org/freedesktop/Notifications: org.freedesktop.DBus.Properties.PropertiesChanged "
+                              "('org.dunstproject.cmd0', {'displayedLength': <uint32 1>}, @as [])")
+        time.sleep(0.3)
+        self.assertEqual(self.calls_with("xm-dnd"), [], "a pop-up shown isn't a pause change")
+        self.signal("dunst", "/org/freedesktop/Notifications: org.freedesktop.DBus.Properties.PropertiesChanged "
+                              "('org.dunstproject.cmd0', {'paused': <true>, 'pauseLevel': <uint32 100>}, @as [])")
+        self.wait_call("xm-dnd refresh")
+        self.signal("dunst", "The name org.freedesktop.Notifications is owned by :1.42")
+        wait_for(lambda: len(self.calls_with("xm-dnd refresh")) == 2, what="refresh after dunst restarted")
+
+    def test_bar_fields_put_up_at_start(self):
+        self.start()
+        self.wait_call("xm-power refresh")
+        self.wait_call("xm-volume refresh")
+
+    def test_signal_listeners_stop_with_it(self):
+        """gdbus monitor waits for its next signal: BlueZ's could be hours
+        away, and it outlived a stopped xm-events (past a log out)."""
+        proc = self.start()
+        self.signal("bluez", BT_SIGNAL % "false")
+        log = str(self.sb.log)
+        tails = lambda: subprocess.run(["pgrep", "-f", f"tail -n \\+1 -f {log}.(bluez|dunst)"],
+                                       capture_output=True, text=True).stdout.split()
+        wait_for(lambda: len(tails()) == 2, what="both listeners")
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(5)
+        wait_for(lambda: tails() == [], what="the listeners gone")
 
     def test_bluetooth_switched_off_and_on_elsewhere(self):
         self.start()
@@ -730,7 +795,7 @@ class Events(Case):
     def test_power_profile_changed_elsewhere(self):
         self.start()
         self.write("firmware/acpi/platform_profile", "quiet")
-        self.wait_call("xm-power notify")
+        self.wait_call("xm-power notify")   # the pop-up, and the bar's icon
 
     def test_charger_change_has_one_popup_not_two(self):
         self.start()

@@ -1,13 +1,20 @@
 #!/bin/bash
 # Power profile (power-profiles-daemon): power-saver / balanced / performance.
 #   xm-power bar     print the xmobar segment
+#   xm-power refresh put it on the bar (xm-events, at start)
 #   xm-power cycle   switch to the next profile (bar click, Alt+Shift+P)
-#   xm-power notify  the profile's pop-up only (xm-events: changed elsewhere)
+#   xm-power notify  the profile's pop-up, and the bar (xm-events: changed elsewhere)
 #   xm-power charger on|off
 #                    the charger was plugged in / out (xm-events): balanced on
 #                    the charger, power saver on battery, with one pop-up.
 #                    Alt+Shift+P still picks another until the next plug change.
 set -euo pipefail
+
+# The bar shows the root window's _XM_POWER (xmobar's XPropertyLog), set
+# here after every change: our own, and the ones xm-events sees elsewhere
+# (Settings). Nothing polls the profile for the bar.
+publish() { LC_ALL=C.UTF-8 xprop -root -f "$1" 8u -set "$1" "$2" 2>/dev/null || true; }
+segment() { glyph "$(current)"; }
 
 glyph() {
   case $1 in
@@ -18,8 +25,8 @@ glyph() {
   esac
 }
 
-# The active profile. The bar asks every 5 s: busctl answers in ~9 ms,
-# powerprofilesctl (Python) took ~290 ms, 6% of a core on its own.
+# The active profile: busctl answers in ~9 ms, powerprofilesctl (Python)
+# takes ~290 ms.
 current() {
   local v
   v=$(busctl get-property org.freedesktop.UPower.PowerProfiles /org/freedesktop/UPower/PowerProfiles \
@@ -38,8 +45,9 @@ popup() { # profile
 
 case ${1:-bar} in
   bar)
-    glyph "$(current)"
+    segment
     echo ;;
+  refresh) publish _XM_POWER "$(segment)" ;;
   cycle)
     available=$(powerprofilesctl list | sed -n 's/^[* ] *\([a-z-]*\):$/\1/p')
     order=()
@@ -52,8 +60,12 @@ case ${1:-bar} in
       [[ ${order[i]} == "$cur" ]] && next=${order[(i + 1) % ${#order[@]}]}
     done
     powerprofilesctl set "$next"
+    publish _XM_POWER "$(glyph "$next")"
     popup "$next" ;;
-  notify) popup "$(current)" ;;
+  notify)
+    cur=$(current)
+    publish _XM_POWER "$(glyph "$cur")"
+    popup "$cur" ;;
   charger)
     case ${2:-} in
       on)  want=balanced    title=$'\U000F0084  Charging' ;;
@@ -61,9 +73,10 @@ case ${1:-bar} in
       *) echo "usage: xm-power charger on|off" >&2; exit 2 ;;
     esac
     if powerprofilesctl set "$want" 2>/dev/null; then
+      publish _XM_POWER "$(glyph "$want")"
       xm-notify power "$title" "Power profile: ${want/-/ }"
     else
       xm-notify power "$title"
     fi ;;
-  *) echo "usage: xm-power bar|cycle|notify|charger on|off" >&2; exit 2 ;;
+  *) echo "usage: xm-power bar|refresh|cycle|notify|charger on|off" >&2; exit 2 ;;
 esac

@@ -37,7 +37,9 @@
     stack_duplicates = true
     hide_duplicate_count = true
 
-    mouse_left_click = close_current
+    # left: the program's own default action (Telegram opens the chat, and
+    # brings its window up), then close; ours have none and just close
+    mouse_left_click = do_action, close_current
     mouse_middle_click = do_action, close_current
     mouse_right_click = close_all
 
@@ -68,6 +70,12 @@
 [claude]
     appname = Claude
     timeout = 30
+
+# Every pop-up's program is noted, so Alt+A can go back to it (xm-popjump;
+# it skips our own, from "xmonad").
+[xm_popjump]
+    appname = "*"
+    script = ~/.local/bin/xm-popjump
 
 # Do not disturb (xm-dnd, Alt+Shift+N) sets pause level 50; the lock screen
 # sets 100. Critical pop-ups and the do-not-disturb pop-up itself still show

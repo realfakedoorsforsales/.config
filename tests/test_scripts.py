@@ -420,37 +420,84 @@ class PowerProfile(ScriptCase):
         self.assertIn("xm-power charger off", events)
 
 
-class VolumeCache(ScriptCase):
-    """The bar reads volume and mic from a cache (wpctl is ~21 ms of CPU and
-    the bar asks every second); xm-events refreshes it on every change."""
-    real = ("xm-volume",)
+class BarProperties(ScriptCase):
+    """Volume, microphone, do not disturb and the power profile aren't asked
+    for on a timer: their scripts put the bar's segment on the root window
+    (xmobar's XPropertyLog shows it) after every change, ours and, through
+    xm-events, those made elsewhere."""
+    real = ("xm-volume", "xm-dnd", "xm-power")
 
     def setUp(self):
         super().setUp()
-        self.sb.stub("wpctl", WPCTL)
+        self.x = Xvfb(self.sb)
+        self.addCleanup(self.x.stop)
+        for name, stub in (("wpctl", WPCTL), ("dunstctl", DUNSTCTL), ("powerprofilesctl", POWERPROFILESCTL)):
+            self.sb.stub(name, stub)
 
-    def wpctl_calls(self):
-        return [c for c in self.sb.calls() if c.startswith("wpctl get-volume")]
+    def shown(self, prop):
+        """The segment as xmobar reads it (xprop shows it quoted, \\u-escaped)."""
+        r = subprocess.run(["xprop", "-root", "-notype", prop], env={**self.sb.env, "LC_ALL": "C.UTF-8"},
+                           capture_output=True, text=True)
+        m = re.search(r'= "(.*)"$', r.stdout.strip())
+        return m.group(1) if m else None
 
-    def test_bar_uses_the_cache_until_a_refresh(self):
-        self.assertIn(" 45%", self.sb.run("xm-volume", "bar").stdout)
-        self.sb.env["XM_VOL"] = "0.80"
-        self.sb.clear_calls()
-        self.assertIn(" 45%", self.sb.run("xm-volume", "bar").stdout)
-        self.assertEqual(self.wpctl_calls(), [])
-        self.sb.run("xm-volume", "refresh")          # what xm-events runs on a change
-        self.assertIn(" 80%", self.sb.run("xm-volume", "bar").stdout)
+    def same_as_bar(self, script, arg, prop):
+        self.assertEqual(self.shown(prop), self.sb.run(script, arg).stdout.rstrip("\n"), prop)
 
-    def test_keys_update_it(self):
-        self.sb.run("xm-volume", "bar")
-        self.sb.env["XM_MUTED"] = "1"
-        self.sb.run("xm-volume", "mute")
-        self.assertIn("<fc=#555555>  45%</fc>", self.sb.run("xm-volume", "bar").stdout)   # grey: muted
+    def test_volume_and_mic_refresh(self):
+        self.sb.run("xm-volume", "refresh")   # what xm-events runs on every change
+        self.same_as_bar("xm-volume", "bar", "_XM_VOL")
+        self.same_as_bar("xm-volume", "micbar", "_XM_MIC")
+        self.assertIn(" 45%", self.shown("_XM_VOL"))
+        self.sb.env.update(XM_VOL="0.80", XM_MUTED="1")
+        self.sb.run("xm-volume", "refresh")
+        self.assertIn(" 80%", self.shown("_XM_VOL"))
+        self.assertIn("#ff7b72", self.shown("_XM_MIC"))   # red: muted
 
-    def test_an_old_cache_is_read_again(self):
-        """Without xm-events nothing refreshes it: after 30 s wpctl is asked."""
-        (self.sb.run_dir / "xm-volume.DEFAULT_AUDIO_SINK").write_text("10 0 1000\n")
-        self.assertIn(" 45%", self.sb.run("xm-volume", "bar").stdout)
+    def test_keys_put_it_on_the_bar(self):
+        for arg, prop, want in (("up", "_XM_VOL", " 45%"), ("mute", "_XM_VOL", "#555555"),
+                                ("mic", "_XM_MIC", "#ff7b72")):
+            with self.subTest(key=arg):
+                self.sb.env["XM_MUTED"] = "1" if arg != "up" else ""
+                self.sb.run("xm-volume", arg)
+                self.assertIn(want, self.shown(prop) or "")
+
+    def test_do_not_disturb(self):
+        # a dunst that keeps its pause level
+        self.sb.stub("dunstctl", LOG_STUB + """f="$XM_TEST_LOG.pause"; [ -f "$f" ] || echo 0 >"$f"
+case "$1" in get-pause-level) cat "$f" ;; set-pause-level) echo "$2" >"$f" ;; count) echo 0 ;; esac
+exit 0
+""")
+        self.sb.run("xm-dnd", "refresh")
+        self.assertIn("#555555", self.shown("_XM_DND"))   # grey bell: off
+        Path(f"{self.sb.log}.pause").write_text("100\n")   # the lock screen
+        self.sb.run("xm-dnd", "refresh")   # xm-events: dunst's pause level changed
+        self.assertIn("#ff7b72", self.shown("_XM_DND"))
+        Path(f"{self.sb.log}.pause").write_text("0\n")
+        self.sb.run("xm-dnd", "toggle")    # off -> on: shown at once, not at dunst's signal
+        self.assertIn("#ff7b72", self.shown("_XM_DND"))
+        self.sb.run("xm-dnd", "toggle")
+        self.assertIn("#555555", self.shown("_XM_DND"))
+
+    def test_power_profile(self):
+        self.sb.run("xm-power", "refresh")
+        self.same_as_bar("xm-power", "bar", "_XM_POWER")
+        self.sb.run("xm-power", "cycle")   # balanced -> performance
+        self.assertIn("#ff9e64", self.shown("_XM_POWER"))
+        self.sb.run("xm-power", "charger", "off")
+        self.assertIn("#7ee787", self.shown("_XM_POWER"))   # power saver
+        self.sb.env["XM_PROFILE"] = "balanced"
+        self.sb.run("xm-power", "notify")   # xm-events: changed in Settings
+        self.same_as_bar("xm-power", "bar", "_XM_POWER")
+
+    def test_no_x_no_error(self):
+        """Run with no X (the tests' other sandboxes, a text console): the
+        segment goes nowhere, the change still happens."""
+        self.sb.env.pop("DISPLAY")
+        r = self.sb.run("xm-volume", "refresh")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        r = self.sb.run("xm-dnd", "toggle")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
 
 
 class WifiAndBluetoothCache(ScriptCase):
@@ -520,7 +567,45 @@ class DoNotDisturb(ScriptCase):
             self.assertTrue(50 <= level < 100, f"[{section}]: shown during do-not-disturb, not when locked")
 
 
-PLAYERCTL = LOG_STUB + """case "$*" in
+class PopupNotes(ScriptCase):
+    """dunst runs xm-popjump for every pop-up (DUNST_* set): it notes the
+    pop-up's program for Alt+A, nothing else."""
+    real = ("xm-popjump",)
+
+    def popup(self, id_, app, entry=""):
+        env = {"DUNST_ID": str(id_), "DUNST_APP_NAME": app, "DUNST_DESKTOP_ENTRY": entry}
+        # dunst also passes appname, summary, body, icon, urgency as arguments
+        r = subprocess.run([str(BIN / "xm-popjump"), app, "summary", "body", "", "LOW"],
+                           env={**self.sb.env, **env}, capture_output=True, text=True, timeout=10)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def notes(self):
+        p = self.sb.run_dir / "xm-popups"
+        return [l.split("\t") for l in p.read_text().splitlines()] if p.exists() else []
+
+    def test_notes_the_program_not_our_own(self):
+        self.popup(3, "Telegram Desktop", "org.telegram.desktop")
+        self.popup(4, "xmonad")
+        self.popup(5, "Claude")
+        self.assertEqual(self.notes(), [["3", "Telegram Desktop", "org.telegram.desktop"], ["5", "Claude", ""]])
+        self.assertEqual(self.sb.calls(), [], "noting runs nothing, shows nothing")
+
+    def test_keeps_the_last_twenty_one_line_each(self):
+        for i in range(25):
+            self.popup(i, f"App\t{i}\nx")
+        notes = self.notes()
+        self.assertEqual(len(notes), 20)
+        self.assertEqual(notes[-1], ["24", "App 24 x", ""])
+
+    def test_dunst_runs_it_for_every_pop_up_and_a_click_does_the_action(self):
+        rc = (REPO / "config/dunst/dunstrc").read_text()
+        body = re.search(r"^\[xm_popjump\]\n(.*?)(?=^\[|\Z)", rc, re.S | re.M).group(1)
+        self.assertIn('appname = "*"', body)
+        self.assertIn("script = ~/.local/bin/xm-popjump", body)
+        self.assertRegex(rc, r"(?m)^\s*mouse_left_click = do_action, close_current$")
+
+
+PLAYERCTL =LOG_STUB + """case "$*" in
   play-pause|next|previous) [ -z "$XM_NO_PLAYER" ] ;;
   status) echo "${XM_STATUS:-Playing}" ;;
   "metadata artist") echo "Simon & Garfunkel" ;;

@@ -85,9 +85,9 @@ def get_secrets(invocation, conn, path, setting_name, flags):
     def done(proc, result):
         pending.pop((path, setting_name), None)
         try:
-            ok, out, _ = proc.communicate_utf8_finish(result)
+            _, out, _ = proc.communicate_utf8_finish(result)
         except GLib.Error:
-            ok, out = False, ""
+            out = ""
         password = (out or "").rstrip("\n")
         if proc.get_exit_status() != 0 or not password:
             invocation.return_dbus_error(ERR + "UserCanceled", "Cancelled")
