@@ -9,18 +9,23 @@ out of focus.
                              starts. It stays until everything xmonad starts
                              is up, except the bar and tray (they open
                              frosted over the desktop, as at every Alt+B);
-                             MIN_S at least, MAX_S at most. Then it fades
-                             out: the desktop comes into focus.
+                             MIN_S at least, MAX_S at most. The logo isn't
+                             on the login screen: it comes up out of the
+                             picture (LOGO_IN_S), then the whole screen
+                             fades out: the desktop comes into focus.
                              Its picture is drawn on the root window first,
                              before GTK loads (on screen ~0.1 s after start),
                              and stays the root background until the
                              wallpaper comes: picom's first frames at start
-                             show only the root, black without it.
+                             show only the root, black without it. Without
+                             the logo: that is the login screen's picture.
   xm-splash goodbye ACTION   the session menu's logout, reboot or poweroff
                              (xm-session): the screen fades out of focus
                              (blurred like the lock, xm-lock-image), with the
                              logo and what is happening ("Shutting down"),
-                             then ACTION runs. If it fails, or the session
+                             then ACTION runs. Once it is under way the
+                             logo dims into the picture (LOGO_OUT_S), the
+                             way the screen goes dark. If it fails, or the session
                              is still there STUCK_S later, the screen comes
                              back into focus and a pop-up says so.
   xm-splash pending          what the welcome screen still waits for, one per
@@ -31,7 +36,8 @@ lock: xmonad, xm-loading and picom's frost leave them alone, and they fade
 instead of frost and puff (they are a blur over the whole screen
 themselves). A fade draws the window see-through (ARGB) rather than
 setting its opacity, which frost.glsl would read as frost between 0.90 and
-0.99. Without a compositor they appear and go at once.
+0.99. Without a compositor they appear and go at once; the logo still
+fades (it is blended into the opaque picture, not see-through).
 """
 import ctypes
 import io
@@ -48,6 +54,8 @@ MAX_S = float(os.environ.get("XM_SPLASH_MAX", "15"))   # at most: something didn
 SETTLE_S = 0.4      # after the last program is up: its first drawing, picom's first frame
 FADE_OUT_S = 0.4    # welcome leaving
 FADE_IN_S = 0.3     # goodbye coming
+LOGO_IN_S = 0.4     # welcome: the logo comes up out of the login screen's picture
+LOGO_OUT_S = 0.8    # goodbye: the logo dims away (the session is killed ~1 s on)
 STUCK_S = 60        # goodbye: the action worked, yet the session is still here
 LOGO_WIDTH = 0.2    # of the primary monitor's width (384 px at 1920)
 LOGIN_IMAGE = Path(os.environ.get("XM_LOGIN_DIR", "/var/lib/xm-login")) / "background.png"
@@ -367,11 +375,11 @@ def load_image(background):
         return None
 
 
-def render_picture(size, monitors, primary, image, caption=None):
+def render_picture(size, monitors, primary, image, caption=None, logo=True):
     """The screen's picture (cairo RGB24): image as each monitor's
     background ('cover') or the whole screen ('screen'), the logo in the
-    middle of the primary monitor, caption (glyph, text) under it.
-    monitors, primary: (x, y, w, h)."""
+    middle of the primary monitor (unless not logo), caption (glyph, text)
+    under it. monitors, primary: (x, y, w, h)."""
     import cairo
     w, h = size
     surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
@@ -394,6 +402,21 @@ def render_picture(size, monitors, primary, image, caption=None):
             cr.get_source().set_filter(cairo.FILTER_GOOD)
             cr.paint()
             cr.restore()
+    box, layout, at = place(cr, size, primary, caption)
+    if logo:
+        draw_logo(cr, box)
+    if layout:
+        from gi.repository import PangoCairo
+        cr.move_to(*at)
+        cr.set_source_rgba(1, 1, 1, 0.9)
+        PangoCairo.show_layout(cr, layout)
+    return surf
+
+
+def place(cr, size, primary, caption):
+    """Where the logo goes (x, y, w, h) and the caption's layout and spot:
+    the two together in the middle of the primary monitor."""
+    w, h = size
     gx, gy, gw, gh = primary or (0, 0, w, h)
     lw = gw * LOGO_WIDTH
     lh = lw * LOGO_SIZE[1] / LOGO_SIZE[0]
@@ -413,6 +436,12 @@ def render_picture(size, monitors, primary, image, caption=None):
     th = layout.get_pixel_size()[1] if layout else 0
     top = gy + (gh - lh - (gap + th if layout else 0)) / 2
     left = gx + (gw - lw) / 2
+    tw = layout.get_pixel_size()[0] if layout else 0
+    return (left, top, lw, lh), layout, (gx + (gw - tw) / 2, top + lh + gap)
+
+
+def draw_logo(cr, box):
+    left, top, lw, lh = box
     cr.save()
     cr.translate(left, top)
     cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
@@ -425,19 +454,55 @@ def render_picture(size, monitors, primary, image, caption=None):
         cr.set_source_rgb(r / 255, g / 255, b / 255)
         cr.fill()
     cr.restore()
-    if layout:
-        from gi.repository import PangoCairo
-        tw = layout.get_pixel_size()[0]
-        cr.move_to(gx + (gw - tw) / 2, top + lh + gap)
-        cr.set_source_rgba(1, 1, 1, 0.9)
-        PangoCairo.show_layout(cr, layout)
-    return surf
+
+
+def add_logo(bare, primary, caption=None):
+    """bare (render_picture's without the logo) with it: a copy, and the
+    logo's box in whole pixels (x, y, w, h), all a fade has to redraw."""
+    import cairo
+    w, h = bare.get_width(), bare.get_height()
+    surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
+    cr = cairo.Context(surf)
+    cr.set_source_surface(bare, 0, 0)
+    cr.paint()
+    box = place(cr, (w, h), primary, caption)[0]
+    draw_logo(cr, box)
+    x0, y0 = int(box[0]) - 1, int(box[1]) - 1   # antialiasing's pixel around it
+    return surf, (x0, y0, int(box[0] + box[2]) + 2 - x0, int(box[1] + box[3]) + 2 - y0)
+
+
+def blend(cr, bare, full, box, alpha, logo):
+    """The window's picture: bare and full (render_picture's without and
+    with the logo, opaque) mixed by logo (0 none, 1 all) inside box, all of
+    it at alpha (0 clear, 1 shown) on cr, which is clear."""
+    import cairo
+    cr.save()
+    cr.set_operator(cairo.OPERATOR_OVER)
+    group = alpha < 1 and 0 < logo < 1   # see-through and mid-fade: one blend, not two
+    if group:
+        cr.push_group()
+    a = 1.0 if group else alpha
+    cr.set_source_surface(full if logo >= 1 else bare, 0, 0)
+    cr.paint_with_alpha(a)
+    if 0 < logo < 1:
+        cr.save()
+        cr.rectangle(*box)
+        cr.clip()
+        cr.set_source_surface(full, 0, 0)
+        cr.paint_with_alpha(a * logo)
+        cr.restore()
+    if group:
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(alpha)
+    cr.restore()
 
 
 # --- the window ---
 
-def splash_window(image, caption=None, on_picture=None, frame=None):
-    """image: load_image's. frame: the picture, if already drawn."""
+def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
+    """image: load_image's. frame: the picture without the logo, if already
+    drawn; on_picture gets it whenever it is drawn again. logo: how much of
+    the logo shows (0 to 1) at first."""
     import cairo
     import gi
     gi.require_version("Gtk", "3.0")
@@ -461,10 +526,11 @@ def splash_window(image, caption=None, on_picture=None, frame=None):
             screen.connect("monitors-changed", lambda s: self.fit())
             self.image = image
             self.alpha = 1.0
-            self.frame = None
+            self.logo = logo
+            self.bare = self.frame = None
             self.fit()
             if frame is not None and (frame.get_width(), frame.get_height()) == self.size:
-                self.frame = frame
+                self.bare = frame
             GLib.timeout_add(100, self.keep_on_top)
 
         def composited(self):
@@ -475,7 +541,7 @@ def splash_window(image, caption=None, on_picture=None, frame=None):
             self.size = (w, h)
             self.win.move(0, 0)
             self.win.resize(w, h)
-            self.frame = None
+            self.bare = self.frame = None
             self.win.queue_draw()
 
         def keep_on_top(self):
@@ -490,19 +556,19 @@ def splash_window(image, caption=None, on_picture=None, frame=None):
             primary = d.get_primary_monitor() or (ms[0] if ms else None)
             return [m.get_geometry() for m in ms], primary.get_geometry() if primary else None
 
-        def render(self):
-            """The whole picture, drawn once: each fade frame only blends it."""
-            monitors, primary = self.monitors()
-            return render_picture(self.size, [(g.x, g.y, g.width, g.height) for g in monitors],
-                                  (primary.x, primary.y, primary.width, primary.height)
-                                  if primary else None, self.image, caption)
-
         def picture(self):
+            """The picture without and with the logo, drawn once: each fade
+            frame only blends them."""
             if self.frame is None:
-                self.frame = self.render()
-                if on_picture:
-                    on_picture(self.frame)
-            return self.frame
+                monitors, primary = self.monitors()
+                primary = (primary.x, primary.y, primary.width, primary.height) if primary else None
+                if self.bare is None:
+                    self.bare = render_picture(self.size, [(g.x, g.y, g.width, g.height)
+                                                           for g in monitors],
+                                               primary, self.image, caption, logo=False)
+                    if on_picture:
+                        on_picture(self.bare)
+                self.frame, self.box = add_logo(self.bare, primary, caption)
 
         def draw(self, widget, cr):
             cr.set_operator(cairo.OPERATOR_SOURCE)
@@ -510,9 +576,7 @@ def splash_window(image, caption=None, on_picture=None, frame=None):
             cr.paint()
             if self.alpha > 0:
                 self.picture()
-                cr.set_operator(cairo.OPERATOR_OVER)
-                cr.set_source_surface(self.frame, 0, 0)
-                cr.paint_with_alpha(self.alpha)
+                blend(cr, self.bare, self.frame, self.box, self.alpha, self.logo)
             return True
 
         def show(self, alpha):
@@ -531,14 +595,24 @@ def splash_window(image, caption=None, on_picture=None, frame=None):
                     self.win.hide()
                 GLib.idle_add(done)
                 return
-            start, t0 = self.alpha, None
+            self.animate("alpha", to, seconds, done, lambda t: 1 - (1 - t) ** 2)
+
+        def fade_logo(self, to, seconds, done=None):
+            """The logo alone to `to` (0 gone into the picture, 1 shown),
+            smooth at both ends; with or without a compositor (the picture
+            stays opaque)."""
+            self.animate("logo", to, seconds, done or (lambda: None),
+                         lambda t: t * t * (3 - 2 * t))
+
+        def animate(self, attr, to, seconds, done, ease):
+            start, t0 = getattr(self, attr), None
 
             def tick(widget, clock):
                 nonlocal t0
                 now = clock.get_frame_time() / 1e6
                 t0 = now if t0 is None else t0
                 t = min(1.0, (now - t0) / seconds)
-                self.alpha = start + (to - start) * (1 - (1 - t) ** 2)
+                setattr(self, attr, start + (to - start) * ease(t))
                 widget.queue_draw()
                 if t >= 1:
                     GLib.idle_add(done)
@@ -557,12 +631,18 @@ def welcome():
     x = X()
     # The picture first, on the root window, before GTK loads (~0.15 s):
     # the screen shows it at once; the window maps over it, the same.
+    # Without the logo, as the login screen: it comes up once the window is there.
     image = load_image(welcome_background())
-    frame = render_picture(x.size(), *x.monitors(), image)
+    frame = render_picture(x.size(), *x.monitors(), image, logo=False)
     x.put_root_picture(frame)
-    splash, GLib, Gtk = splash_window(image, on_picture=x.put_root_picture, frame=frame)
+    splash, GLib, Gtk = splash_window(image, on_picture=x.put_root_picture, frame=frame, logo=0.0)
     splash.show(1.0)
-    t0, ready = time.monotonic(), None
+    t0, ready, logo_up = time.monotonic(), None, False
+
+    def up():
+        nonlocal logo_up
+        logo_up = True
+    splash.fade_logo(1.0, LOGO_IN_S, up)
 
     def check():
         nonlocal ready, given_back
@@ -576,6 +656,8 @@ def welcome():
             ready = None
         elif ready is None:
             ready = now
+        if not logo_up and now - t0 < MAX_S:   # not gone while it still comes up
+            return True
         if (ready is not None and now - ready >= SETTLE_S and now - t0 >= MIN_S) or now - t0 >= MAX_S:
             given_back = x.take_root_picture_back()
             splash.fade(0.0, FADE_OUT_S, Gtk.main_quit)
@@ -613,6 +695,7 @@ def goodbye(action):
             err = (proc.stderr.read() or "").strip().splitlines()
             failed(err[-1] if err else f"{cmd[0]} failed ({proc.returncode})")
         else:   # going: the session ends and takes this window with it
+            splash.fade_logo(0.0, LOGO_OUT_S)
             GLib.timeout_add_seconds(STUCK_S, stuck)
         return False
 

@@ -13,6 +13,27 @@ from xmtest import BIN, LOG_STUB, SCREEN, Sandbox, Xvfb, wait_for
 
 # a program that stays up under its own name (a script's process is named after it)
 STAYS_UP = "#!/bin/sh\nsleep 30\n"
+GREEN = (40, 120, 40)
+LOGO_PURPLE = (0x5e, 0x50, 0x86)   # the lambda's
+
+
+def load_splash():
+    import importlib.machinery
+    import importlib.util
+    loader = importlib.machinery.SourceFileLoader("xm_splash", str(BIN / "xm-splash"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_splash", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def logo_point(caption=None):
+    """A pixel well inside the logo's lambda (units (9, 5) of 17 x 12), on
+    the test screen (no RandR monitors: the whole screen is the primary)."""
+    import cairo
+    mod = load_splash()
+    cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_RGB24, 1, 1))
+    left, top, lw, lh = mod.place(cr, SCREEN, None, caption)[0]
+    return round(left + 9 * lw / 17), round(top + 5 * lh / 12)
 
 
 class Splash(unittest.TestCase):
@@ -95,6 +116,20 @@ class Splash(unittest.TestCase):
         self.x._run("xdotool", "windowunmap", "--sync", str(wid))
         self.assertEqual(self.x.pixel(100, 100), (40, 120, 40), "the root, under the window")
 
+    def test_welcome_logo_comes_up_out_of_the_login_picture(self):
+        """The login screen has no Haskell logo: the root picture (what is
+        on screen before the window) hasn't either, the window brings it."""
+        from PIL import Image
+        login = self.sb.home / "login"
+        login.mkdir()
+        Image.new("RGB", (64, 36), GREEN).save(login / "background.png")
+        self.start("xm-splash", "welcome", XM_SPLASH_MAX="5", XM_LOGIN_DIR=str(login))
+        wid = wait_for(self.splash_window, 10, what="the welcome screen")
+        at = logo_point()
+        wait_for(lambda: self.x.pixel(*at) == LOGO_PURPLE, 3, what="the logo up")
+        self.x._run("xdotool", "windowunmap", "--sync", str(wid))
+        self.assertEqual(self.x.pixel(*at), GREEN, "no logo on the root picture")
+
     def test_welcome_leaves_a_wallpaper_alone(self):
         self.x._run("xprop", "-root", "-f", "_XROOTPMAP_ID", "32x", "-set", "_XROOTPMAP_ID", "0x1234")
         self.start("xm-splash", "welcome", XM_SPLASH_MAX="5")
@@ -163,6 +198,35 @@ class Splash(unittest.TestCase):
         self.assertIsNone(p.poll(), "it stays until the session ends")
         self.assertTrue(self.splash_window())
 
+    def goodbye_on_green(self, action):
+        from PIL import Image
+        shot = self.sb.run_dir / "xm-lock" / "screen.png"
+        shot.parent.mkdir(exist_ok=True)
+        Image.new("RGB", SCREEN, GREEN).save(shot)
+        self.sb.stub("xm-lock-image", LOG_STUB + f"echo {shot}\n")
+        for name in ("systemctl", "loginctl"):   # the logo seen before the action is under way
+            self.sb.stub(name, LOG_STUB + "sleep 1\n")
+        self.sb.env["XDG_SESSION_ID"] = "7"
+        mod = load_splash()
+        glyph, _, doing, cmd = mod.ACTIONS[action]
+        cmd = cmd[:-1] + ["7"] if action == "logout" else cmd
+        self.start("xm-splash", "goodbye", action)
+        wait_for(self.splash_window, 10, what="the goodbye screen")
+        at = logo_point((glyph, doing))
+        wait_for(lambda: self.x.pixel(*at) == LOGO_PURPLE, 3, what="the logo shown")
+        wait_for(lambda: " ".join(cmd) in self.sb.calls(), 5, what=" ".join(cmd))
+        return at
+
+    def test_goodbye_dims_the_logo(self):
+        for action in ("logout", "reboot", "poweroff"):
+            with self.subTest(action=action):
+                self.stop_all()
+                self.procs.clear()
+                wait_for(lambda: self.splash_window() is None, 5, what="the last one gone")
+                at = self.goodbye_on_green(action)
+                wait_for(lambda: self.x.pixel(*at) == GREEN, 3, what="the logo dimmed into the picture")
+                self.assertTrue(self.splash_window(), "the screen itself stays")
+
     def test_goodbye_each_action(self):
         for action, call in [("reboot", "systemctl reboot"), ("logout", "loginctl terminate-session 7")]:
             with self.subTest(action=action):
@@ -207,6 +271,51 @@ class Splash(unittest.TestCase):
                 self.assertEqual(self.sb.calls(), [call])
 
 
+class Picture(unittest.TestCase):
+    """The logo's fade: the picture without and with it, mixed."""
+
+    def setUp(self):
+        import cairo
+        self.cairo, self.mod = cairo, load_splash()
+        self.bare = self.mod.render_picture((340, 240), [], None, None, logo=False)
+        self.full, self.box = self.mod.add_logo(self.bare, None)
+        x, y, w, h = self.box
+        self.at = (x + 1 + round(9 * (w - 3) / 17), y + 1 + round(5 * (h - 3) / 12))
+
+    def pixel(self, surf, at):
+        surf.flush()
+        b, g, r, a = bytes(surf.get_data()[at[1] * surf.get_stride() + at[0] * 4:][:4])
+        return r, g, b, a
+
+    def drawn(self, alpha, logo):
+        out = self.cairo.ImageSurface(self.cairo.FORMAT_ARGB32, 340, 240)
+        self.mod.blend(self.cairo.Context(out), self.bare, self.full, self.box, alpha, logo)
+        return out
+
+    def test_bare_has_no_logo(self):
+        self.assertEqual(self.pixel(self.bare, self.at), self.pixel(self.bare, (5, 5)))
+        self.assertEqual(self.pixel(self.full, self.at)[:3], LOGO_PURPLE)
+        self.assertEqual(self.pixel(self.full, (5, 5)), self.pixel(self.bare, (5, 5)))
+
+    def test_logo_mixes_in(self):
+        bg = self.pixel(self.bare, self.at)
+        for logo in (0.0, 0.5, 1.0):
+            with self.subTest(logo=logo):
+                got = self.pixel(self.drawn(1.0, logo), self.at)
+                want = [round(b + (l - b) * logo) for b, l in zip(bg[:3], LOGO_PURPLE)]
+                for g, w in zip(got[:3], want):
+                    self.assertLessEqual(abs(g - w), 1, (got, want))
+                self.assertEqual(got[3], 255)
+
+    def test_see_through_mid_fade_is_one_blend(self):
+        """Half shown, logo half in: half the mix, not the logo laid twice."""
+        got = self.pixel(self.drawn(0.5, 0.5), self.at)
+        mix = self.pixel(self.drawn(1.0, 0.5), self.at)
+        self.assertLessEqual(abs(got[3] - 128), 1)
+        for g, m in zip(got[:3], mix[:3]):   # premultiplied
+            self.assertLessEqual(abs(g - m / 2), 1.5, (got, mix))
+
+
 class ProcessNames(unittest.TestCase):
     """What the welcome screen waits for is found by process name."""
 
@@ -214,13 +323,8 @@ class ProcessNames(unittest.TestCase):
         # The kernel keeps 15 bytes of a name: a long Cyrillic one ends
         # mid-character. Reading it as text raised, the splash's timer died
         # with it, and the splash stayed over the whole session.
-        import ctypes
-        import importlib.machinery
-        import importlib.util
         import subprocess
-        loader = importlib.machinery.SourceFileLoader("xm_splash", str(BIN / "xm-splash"))
-        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_splash", loader))
-        loader.exec_module(mod)
+        mod = load_splash()
         child = subprocess.Popen([sys.executable, "-c", (
             "import ctypes, sys; ctypes.CDLL(None).prctl(15, 'приложение'.encode(), 0, 0, 0); "
             "sys.stdout.write('ok\\n'); sys.stdout.flush(); sys.stdin.read()")],

@@ -6,6 +6,15 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.2.0 — 2026-12-24
+
+- Welcome screen: the Haskell logo comes up out of the login screen's
+  picture (0.4 s, smooth) instead of appearing at once; the screen leaves
+  only once it is fully up.
+- Log out, reboot and shut down: once the action is under way, the logo
+  dims away into the blurred screen (0.8 s); "Shutting down" (or "Logging
+  out", "Rebooting") stays.
+
 ## 1.1.0 — 2026-12-24
 
 - Three-finger swipe on the touchpad: previous / next workspace (fingers
