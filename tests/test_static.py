@@ -14,8 +14,8 @@ from xmtest import Sandbox, BIN, MODS, REPO, bindings, cheat_sheet, key_dump, xm
 SHELL_SCRIPTS = sorted(
     p for p in [*BIN.glob("xm-*"), REPO / "xmonad/build", REPO / "config/autorandr/postswitch",
                 REPO / "install.sh", REPO / "config/x11/xsessionrc", REPO / "tests/run",
-                REPO / "hooks/pre-push", REPO / "config/system/sbin/xm-netwatch-feed"]
-    if re.match(r"#!.*\b(ba)?sh\b", p.read_text().split("\n", 1)[0]) or p.name == "xsessionrc")
+                REPO / "hooks/pre-push", REPO / "config/bash/history.bash", REPO / "config/system/sbin/xm-netwatch-feed"]
+    if re.match(r"#!.*\b(ba)?sh\b", p.read_text().split("\n", 1)[0]) or p.name in ("xsessionrc", "history.bash"))
 PY_SCRIPTS = sorted(p for p in BIN.glob("xm-*") if "python3" in p.read_text().split("\n", 1)[0])
 
 

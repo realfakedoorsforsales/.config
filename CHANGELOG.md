@@ -6,6 +6,14 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.13.0 — 2026-12-26
+
+- One bash history for every terminal: each command is kept as soon as it's done
+  (not when its terminal closes), with its time, and without a limit. Ctrl+R
+  searches all of it with fzf, newest first; ↑ keeps to the terminal's own.
+  `install.sh` adds one line to `~/.bashrc` and copies the old `~/.bash_history`
+  into the new file, `~/.local/state/bash/history`, once. New package: fzf.
+
 ## 1.12.0 — 2026-12-25
 
 - Experimental: the logo over a loading program is no longer drawn and undrawn.

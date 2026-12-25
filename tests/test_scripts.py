@@ -6,6 +6,7 @@ import importlib.util
 import os
 import pty
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -1601,6 +1602,7 @@ class InstallScript(ScriptCase):
         "config/autorandr/postswitch": ".config/autorandr/postswitch",
         "config/autostart/picom.desktop": ".config/autostart/picom.desktop",
         "config/xdg-desktop-portal/xmonad-portals.conf": ".config/xdg-desktop-portal/xmonad-portals.conf",
+        "config/bash/history.bash": ".config/bash/history.bash",
         "config/x11/Xresources": ".Xresources",
         "config/x11/xsessionrc": ".xsessionrc",
         "config/x11/xinputrc": ".xinputrc",
@@ -1701,3 +1703,241 @@ class InstallScript(ScriptCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_bash_history_is_hooked_into_bashrc_once(self):
+        """One line at the end of your ~/.bashrc, nothing else in it touched."""
+        rc = self.sb.home / ".bashrc"
+        rc.write_text("alias l=ls\n")
+        self.install()
+        self.assertRegex(rc.read_text(), r'\Aalias l=ls\n\n\. "\$HOME/\.config/bash/history\.bash"[^\n]*\n\Z')
+        self.assertNotIn(".bashrc doesn't load", self.check().stdout)
+        once = rc.read_text()
+        self.install()
+        self.assertEqual(rc.read_text(), once)
+        rc.write_text("alias l=ls\n")
+        self.assertIn("~/.bashrc doesn't load", self.check().stdout)
+
+    def test_old_bash_history_is_copied_once(self):
+        old, new = self.sb.home / ".bash_history", self.sb.home / ".local/state/bash/history"
+        old.write_text("ls\ngit log\n")
+        self.install()
+        self.assertEqual(new.read_text(), "#0\nls\n#0\ngit log\n")
+        self.assertEqual(new.stat().st_mode & 0o777, 0o600, "readable by others")
+        self.assertEqual(old.read_text(), "ls\ngit log\n", "the old file changed")
+        new.write_text("#0\nmine\n")
+        self.install()
+        self.assertEqual(new.read_text(), "#0\nmine\n", "written over")
+
+
+class Terminal:
+    """An interactive bash on a pty of its own, as in a terminal window."""
+
+    def __init__(self, sb):
+        self.master, slave = pty.openpty()
+        self.proc = subprocess.Popen(["bash", "-i"], env=sb.env | {"TERM": "xterm-256color"}, cwd=sb.home,
+                                     stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        self.out, self.n = b"", 0
+        self.type("")
+
+    def read(self):
+        while select.select([self.master], [], [], 0)[0]:
+            try:
+                got = os.read(self.master, 65536)
+            except OSError:   # bash has ended
+                break
+            if not got:
+                break
+            self.out += got
+        return self.out.decode(errors="replace")
+
+    def keys(self, text):
+        os.write(self.master, text.encode())
+
+    def type(self, line):
+        """Runs a line; returns once bash is back at the prompt after it."""
+        if line:
+            self.keys(line + "\r")
+        self.n += 1
+        self.keys(f" echo at-$(({self.n}+1000))\r")   # a space first: not in the history
+        wait_for(lambda: f"at-{self.n + 1000}" in self.read(), timeout=15, what=f"the prompt after {line!r}")
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        os.close(self.master)
+
+
+class BashHistory(ScriptCase):
+    """config/bash/history.bash in real interactive shells. fzf is a stub: it
+    keeps the list it was given and picks the first command with $PICK in it."""
+
+    FZF = """#!/usr/bin/env python3
+import os, sys
+data = sys.stdin.buffer.read()
+open(os.environ["FZF_LIST"], "wb").write(data)
+open(os.environ["FZF_LIST"] + ".args", "w").write("\\n".join(sys.argv[1:]))
+for item in data.decode().split("\\0"):
+    if os.environ["PICK"] in item:
+        print(item)
+        sys.exit(0)
+sys.exit(130)
+"""
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("fzf", self.FZF)
+        self.list = self.sb.root / "fzf-list"
+        self.sb.env |= {"FZF_LIST": str(self.list), "PICK": "nothing-like-it"}
+        self.file = self.sb.home / ".local/state/bash/history"
+        # the history lines of the real ~/.bashrc, a prompt hook as starship's, then ours
+        (self.sb.home / ".bashrc").write_text(
+            "HISTCONTROL=ignoreboth\nshopt -s histappend\nHISTSIZE=1000\nHISTFILESIZE=2000\n"
+            "status() { last=$?; }\nPROMPT_COMMAND=status\n"
+            f". {REPO}/config/bash/history.bash\n")
+
+    def terminal(self):
+        t = Terminal(self.sb)
+        self.addCleanup(t.close)
+        return t
+
+    def search(self, t):
+        """Ctrl+R in this terminal: the commands fzf was given, with their times."""
+        self.list.unlink(missing_ok=True)
+        t.keys("\x12")
+        wait_for(lambda: Path(f"{self.list}.args").exists() and self.list.exists(), what="Ctrl+R to run fzf")
+        return [tuple(i.split("\t", 1)) for i in self.list.read_text().split("\0") if i]
+
+    def test_ctrl_r_finds_what_another_open_terminal_ran(self):
+        a, b = self.terminal(), self.terminal()
+        a.type("echo from-a")
+        b.type("echo from-b")
+        found = self.search(a)
+        self.assertEqual([c for _, c in found], ["echo from-b", "echo from-a"], "newest first")
+        self.assertRegex(found[0][0], r"^\d{4}-\d\d-\d\d \d\d:\d\d$")
+
+    def test_up_keeps_to_this_terminals_commands(self):
+        a, b = self.terminal(), self.terminal()
+        a.type("echo from-a")
+        b.type("echo from-b")
+        a.keys("\x1b[A\x01: up \x05\r")   # Up, then ": up " before the command
+        a.type("")
+        self.assertIn(": up echo from-a", self.file.read_text())
+
+    def test_a_killed_terminal_loses_nothing(self):
+        t = self.terminal()
+        t.type("echo before-the-crash")
+        t.proc.kill()
+        self.assertIn("echo before-the-crash", self.file.read_text())
+        self.assertEqual(self.file.stat().st_mode & 0o777, 0o600)
+
+    def test_one_still_running_when_its_terminal_closes_is_kept(self):
+        t = self.terminal()
+        t.keys("sleep 300\r")
+        wait_for(lambda: "sleep" in self.children(t), what="sleep to run")
+        os.killpg(os.tcgetpgrp(t.master), signal.SIGHUP)   # as the terminal does
+        t.proc.send_signal(signal.SIGHUP)
+        t.proc.wait(timeout=10)
+        self.assertEqual(self.file.read_text().count("\nsleep 300\n"), 1)
+
+    def children(self, t):
+        return self.sb.run("ps", "-o", "comm=", "--ppid", t.proc.pid).stdout.split()
+
+    def test_the_pick_lands_on_the_prompt_and_waits(self):
+        self.sb.env["PICK"] = "выбор"
+        t = self.terminal()
+        t.type("echo выбор")
+        t.type("echo other")
+        t.keys("oth")
+        self.search(t)
+        self.assertIn("--query=oth", Path(f"{self.list}.args").read_text().split("\n"))
+        self.assertEqual(self.file.read_text().count("выбор"), 1, "it ran by itself")
+        t.keys("-edited\r")   # typed at its end
+        t.type("")
+        self.assertIn("\necho выбор-edited\n", self.file.read_text())
+
+    def test_escape_leaves_the_prompt_as_it_was(self):
+        t = self.terminal()
+        t.keys("echo half")
+        self.search(t)
+        t.keys("-typed\r")
+        t.type("")
+        self.assertIn("\necho half-typed\n", self.file.read_text())
+
+    def test_a_command_of_several_lines_stays_one(self):
+        t = self.terminal()
+        t.keys("cat <<E\rone\rtwo\rE\r")
+        t.type("")
+        self.assertEqual([c for _, c in self.search(t)], ["cat <<E\none\ntwo\nE"])
+
+    def test_repeats_and_old_commands(self):
+        """Each command once; the ones from before times were kept have none."""
+        self.file.parent.mkdir(parents=True)
+        self.file.write_text("#0\nls\n#0\ngit log\n#1750000000\nls\n#0\nold\n")
+        found = self.search(self.terminal())
+        self.assertEqual([c for _, c in found], ["old", "ls", "git log"])
+        self.assertEqual([bool(w.strip()) for w, _ in found], [False, True, False])
+
+    def test_a_space_first_keeps_it_out(self):
+        t = self.terminal()
+        t.type(" echo secret")
+        t.type("echo public")
+        self.assertNotIn("secret", self.file.read_text())
+
+    def test_nothing_is_cut_however_long(self):
+        """~/.bashrc's HISTFILESIZE=2000 cut the file in every new shell."""
+        self.file.parent.mkdir(parents=True)
+        self.file.write_text("".join(f"#0\necho {i}\n" for i in range(5000)))
+        t = self.terminal()
+        t.type("echo new")
+        t.keys("exit\r")
+        t.proc.wait(timeout=10)
+        self.assertEqual(self.file.read_text().count("\necho "), 5001)
+
+    def test_loading_bashrc_again_cuts_nothing(self):
+        """The second time, its HISTFILESIZE=2000 came with HISTFILE already
+        on the shared file: that cut it to 2000."""
+        self.file.parent.mkdir(parents=True)
+        self.file.write_text("".join(f"#0\necho {i}\n" for i in range(5000)))
+        t = self.terminal()
+        t.type("echo new")
+        t.type(" . ~/.bashrc")
+        t.type(" . ~/.bashrc")
+        t.type("echo newer")
+        self.assertEqual(self.file.read_text().count("\necho "), 5002)
+        self.assertFalse((self.sb.home / ".history").exists(), "bash's own name when HISTFILE is empty")
+        t.type(" echo known:$(history | grep -c 'echo 4999$')")   # not read in again
+        self.assertIn("known:1\r", t.read())
+
+    def test_a_terminal_open_since_before_brings_its_commands(self):
+        """Its history was ~/.bash_history until it loads ~/.bashrc again."""
+        rc = self.sb.home / ".bashrc"
+        now = rc.read_text()
+        rc.write_text(now.replace(f". {REPO}/config/bash/history.bash\n", ""))
+        t = self.terminal()
+        t.type("echo earlier")
+        rc.write_text(now)
+        t.type(" . ~/.bashrc")
+        t.type("echo later")
+        self.assertEqual([c for _, c in self.search(t)], ["echo later", "echo earlier"])
+
+    def test_the_rest_of_bashrc_still_works(self):
+        """$? reaches the prompt's hooks, loading twice adds nothing, and
+        `history` prints no times (the "alert" alias reads the command there)."""
+        t = self.terminal()
+        t.type(". ~/.bashrc; . ~/.config-none 2>/dev/null; . ~/.bashrc")
+        t.keys("(exit 7)\r echo status-$last-$?\r")
+        wait_for(lambda: "status-7-7" in t.read(), what="the exit status")
+        t.type(' echo "hooks:${#PROMPT_COMMAND[@]}"')
+        self.assertIn("hooks:2", t.read())
+        t.type("echo last-one")
+        t.type(" history | tail -n1 | sed 's/^ *[0-9]* */<&/; s/^<[ 0-9]*/</; s/$/>/'")
+        self.assertIn("<echo last-one>", t.read())
+
+    def test_without_fzf_ctrl_r_stays_bashs_own(self):
+        (self.sb.home / ".bashrc").write_text(
+            f"command() {{ return 1; }}\n. {REPO}/config/bash/history.bash\nunset -f command\n")
+        t = self.terminal()
+        t.type(" bind -q reverse-search-history")
+        self.assertIn('invoked via "\\C-r"', t.read())

@@ -7,7 +7,7 @@ the bar, dunst shows a pop-up for every change, and a handful of small `xm-*`
 scripts do the rest.
 
 [Install](#install) · [Keys](#keys) · [Bar](#bar) · [Windows](#windows) ·
-[Scripts](#scripts) · [Tests](#tests) · [First session](#first-session-checks)
+[Bash history](#bash-history) · [Scripts](#scripts) · [Tests](#tests) · [First session](#first-session-checks)
 
 The version is in [`VERSION`](VERSION) (also a git tag, `vX.Y.Z`); what each one
 changed is in [`CHANGELOG.md`](CHANGELOG.md).
@@ -47,6 +47,7 @@ xmonad/                    the XMonad environment
 config/                    other programs' settings (-> ~/.config, ~)
   dunst/  picom/           pop-ups; vsync against screen tearing, frost.glsl (frosted new windows)
   gammastep/               night light
+  bash/history.bash        one history for every terminal, Ctrl+R (~/.bashrc loads it)
   terminator/              terminal colours: light, in the desktop's purples and colours
   autorandr/postswitch     after a monitor change: wallpaper, night light, bar, tray
   autostart/               keeps picom out of GNOME
@@ -224,6 +225,20 @@ python3 tests/shoot_help.py
 - Copy and paste: Ctrl+C / Ctrl+V in apps, Ctrl+Shift+C / Ctrl+Shift+V in Terminator
   (Ctrl+C there stops the running command). The clipboard survives closing the app
   you copied from (CopyQ puts the last item back).
+
+## Bash history
+
+Every terminal writes to one history, `~/.local/state/bash/history`: each command as
+soon as it's done, with its time, and nothing is ever cut.
+
+- **Ctrl+R** searches it (fzf), commands from terminals still open included. What you
+  typed so far is the search; Enter puts the command on the prompt, to edit or run;
+  Escape leaves the prompt as it was.
+- **↑** keeps to this terminal's own commands (and what was there when it opened).
+- A command typed **after a space** is not kept: for anything with a password in it.
+
+`install.sh` adds the line that loads it to the end of `~/.bashrc`, and copies the old
+`~/.bash_history` over once (left as it is, no longer written to).
 
 ## Scripts
 

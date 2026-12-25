@@ -7,6 +7,7 @@
 #   config/terminator/config               -> ~/.config/terminator/ (colours: the desktop's)
 #   config/gtk-3.0/ gtk-4.0/ settings.ini  -> ~/.config/gtk-*/ (other files there kept)
 #   config/autorandr/postswitch            -> ~/.config/autorandr/ (saved profiles kept)
+#   config/bash/history.bash               -> ~/.config/bash/ (loaded by a line added to ~/.bashrc)
 #   config/x11/Xresources, cursor theme    -> ~/.Xresources, ~/.icons/default/
 #   config/x11/xsessionrc                  -> ~/.xsessionrc (names the session "xmonad")
 #   config/x11/xinputrc                    -> ~/.xinputrc (no IBus in X sessions)
@@ -40,6 +41,7 @@ packages=(
   xss-lock i3lock                     # idle dim/lock
   brightnessctl playerctl pulseaudio-utils x11-xserver-utils x11-utils xdotool
   btop
+  fzf                                 # Ctrl+R in a terminal: search the bash history (config/bash/history.bash)
   suckless-tools terminator           # dmenu (launcher and every menu), the terminal (also python3-gi-cairo for the glass windows)
   nethogs                             # net panel (Alt+Ctrl+/): speed per program
   picom autorandr gammastep copyq     # no tearing, monitors, night light, clipboard
@@ -60,6 +62,7 @@ copies() {
     "$cfg/gtk-3.0/settings.ini" ~/.config/gtk-3.0/settings.ini \
     "$cfg/gtk-4.0/settings.ini" ~/.config/gtk-4.0/settings.ini \
     "$cfg/autorandr/postswitch" ~/.config/autorandr/postswitch \
+    "$cfg/bash/history.bash" ~/.config/bash/history.bash \
     "$cfg/x11/Xresources" ~/.Xresources \
     "$cfg/x11/xsessionrc" ~/.xsessionrc \
     "$cfg/x11/xinputrc" ~/.xinputrc \
@@ -82,6 +85,10 @@ system_copies() {
     "$cfg/system/sbin/xm-netwatch-feed" /usr/local/sbin/xm-netwatch-feed
 }
 
+# The line in ~/.bashrc that loads the history settings.
+# shellcheck disable=SC2016  # $HOME is for ~/.bashrc to fill in
+bash_line='. "$HOME/.config/bash/history.bash"   # one history for every terminal, Ctrl+R (~/dev/.config)'
+
 # --check: what differs from this repo, and what should be running and isn't.
 # Changes nothing. Exits 1 if it found something.
 check() {
@@ -93,6 +100,9 @@ check() {
     else continue; fi
     found=1
   done < <(copies)
+  if ! grep -qsF .config/bash/history.bash ~/.bashrc; then
+    echo "   ~/.bashrc doesn't load ~/.config/bash/history.bash"; found=1
+  fi
   echo ":: system files (./install.sh copies them, with sudo)"
   while IFS=$'\t' read -r from to; do
     if [[ ! -e $to ]]; then echo "   missing: $to"
@@ -258,6 +268,22 @@ while read -r path; do
     echo "   removed $path (gone from the repo)"
   fi
 done < <(cat "$manifest")
+
+# The shared bash history: starts with what ~/.bash_history has (left as it
+# is), then ~/.bashrc loads it. Each old command gets time 0: bash needs a time
+# before every command, or it reads the file line by line.
+hist=~/.local/state/bash/history
+if [[ ! -e $hist && -s ~/.bash_history ]]; then
+  mkdir -p "${hist%/*}"
+  (umask 077
+   if [[ $(head -n 1 ~/.bash_history) =~ ^#[0-9]+$ ]]; then cat ~/.bash_history
+   else sed '/^#[0-9]\+$/d; s/^/#0\n/' ~/.bash_history; fi >"$hist")
+  echo "   ~/.bash_history copied into $hist"
+fi
+if ! grep -qsF .config/bash/history.bash ~/.bashrc; then
+  printf '\n%s\n' "$bash_line" >>~/.bashrc
+  echo "   ~/.bashrc: one line added at the end (open terminals: . ~/.bashrc)"
+fi
 
 # xmonad prefers ~/.xmonad over ~/.config/xmonad whenever that folder exists.
 if [[ -d ~/.xmonad ]]; then
