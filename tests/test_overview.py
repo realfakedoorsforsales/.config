@@ -14,6 +14,7 @@ from test_xmonad import XmonadCase
 from xmtest import BIN, SCREEN, wait_for
 
 RED, GREEN, BLUE = (0xAA, 0x33, 0x33), (0x33, 0xAA, 0x33), (0x33, 0x33, 0xAA)
+FOCUS = (199, 120, 222)   # the picked one's frame, as cairo rounds it
 
 
 def script():
@@ -34,6 +35,13 @@ class Ring(unittest.TestCase):
         self.assertEqual(step(0, 1, 1), (1, 1))    # on to 3: 2 | 3
         self.assertEqual(step(1, 1, -1), (1, 0))
         self.assertEqual(step(0, 0, -1), (-1, 0))  # to 9: 9 | 1
+
+    def test_one_picked_at_a_side(self):
+        """By the mouse: a click brings it to the middle, arrows go on from it."""
+        step = script().step
+        self.assertEqual([step(0, 2, 0), step(0, -1, 0)], [(1, 1), (-1, 0)])
+        self.assertEqual([step(0, 2, -1), step(0, -1, 1)], [(0, 1), (0, 0)])
+        self.assertEqual([step(0, 2, 1), step(0, -1, -1)], [(2, 1), (-2, 0)])
 
     def test_two_in_the_middle_one_at_each_side(self):
         mod = script()
@@ -60,8 +68,10 @@ class Ring(unittest.TestCase):
 
     def test_the_prompt_says_what_enter_does(self):
         command = script().command
-        self.assertEqual(command(2, 0), 'windows $ W.view "3"')
-        self.assertEqual(command(0, 0), "pure ()")
+        self.assertEqual(command(1, 1, 0), 'windows $ W.view "3"')
+        self.assertEqual(command(9, 0, 0), "pure ()")
+        self.assertEqual(command(0, 2, 0), "take 2 . drop 1 $ cycle workspaces")
+        self.assertEqual(command(0, -1, 0), "take 2 . drop 8 $ cycle workspaces")
 
 
 class SuperTap(XmonadCase):
@@ -123,8 +133,12 @@ class Overview(XmonadCase):
         return w
 
     def closed(self):
-        """Its program too: a tap while that still ends opens nothing (its lock)."""
-        wait_for(lambda: not self.find() and self.ended(), 3, what="it to close")
+        """Its program too: a tap while that still ends opens nothing (its
+        lock), or has xmonad bring back the hidden window about to go."""
+        wait_for(lambda: not self.find() and self.ended() and not self.exists(), 3, what="it to close")
+
+    def exists(self):
+        return self.x._run("xdotool", "search", "--classname", "^xm-overview$").stdout.split()
 
     def ended(self):
         with open(self.sb.run_dir / "xm-overview.lock") as lock:
@@ -146,6 +160,15 @@ class Overview(XmonadCase):
         """From the left side to the right one."""
         shot = ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
         return [shot.getpixel(self.tile(w, d)) for d in (-1, 0, 1, 2)]
+
+    def edge(self, w, d):
+        """The colour of a miniature's frame, in the middle of its left side."""
+        mod = script()
+        width = round(SCREEN[0] * mod.SCALE)
+        x, y = self.tile(w, d)
+        shot = ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
+        line = [shot.getpixel((round(x - width * mod.place(d, width)[1] / 2) + i, y)) for i in range(-5, 3)]
+        return max(line, key=lambda c: c[2] - c[1])   # the most purple
 
     def turned(self, w, d, colour):
         wait_for(lambda: self.colours(w)[d + 1] == colour, 2, what=f"{colour} at {d}")
@@ -197,12 +220,31 @@ class Overview(XmonadCase):
         wait_for(lambda: self.x.current_ws() == 8, 2, what="workspace 9")
 
     def test_a_click_goes(self):
-        for d, to in ((1, 2), (-1, 1), (2, 3)):   # in the middle, then at the sides
-            with self.subTest(d=d):
-                w = self.open()
-                self.x._run("xdotool", "mousemove", *map(str, self.tile(w, d)), "click", "1")
-                wait_for(lambda: self.x.current_ws() == to, 2, what=f"workspace {to + 1}")
-                self.closed()
+        w = self.open()
+        self.x._run("xdotool", "mousemove", *map(str, self.tile(w, 1)), "click", "1")
+        wait_for(lambda: self.x.current_ws() == 2, 2, what="workspace 3")
+        self.closed()
+
+    def test_a_click_at_a_side_brings_it_to_the_middle(self):
+        """Opaque there, and picked: only the next click, or Enter, goes. The
+        mouse, still where it clicked, doesn't pick the next one there."""
+        w = self.open()
+        x, y = self.tile(w, -1)
+        self.x._run("xdotool", "mousemove", str(x), str(y), "click", "1")
+        self.turned(w, 0, RED)
+        self.x._run("xdotool", "mousemove", str(x + 3), str(y))
+        time.sleep(0.4)
+        self.assertEqual(self.x.current_ws(), 1, "it went there at once")
+        self.assertEqual((self.edge(w, 0), self.edge(w, -1) == FOCUS), (FOCUS, False))
+        self.x._run("xdotool", "mousemove", *map(str, self.tile(w, 0)), "click", "1")
+        wait_for(lambda: self.x.current_ws() == 0, 2, what="workspace 1")
+        self.closed()
+        w = self.open()   # 1 | 2, 3 at the right
+        self.x._run("xdotool", "mousemove", *map(str, self.tile(w, 2)), "click", "1")
+        self.turned(w, 0, GREEN)
+        self.x.key("Return")
+        wait_for(lambda: self.x.current_ws() == 2, 2, what="workspace 3")
+        self.closed()
 
     def test_the_wheel_turns_it(self):
         """Up: the ones before. It goes nowhere, and what is under the mouse
@@ -218,13 +260,18 @@ class Overview(XmonadCase):
         wait_for(lambda: self.x.current_ws() == 4, 2, what="workspace 5")
         self.closed()
 
-    def test_the_mouse_at_a_side_does_not_turn_it(self):
+    def test_the_mouse_at_a_side_picks_but_does_not_turn_it(self):
+        """The same bright frame as in the middle, on one only."""
         w = self.open()
-        x, y = self.tile(w, 2)
-        for i in range(5):
-            self.x._run("xdotool", "mousemove", str(x + i), str(y))
-        time.sleep(0.3)
-        self.assertEqual(self.colours(w)[1], GREEN)
+        self.assertEqual(self.edge(w, 0), FOCUS)
+        for d in (2, -1):
+            x, y = self.tile(w, d)
+            for i in range(5):
+                self.x._run("xdotool", "mousemove", str(x + i), str(y))
+            wait_for(lambda: self.edge(w, d) == FOCUS, 2, what=f"the frame at {d}")
+            self.assertEqual([self.edge(w, o) == FOCUS for o in (-1, 0, 1, 2)], [o == d for o in (-1, 0, 1, 2)])
+        self.assertEqual(self.colours(w)[1], GREEN, "it turned")
+        self.assertLess(self.colours(w)[0][0], RED[0] * 0.7, "still see-through")
 
     def test_super_again_and_escape_stay_here(self):
         for key in ("Super_L", "Escape"):

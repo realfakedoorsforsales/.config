@@ -7,7 +7,7 @@ opens it (xmonad.hs, superTap) and closes it again.
     ← →  or  ↑ ↓   pick the one before / after; the ring turns when that
                    isn't in the middle (from the last one on to the first)
     wheel, two fingers   turn the ring
-    Enter, click   go there
+    Enter, click   go there; one at a side comes to the middle first
     Esc, Super, a click beside it: stay where you are
 
     xm-overview          open it (xmonad runs this)
@@ -359,13 +359,14 @@ def look():
 
 
 def step(first, slot, by):
-    """An arrow key: (the workspace on the left in the middle, which of the
-    two is picked: 0 or 1) afterwards. The ring turns only if the next one
-    isn't in the middle. `first` just counts on, past 8 or below 0: the ring
-    never spins back."""
-    if slot + by in (0, 1):
-        return first, slot + by
-    return first + by, slot
+    """An arrow key: (the workspace on the left in the middle, which one is
+    picked, counted from it: 0 or 1) afterwards. The ring turns only if that
+    one isn't in the middle. The mouse picks at the sides too (slot -1 and
+    2): by = 0 brings that one to the middle. `first` just counts on, past 8
+    or below 0: the ring never spins back."""
+    to = slot + by
+    slot = min(max(to, 0), 1)
+    return first + to - slot, slot
 
 
 def place(d, width):
@@ -395,8 +396,12 @@ def listed(names, letters):
     return out
 
 
-def command(i, current):
-    """What Enter does, as you would tell xmonad."""
+def command(first, slot, current):
+    """What Enter or a click does, in Haskell: go there, or bring one at a
+    side to the middle (the two there are then these)."""
+    if slot not in (0, 1):
+        return f"take 2 . drop {step(first, slot, 0)[0] % COUNT} $ cycle workspaces"
+    i = (first + slot) % COUNT
     return "pure ()" if i == current else f'windows $ W.view "{i + 1}"'
 
 
@@ -407,6 +412,7 @@ WHITE, GREY, PURPLE, FOCUS = (1, 1, 1), (0.4, 0.4, 0.4), (0.37, 0.31, 0.53), (0.
 LIGHT = (0.75, 0.72, 0.82)       # the programs' names and the command
 GAP, NUMBER, PROMPT = 22, 26, 34   # pixels between two tiles; the line above each; the prompt's under them
 LETTERS = 14                     # their size
+STILL = 20                       # pixels: the mouse hasn't moved on from where it clicked
 
 
 def glass(win):
@@ -510,26 +516,28 @@ def main():
     win.set_position(Gtk.WindowPosition.CENTER)
     area = Gtk.DrawingArea()
     area.set_size_request(round(2 * middle), NUMBER + tile[1] + PROMPT)
-    first, slot = current, 0   # the left one in the middle; which of the two is picked
+    first, slot = current, 0   # the left one in the middle; the picked one, counted from it
     at_now = float(first)      # `first`, but in between while the ring turns
     turn = None                # it is turning: (from, since)
+    clicked = None             # where a click turned it, till the mouse moves on
     scrolled, closing = 0, False
 
-    def ring():
-        """The miniatures in view: (workspace, x, y, width, height, opacity)."""
-        for n in range(math.ceil(at_now) - 2, math.floor(at_now) + 4):
-            x, scale, alpha = place(n - at_now, tile[0])
+    def ring(left):
+        """The miniatures in view, `left` the left one in the middle: (which,
+        x, y, width, height, opacity)."""
+        for n in range(math.ceil(left) - 2, math.floor(left) + 4):
+            x, scale, alpha = place(n - left, tile[0])
             if alpha > 0:
                 w, h = tile[0] * scale, tile[1] * scale
-                yield n % COUNT, middle + x - w / 2, NUMBER + (tile[1] - h) / 2, w, h, alpha
+                yield n, middle + x - w / 2, NUMBER + (tile[1] - h) / 2, w, h, alpha
 
     def draw(_w, cr):
-        selected = (first + slot) % COUNT
-        for i, x, y, w, h, alpha in ring():
-            picked = i == selected
+        for n, x, y, w, h, alpha in ring(at_now):
+            i, picked = n % COUNT, n == first + slot
             named = max(0, (alpha - DIM) / (1 - DIM))   # at the sides only the number
+            lit = min(1, alpha / DIM) if picked else alpha   # picked at a side: as bright as in the middle
             text(cr, x, y - 8,
-                 (str(i + 1), FOCUS if picked else WHITE if spaces[i] or i == current else GREY, alpha),
+                 (str(i + 1), FOCUS if picked else WHITE if spaces[i] or i == current else GREY, lit),
                  (" :: ", FOCUS, named), (programs[i], LIGHT if spaces[i] else GREY, named))
             cr.save()
             cr.translate(x, y)
@@ -542,20 +550,23 @@ def main():
             cr.restore()
             line = 3 if picked else 1
             cr.set_line_width(line)
-            cr.set_source_rgba(*(FOCUS if picked else PURPLE), alpha)
+            cr.set_source_rgba(*(FOCUS if picked else PURPLE), lit)
             cr.rectangle(x - line / 2, y - line / 2, w + line, h + line)
             cr.stroke()
         left, y = middle - tile[0] - GAP / 2, NUMBER + tile[1] + PROMPT - 9
-        end = text(cr, left, y, ("λ> ", FOCUS, 1), (command(selected, current), LIGHT, 1))
+        end = text(cr, left, y, ("λ> ", FOCUS, 1), (command(first, slot, current), LIGHT, 1))
         cr.set_source_rgb(*FOCUS)   # GHCi's cursor
         cr.rectangle(end + 1, y - LETTERS + 2, LETTERS * 0.6, LETTERS + 1)
         cr.fill()
         return False
 
     def at(e):
-        for i, x, y, w, h, _ in ring():
+        """The one under the mouse, counted from the left one in the middle;
+        while it turns, the one that will be: two quick clicks turn it by two,
+        whatever passes under them."""
+        for n, x, y, w, h, _ in ring(first):
             if x <= e.x < x + w and y - NUMBER <= e.y < y + h:
-                return i
+                return n - first
         return None
 
     def show(new_first, new_slot):
@@ -582,12 +593,28 @@ def main():
         return turn is not None
 
     def hover(_w, e):
-        """The mouse picks one in the middle; at the sides it takes a click
-        (the ring would turn on and on under it)."""
-        i = at(e)
-        for n in (0, 1):
-            if i == (first + n) % COUNT:
-                show(first, n)
+        """The mouse picks what is under it, at the sides too; that takes a
+        click to turn the ring (it would turn on and on under the mouse)."""
+        nonlocal clicked
+        if clicked and math.hypot(e.x - clicked[0], e.y - clicked[1]) < STILL:
+            return   # the one just clicked stays picked, not the next one there
+        clicked, under = None, at(e)
+        if under is not None:
+            show(first, under)
+
+    def click(_w, e):
+        nonlocal clicked
+        under = at(e)
+        if under is not None:
+            clicked = (e.x, e.y) if under not in (0, 1) else None
+            choose(under)
+
+    def choose(which):
+        """Go to one in the middle; one at a side comes there first."""
+        if which in (0, 1):
+            go((first + which) % COUNT)
+        else:
+            show(*step(first, which, 0))
 
     def scroll(_w, e):
         nonlocal scrolled
@@ -633,7 +660,7 @@ def main():
         if name in ("Left", "Right", "Up", "Down"):
             show(*step(first, slot, 1 if name in ("Right", "Down") else -1))
         elif name in ("Return", "Enter", "space"):
-            go((first + slot) % COUNT)
+            choose(slot)
         elif name == "Escape":
             close()
         return True
@@ -654,7 +681,7 @@ def main():
                     | Gdk.EventMask.SCROLL_MASK)   # not SMOOTH_: GTK 3 loses the first notch then
     area.connect("motion-notify-event", hover)
     area.connect("scroll-event", scroll)
-    area.connect("button-release-event", lambda _w, e: at(e) is not None and go(at(e)))
+    area.connect("button-release-event", click)
     win.add_events(Gdk.EventMask.PROPERTY_CHANGE_MASK)
     win.connect("property-notify-event", lambda _w, e: e.atom.name() == "_XM_TOGGLE" and close())   # Super again
     win.connect("key-press-event", key)

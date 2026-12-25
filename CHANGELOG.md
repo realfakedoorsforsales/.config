@@ -6,6 +6,12 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.10.1 — 2026-12-25
+
+- The workspaces (Super): a click on one at a side no longer goes there at once.
+  It comes to the middle first, opaque, and the next click or Enter goes. The
+  mouse over one at a side gives it the same bright frame as in the middle.
+
 ## 1.10.0 — 2026-12-25
 
 - A program slow to start shows it is on its way: frosted for 0.8 s, its window
