@@ -1090,6 +1090,20 @@ class FrostedPlaceholder(XmonadCase):
                 new.terminate()
                 new.wait(5)
 
+    def test_a_new_logo_alone_takes_over_too(self):
+        """The running one has the old xm-logo loaded."""
+        folder = self.sb.root / "older"
+        folder.mkdir()
+        (folder / "xm-loading").write_bytes((BIN / "xm-loading").read_bytes())
+        (folder / "xm-logo").write_text((BIN / "xm-logo").read_text() + "# as it was\n")
+        old = self.sb.popen("python3", str(folder / "xm-loading"), stderr=subprocess.DEVNULL)
+        self.addCleanup(old.wait, 5)
+        self.addCleanup(lambda: old.poll() is None and old.terminate())
+        time.sleep(0.5)
+        new = self.start_watcher()
+        self.assertIsNotNone(old.poll())
+        self.assertIsNone(new.poll())
+
     def test_marks_left_by_a_crashed_watcher_are_cleared(self):
         proc = self.start_watcher()
         w = self.window(cls="Slow", paint_delay=20000)

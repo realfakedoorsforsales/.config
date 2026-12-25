@@ -57,6 +57,19 @@ its time runs on (away): back before that is up it is still frosted, till it has
 drawn again; later it is a normal window. Given up on, as it was, it came back
 bare: LibreWolf and Claude both, opened on two workspaces right after a boot.
 
+A program slow to start: once its window has been frosted SIGN_AFTER seconds,
+the sign (xm-logo: the Haskell logo drawn and undrawn over and over, GHCi's
+":load Claude" under it) shows in its middle, and fades away with the frost.
+Most starts are quicker and never show it; cairo loads only for the first that
+does. It is a small see-through window of ours (xm-sign), right above the
+frosted one and under all others, that clicks pass through; it goes at once when
+that window is hidden or closed, and a window too small for it gets none
+(everywhere it has one size). Behind it a soft patch of the frost's tint: not
+seen on plain frost, but over a program showing blurred (Telegram, dark) the
+letters were hard to read. Its fades are drawn, not its window's opacity: that
+would pass through frost.glsl's band. Only with a compositor: without one there
+is no frost, and see-through is black.
+
 A log of every opening, ~/.local/state/xm-loading.log (the last LOG_LINES;
 no window titles): what drew when, why the frost went, and the detail in the
 window as it went and AFTER seconds later. "EARLY" at the end: much more came
@@ -116,10 +129,14 @@ Waits on X's events: no polling, nothing to do while no window opens.
     XM_LOADING_DEBUG=1 xm-loading    log every event with its time to stderr
 """
 import ctypes
+import importlib.machinery
+import importlib.util
+import math
 import os
 import select
 import sys
 import time
+import types
 import zlib
 
 FULL, NONE = 0.90, 0.99   # the opacity band frost.glsl draws as frost
@@ -140,6 +157,12 @@ PAGE_SETTLE = 0.5   # seconds it may go on drawing once the page is there
 CELL, PAGE_CELLS, PAGE_SHADES = 80, 6, 6
 AFTER = 2.0         # seconds after the frost went, for the log's second look
 LOG_LINES = 300
+SIGN_AFTER = 0.8    # seconds frosted before the logo and ":load NAME" show
+SIGN_FRAME = 1 / 30
+SIGN_IN = 0.2       # seconds the patch behind it takes to fade in
+SIGN_PATCH = 0.8    # how much of the tint that is
+SIGN_ROOM = 50      # px: how far it reaches round the sign...
+SIGN_SOFT = 70      # ...and how wide its soft edge is
 PUFF = 0.25   # seconds the frost puff of a closed window takes to fade out
 BAR_IN = 0.3        # seconds an opening bar or tray then takes to fade in over it
 PUFF_START = 0.88   # its opacity at first: below frost.glsl's 0.90-0.99 band
@@ -157,6 +180,8 @@ PROPERTY_NOTIFY, PROPERTY_NEW_VALUE = 28, 0
 WM_STATE_ICONIC = 3   # what xmonad sets on a window it hides (workspace, fullscreen)
 IS_VIEWABLE = 2
 Z_PIXMAP = 2
+SHAPE_INPUT, SHAPE_SET = 2, 0
+CW_SIBLING, CW_STACK_MODE, ABOVE = 1 << 5, 1 << 6, 0
 TRUE_COLOR, CW_BACK_PIXEL, CW_BORDER_PIXEL, CW_OVERRIDE_REDIRECT, CW_COLORMAP = 4, 1 << 1, 1 << 3, 1 << 9, 1 << 13
 SUBSTRUCTURE_NOTIFY, PROPERTY_CHANGE = 1 << 19, 1 << 22
 XA_CARDINAL = 6
@@ -201,6 +226,11 @@ class XSetWindowAttributes(ctypes.Structure):
                 ("override_redirect", I), ("colormap", L), ("cursor", L)]
 
 
+class XWindowChanges(ctypes.Structure):
+    _fields_ = [("x", I), ("y", I), ("width", I), ("height", I), ("border_width", I),
+                ("sibling", L), ("stack_mode", I)]
+
+
 class XVisualInfo(ctypes.Structure):
     _fields_ = [("visual", P), ("visualid", L), ("screen", I), ("depth", I), ("c_class", I),
                 ("red_mask", L), ("green_mask", L), ("blue_mask", L), ("colormap_size", I), ("bits_per_rgb", I)]
@@ -236,6 +266,7 @@ class XEvent(ctypes.Union):
 x11 = ctypes.CDLL("libX11.so.6")
 xdamage = ctypes.CDLL("libXdamage.so.1")
 xcomposite = ctypes.CDLL("libXcomposite.so.1")
+xext = ctypes.CDLL("libXext.so.6")
 for lib, name, res, args in [
     (x11, "XOpenDisplay", P, [ctypes.c_char_p]),
     (x11, "XDefaultRootWindow", L, [P]),
@@ -272,6 +303,13 @@ for lib, name, res, args in [
     (x11, "XGetImage", ctypes.POINTER(XImage), [P, L, I, I, U, U, L, I]),
     (x11, "XDestroyImage", I, [ctypes.POINTER(XImage)]),
     (x11, "XFreePixmap", I, [P, L]),
+    (x11, "XMoveWindow", I, [P, L, I, I]),
+    (x11, "XConfigureWindow", I, [P, L, U, ctypes.POINTER(XWindowChanges)]),
+    (x11, "XCreateGC", P, [P, L, L, P]),
+    (x11, "XFreeGC", I, [P, P]),
+    (x11, "XCreateImage", P, [P, P, U, I, I, P, U, U, I, I]),
+    (x11, "XPutImage", I, [P, L, P, P, I, I, I, I, U, U]),
+    (xext, "XShapeCombineRectangles", None, [P, L, I, I, I, P, I, I, I]),
     (xcomposite, "XCompositeNameWindowPixmap", L, [P, L]),
     (xdamage, "XDamageQueryExtension", I, [P, ctypes.POINTER(I), ctypes.POINTER(I)]),
     (xdamage, "XDamageCreate", L, [P, L, I]),
@@ -307,6 +345,42 @@ def cells(data, width, height, stride, enough=None):
                 if len(seen) == enough:
                     return enough
     return len(seen)
+
+
+LOGO_FILE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "xm-logo")
+
+
+def load_logo():
+    """xm-logo, beside this script (nothing cached in ~/.local/bin)."""
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("xm_logo", LOGO_FILE)
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_logo", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def patch(cairo, width, height, soft, rgb, strength):
+    """A see-through picture of a patch of rgb: strength in its middle, gone
+    evenly at its edges, over soft px. Its shape first, then the tint once:
+    tint laid on tint rounds off to another colour, seen on plain frost."""
+    shape = cairo.ImageSurface(cairo.FORMAT_A8, width, height)
+    cr = cairo.Context(shape)
+    cr.set_operator(cairo.OPERATOR_SOURCE)
+    for n in range(1, soft + 1):   # ever smaller, ever stronger
+        part, r = n / soft, soft - n + 1
+        cr.new_path()
+        for cx, cy, turn in ((width - soft, soft, -1), (width - soft, height - soft, 0),
+                             (soft, height - soft, 1), (soft, soft, 2)):
+            cr.arc(cx, cy, r, turn * math.pi / 2, (turn + 1) * math.pi / 2)
+        cr.close_path()
+        cr.set_source_rgba(0, 0, 0, strength * part * part * (3 - 2 * part))
+        cr.fill()
+    shape.flush()
+    out = cairo.ImageSurface(cairo.FORMAT_ARGB32, width, height)
+    cr = cairo.Context(out)
+    cr.set_source_rgb(*rgb)
+    cr.mask_surface(shape, 0, 0)
+    return out
 
 
 def log_file():
@@ -376,6 +450,9 @@ class Watcher:
         self.unmapped = {}    # managed window just unmapped -> its geometry, until xmonad says why
         self.puffs = {}       # frost puff window -> its geometry
         self.puffed = {}      # frost puff window -> when it began to go
+        self.signs = {}       # frosted window -> the sign over it (show_sign's)
+        self.no_sign = set()  # frosted windows that get none: too small for it
+        self.logo = None      # xm-logo, once one was needed (False: it can't be loaded)
         self.bars = set()     # the bar and the tray, hidden till they have drawn (mark 1)
         self.opening = {}     # then -> [the pane building up there (None: inside another's), since when]
         self.wm_state = x11.XInternAtom(dpy, b"WM_STATE", 0)
@@ -398,8 +475,13 @@ class Watcher:
         window says which code it runs; one from before an install is closed."""
         sel = x11.XInternAtom(self.dpy, b"_XM_LOADING_WATCHER", 0)
         code_of = x11.XInternAtom(self.dpy, b"_XM_LOADING_CODE", 0)
-        with open(__file__, "rb") as f:
-            code = zlib.crc32(f.read())
+        code = 0
+        for path in (__file__, LOGO_FILE):
+            try:
+                with open(path, "rb") as f:
+                    code = zlib.crc32(f.read(), code)
+            except OSError:
+                pass   # no sign, then
         other = x11.XGetSelectionOwner(self.dpy, sel)
         if other:
             if self.number(other, code_of) == code:
@@ -649,6 +731,122 @@ class Watcher:
             self.puffs.pop(pane, None)
             x11.XDestroyWindow(self.dpy, pane)
 
+    # --- the sign over a slow start ---
+
+    def sign_due(self, w):
+        """When its sign is to show; None: it has one, or gets none."""
+        shown, _, hidden = self.frosted[w]
+        if hidden or w in self.signs or w in self.no_sign or not self.argb or self.logo is False:
+            return None
+        return shown + SIGN_AFTER
+
+    def composited(self):
+        cm = x11.XInternAtom(self.dpy, f"_NET_WM_CM_S{x11.XDefaultScreen(self.dpy)}".encode(), 0)
+        return x11.XGetSelectionOwner(self.dpy, cm) != 0
+
+    def show_sign(self, w):
+        self.no_sign.add(w)   # unless it gets there
+        a = XWindowAttributes()
+        if not self.composited() or not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)):
+            return
+        if self.logo is None:
+            try:
+                import cairo
+                self.logo, self.cairo = load_logo(), cairo
+            except Exception as e:   # the frost does without
+                print(f"xm-loading: no logo: {e!r}", file=sys.stderr)
+                self.logo = False
+        if not self.logo:
+            return
+        cx, cy = a.x + a.width // 2, a.y + a.height // 2
+        height = next((mh for mx, my, mw, mh in self.logo.monitors(self.dpy, self.root)[0]
+                       if mx <= cx < mx + mw and my <= cy < my + mh), 1080)
+        cr = self.cairo.Context(self.cairo.ImageSurface(self.cairo.FORMAT_ARGB32, 1, 1))
+        prompt = self.logo.load("btop" if w in self.programs else self.name(w))
+        size = self.logo.letter_size(height)
+        x, y, sw, sh = self.logo.extent(self.logo.place(cr, (0, 0, 0, 0), prompt, size))
+        width, height = sw + 2 * SIGN_ROOM, sh + 2 * SIGN_ROOM
+        if width > a.width or height > a.height:
+            return
+        at = XSetWindowAttributes()
+        at.colormap, at.override_redirect = self.colormap, 1   # background and border: clear
+        win = x11.XCreateWindow(self.dpy, self.root, 0, 0, width, height, 0, 32, 1, self.argb.visual,
+                                CW_BACK_PIXEL | CW_BORDER_PIXEL | CW_OVERRIDE_REDIRECT | CW_COLORMAP,
+                                ctypes.byref(at))
+        x11.XSetClassHint(self.dpy, win, ctypes.byref(XClassHint(b"xm-sign", b"xm-sign")))
+        xext.XShapeCombineRectangles(self.dpy, win, SHAPE_INPUT, 0, 0, None, 0, SHAPE_SET, 0)   # clicks pass
+        surface = self.cairo.ImageSurface(self.cairo.FORMAT_ARGB32, width, height)
+        behind = patch(self.cairo, width, height, SIGN_SOFT, PUFF_TINT[:3], SIGN_PATCH)
+        self.signs[w] = types.SimpleNamespace(
+            win=win, width=width, height=height, surface=surface, behind=behind, gc=x11.XCreateGC(self.dpy, win, 0, None),
+            sign=self.logo.place(cr, (SIGN_ROOM - x, SIGN_ROOM - y, 0, 0), prompt, size),
+            since=time.monotonic(), going=None, look=None, next=0.0)
+        self.no_sign.discard(w)
+        self.place_sign(w)
+        x11.XMapWindow(self.dpy, win)
+        if w in self.log:
+            self.log[w].add("sign")
+        log(f"sign {win:#x} over {w:#x}: {prompt}")
+
+    def place_sign(self, w):
+        """In the middle of its window, right above it: under any window or
+        pop-up over that. Again whenever xmonad moves or restacks it."""
+        s, a = self.signs[w], XWindowAttributes()
+        if not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)):
+            return
+        b = a.border_width
+        if s.width > a.width or s.height > a.height:   # its tile got too small
+            self.drop_sign(w)
+            self.no_sign.add(w)
+            return
+        x11.XMoveWindow(self.dpy, s.win, a.x + b + (a.width - s.width) // 2, a.y + b + (a.height - s.height) // 2)
+        change = XWindowChanges(sibling=w, stack_mode=ABOVE)
+        x11.XConfigureWindow(self.dpy, s.win, CW_SIBLING | CW_STACK_MODE, ctypes.byref(change))
+        x11.XFlush(self.dpy)
+
+    def sign_step(self, w, now):
+        """Draws it as it looks now, if that is another look than the last."""
+        s = self.signs[w]
+        alpha = (1 - min(1, (now - s.going) / FADE)) ** 2 if s.going else 1.0   # with the frost
+        if alpha <= 0:
+            self.drop_sign(w)
+            return
+        logo, typed, cursor = self.logo.loading_at((s.going or now) - s.since)
+        shade = min(1, (now - s.since) / SIGN_IN)
+        s.next = now + SIGN_FRAME
+        if (alpha, logo, typed, cursor, shade) == s.look:
+            return
+        s.look = alpha, logo, typed, cursor, shade
+        cr = self.cairo.Context(s.surface)
+        cr.set_operator(self.cairo.OPERATOR_CLEAR)
+        cr.paint()
+        cr.set_operator(self.cairo.OPERATOR_OVER)
+        cr.push_group()
+        cr.set_source_surface(s.behind, 0, 0)
+        cr.paint_with_alpha(shade)
+        self.logo.draw_logo_part(cr, s.sign.box, logo, light=True)
+        self.logo.draw_prompt(cr, s.sign, typed, light=True)
+        if cursor:
+            self.logo.draw_cursor(cr, s.sign, typed, light=True)
+        cr.pop_group_to_source()
+        cr.paint_with_alpha(alpha)
+        s.surface.flush()
+        data = s.surface.get_data()   # premultiplied ARGB, as X wants it
+        image = x11.XCreateImage(self.dpy, self.argb.visual, 32, Z_PIXMAP, 0,
+                                 ctypes.addressof(ctypes.c_char.from_buffer(data)),
+                                 s.width, s.height, 32, s.surface.get_stride())
+        x11.XPutImage(self.dpy, s.win, s.gc, image, 0, 0, 0, 0, s.width, s.height)
+        x11.XFree(image)   # the struct only: the pixels are cairo's
+        x11.XFlush(self.dpy)
+
+    def drop_sign(self, w):
+        self.no_sign.discard(w)
+        s = self.signs.pop(w, None)
+        if s:
+            x11.XFreeGC(self.dpy, s.gc)
+            x11.XDestroyWindow(self.dpy, s.win)
+            x11.XFlush(self.dpy)
+
     def forget(self, w):
         damage = self.damage_of.pop(w, None)
         if damage:
@@ -677,6 +875,8 @@ class Watcher:
             self.open_bar(w)
         elif fade:
             self.fading[w] = (time.monotonic(), glass, start)
+            if w in self.signs:
+                self.signs[w].going = time.monotonic()
         else:
             self.clear(w)
 
@@ -689,6 +889,7 @@ class Watcher:
         """Hidden while frosted: the mark stays, for when it is back."""
         cap = PAGE_CAP if w in self.paged else self.cap(w)
         self.away[w] = self.frosted.pop(w)[0], cap
+        self.drop_sign(w)   # back in time, it starts over
         for of in (self.covered, self.pages, self.paged):
             of.pop(w, None)
         self.programs.discard(w)
@@ -747,6 +948,7 @@ class Watcher:
         x11.XDeleteProperty(self.dpy, w, self.mark)
         x11.XDeleteProperty(self.dpy, w, self.opacity)   # a normal window again
         self.drop_pane(w)
+        self.drop_sign(w)
         x11.XFlush(self.dpy)
 
     def fade_step(self, w, now):
@@ -788,6 +990,8 @@ class Watcher:
             if c.window in self.managed:
                 b = c.border_width
                 self.managed[c.window] = (c.x, c.y, c.width + 2 * b, c.height + 2 * b)
+            if c.window in self.signs:
+                self.place_sign(c.window)
         elif t == PROPERTY_NOTIFY:
             p = ev.xproperty
             w = p.window
@@ -880,6 +1084,7 @@ class Watcher:
                 self.paged.pop(w, None)
                 self.bars.discard(w)
                 self.fading.pop(w, None)
+                self.drop_sign(w)
                 self.forget(w)
             if t == UNMAP_NOTIFY:
                 self.watch_hidden(w)
@@ -915,16 +1120,26 @@ class Watcher:
                     cap = self.cap(w)
                     self.unfrost(w, f"drawn, quiet since {(last - shown) * 1000:.0f} ms" if last
                                  and now < shown + cap else f"cap: {cap:g} s")
+            for w in list(self.frosted):   # after the above: not for one just drawn
+                if now >= (self.sign_due(w) or math.inf):
+                    self.show_sign(w)
+            for w in [w for w, s in self.signs.items() if now >= s.next or s.going]:
+                self.sign_step(w, now)
             for w in [w for w, (shown, cap) in self.away.items() if now >= shown + cap]:
                 self.give_up(w)
             for w in [w for w, at in self.later.items() if now >= at]:
                 self.end_log(w, look=True)
             looks = [last + PAGE_LOOK for drew, last in self.pages.values() if drew]
             wait = min([*self.due().values(), *looks, *self.later.values(),
-                        *(shown + cap for shown, cap in self.away.values())], default=now + 3600) - now
+                        *(shown + cap for shown, cap in self.away.values()), *(s.next for s in self.signs.values()),
+                        *(at for at in map(self.sign_due, self.frosted) if at)], default=now + 3600) - now
             if self.fading or self.puffed or self.opening or any(gone for _, gone in self.covered.values()):
                 wait = min(wait, FRAME)
-            select.select([fd], [], [], max(0.0, wait))
+            # an answer from X since the loop above (a property, the sign's place)
+            # may have brought events in with it: the socket is silent then, and
+            # a program's drawing went unseen till the cap
+            if not x11.XPending(self.dpy):
+                select.select([fd], [], [], max(0.0, wait))
 
     def due(self):
         """When each frosted window unfrosts unless it draws again: MIN after

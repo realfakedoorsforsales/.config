@@ -1,5 +1,6 @@
 """The overview of all workspaces (a tap of Super: xm-overview), the real one
 with your xmonad.hs in a hidden Xvfb screen."""
+import fcntl
 import importlib.machinery
 import importlib.util
 import sys
@@ -24,15 +25,43 @@ def script():
     return mod
 
 
-class Steps(unittest.TestCase):
-    """Which workspace an arrow key goes to (counted from 0)."""
+class Ring(unittest.TestCase):
+    """What the ring shows (workspaces counted from 0)."""
 
-    def test_arrows(self):
+    def test_arrows_turn_it_only_past_the_middle(self):
         step = script().step
-        self.assertEqual([step(0, "Right"), step(2, "Right"), step(8, "Right")], [1, 3, 0])
-        self.assertEqual([step(1, "Left"), step(3, "Left"), step(0, "Left")], [0, 2, 8])
-        self.assertEqual([step(1, "Down"), step(7, "Down")], [4, 1])
-        self.assertEqual([step(4, "Up"), step(1, "Up")], [1, 7])
+        self.assertEqual(step(0, 0, 1), (0, 1))    # 1 | 2: to the other one
+        self.assertEqual(step(0, 1, 1), (1, 1))    # on to 3: 2 | 3
+        self.assertEqual(step(1, 1, -1), (1, 0))
+        self.assertEqual(step(0, 0, -1), (-1, 0))  # to 9: 9 | 1
+
+    def test_two_in_the_middle_one_at_each_side(self):
+        mod = script()
+        self.assertEqual([tuple(round(n, 6) for n in mod.place(d, 346)[1:]) for d in (-1, 0, 1, 2)],
+                         [(mod.SIDE, mod.DIM), (1, 1), (1, 1), (mod.SIDE, mod.DIM)])
+        self.assertEqual([mod.place(d, 346)[2] for d in (-2, 3, 4)], [0, 0, 0], "the others are hidden")
+        self.assertEqual(mod.place(-1, 346)[0], -mod.place(2, 346)[0])
+
+    def test_turning_it_nothing_jumps_or_overlaps(self):
+        mod = script()
+        for i in range(-200, 300):
+            x, scale, _ = mod.place(i / 100, 346)
+            self.assertLess(abs(mod.place(i / 100 + 0.01, 346)[0] - x), 6, f"a jump at {i / 100}")
+            x2, scale2, seen = mod.place(i / 100 + 1, 346)
+            if i > -150 and seen:
+                self.assertGreater(x2 - x, 346 * (scale + scale2) / 2, f"an overlap at {i / 100}")
+
+    def test_the_programs_as_a_haskell_list(self):
+        listed = script().listed
+        self.assertEqual(listed([], 30), "[]")
+        self.assertEqual(listed(["Claude", "LibreWolf"], 30), "[Claude, LibreWolf]")
+        self.assertEqual(listed(["Claude", "LibreWolf"], 18), "[Claude, ..]")
+        self.assertEqual(listed(["Claude", "LibreWolf"], 5), "[..]")
+
+    def test_the_prompt_says_what_enter_does(self):
+        command = script().command
+        self.assertEqual(command(2, 0), 'windows $ W.view "3"')
+        self.assertEqual(command(0, 0), "pure ()")
 
 
 class SuperTap(XmonadCase):
@@ -94,27 +123,49 @@ class Overview(XmonadCase):
         return w
 
     def closed(self):
-        wait_for(lambda: not self.find(), 3, what="it to close")
+        """Its program too: a tap while that still ends opens nothing (its lock)."""
+        wait_for(lambda: not self.find() and self.ended(), 3, what="it to close")
 
-    def tile(self, w, i):
-        """The middle of workspace i's miniature, on the screen."""
+    def ended(self):
+        with open(self.sb.run_dir / "xm-overview.lock") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return False
+        return True
+
+    def tile(self, w, d):
+        """The middle of a miniature, on the screen: 0 and 1 the two in the
+        middle, -1 and 2 the ones at the sides."""
         info, mod = self.x.info(w), script()
-        tw, th = round(SCREEN[0] * mod.SCALE), round(SCREEN[1] * mod.SCALE)
-        return (info["x"] + mod.GAP + i % 3 * (tw + mod.GAP) + tw // 2,
-                info["y"] + 8 + int(i // 3 * (th + mod.NUMBER + mod.GAP / 2)) + mod.NUMBER + th // 2)
+        x = mod.place(d, round(SCREEN[0] * mod.SCALE))[0]
+        return (round(info["x"] + info["border"] + info["width"] / 2 + x),
+                info["y"] + info["border"] + 8 + mod.NUMBER + round(SCREEN[1] * mod.SCALE) // 2)
 
-    def colours(self, w, n=3):
+    def colours(self, w):
+        """From the left side to the right one."""
         shot = ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
-        return [shot.getpixel(self.tile(w, i)) for i in range(n)]
+        return [shot.getpixel(self.tile(w, d)) for d in (-1, 0, 1, 2)]
+
+    def turned(self, w, d, colour):
+        wait_for(lambda: self.colours(w)[d + 1] == colour, 2, what=f"{colour} at {d}")
 
     def test_shows_every_workspace_as_it_looks(self):
-        """Red's workspace isn't on screen: X itself has no picture of it."""
+        """Red's workspace isn't on screen: X itself has no picture of it.
+        The one you are on is in the middle, on the left; Red's beside it is
+        see-through (over black here: nothing blurs)."""
         w = self.open()
         info = self.x.info(w)
-        self.assertLessEqual(info["y"] + info["height"], SCREEN[1], "taller than the screen")
-        red, green, empty = self.colours(w)
-        self.assertEqual((red, green), (RED, GREEN))
+        self.assertLess(info["width"], SCREEN[0] * 0.7)
+        self.assertLess(info["height"], SCREEN[1] * 0.3)
+        red, green, empty, _ = self.colours(w)
+        self.assertEqual(green, GREEN, "the ones in the middle are opaque")
         self.assertNotIn(empty, (RED, GREEN))
+        self.assertGreater(red[0], 2 * red[1], "Red's isn't there")
+        self.assertLess(red[0], RED[0] * 0.7, "Red's isn't see-through")
+        self.x.key("Left")
+        self.turned(w, 0, RED)
+        self.turned(w, 1, GREEN)
 
     def test_the_picture_is_the_last_one(self):
         """At its size then, not the one it opened with: a second window
@@ -126,6 +177,8 @@ class Overview(XmonadCase):
         wait_for(lambda: self.x.current_ws() == 1, what="workspace 2")
         time.sleep(0.2)
         w = self.open()
+        self.x.key("Left")
+        time.sleep(0.4)
         x, y = self.tile(w, 0)
         shot = ImageGrab.grab(xdisplay=self.x.display).convert("RGB")
         self.assertEqual({shot.getpixel((x - 100, y)), shot.getpixel((x + 100, y))}, {RED, BLUE})
@@ -144,10 +197,34 @@ class Overview(XmonadCase):
         wait_for(lambda: self.x.current_ws() == 8, 2, what="workspace 9")
 
     def test_a_click_goes(self):
+        for d, to in ((1, 2), (-1, 1), (2, 3)):   # in the middle, then at the sides
+            with self.subTest(d=d):
+                w = self.open()
+                self.x._run("xdotool", "mousemove", *map(str, self.tile(w, d)), "click", "1")
+                wait_for(lambda: self.x.current_ws() == to, 2, what=f"workspace {to + 1}")
+                self.closed()
+
+    def test_the_wheel_turns_it(self):
+        """Up: the ones before. It goes nowhere, and what is under the mouse
+        is picked, wherever the ring has turned."""
         w = self.open()
-        self.x._run("xdotool", "mousemove", *map(str, self.tile(w, 5)), "click", "1")
-        wait_for(lambda: self.x.current_ws() == 5, 2, what="workspace 6")
+        self.x._run("xdotool", "mousemove", *map(str, self.tile(w, 0)), "click", "4")
+        self.turned(w, 0, RED)
+        self.x._run("xdotool", "click", "--repeat", "4", "5")
+        time.sleep(0.4)
+        self.assertEqual(self.x.current_ws(), 1, "the wheel only turns")
+        self.assertNotIn(GREEN, self.colours(w))
+        self.x.key("Return")
+        wait_for(lambda: self.x.current_ws() == 4, 2, what="workspace 5")
         self.closed()
+
+    def test_the_mouse_at_a_side_does_not_turn_it(self):
+        w = self.open()
+        x, y = self.tile(w, 2)
+        for i in range(5):
+            self.x._run("xdotool", "mousemove", str(x + i), str(y))
+        time.sleep(0.3)
+        self.assertEqual(self.colours(w)[1], GREEN)
 
     def test_super_again_and_escape_stay_here(self):
         for key in ("Super_L", "Escape"):
@@ -176,7 +253,10 @@ class Overview(XmonadCase):
                     self.sb.run("kill", pid)
         time.sleep(0.3)
         w = self.open()
-        self.assertNotIn(RED, self.colours(w, 1))
+        self.x.key("Left")
+        time.sleep(0.4)
+        self.assertNotEqual(self.colours(w)[1], RED)   # opaque, had it a picture
+        self.assertEqual(len(self.find()), 1, "it is gone")
         self.x.key("Escape")
         self.closed()
 

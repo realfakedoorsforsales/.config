@@ -6,6 +6,28 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.10.0 — 2026-12-25
+
+- A program slow to start shows it is on its way: frosted for 0.8 s, its window
+  gets the Haskell logo, drawn and undrawn until the frost goes, with GHCi's
+  prompt under it: `λ> :load Claude`. Quicker starts look as before.
+- The welcome and goodbye screens have the same: the logo as wide as its prompt
+  (about 230 px at 1080, it was 384), and `λ> :load xmonad`, `:quit xmonad` (log
+  out), `:reload system` (reboot) or `:quit system` (shut down) in place of
+  "Shutting down" and no words at login. Pop-ups keep the plain words.
+- The logo and its prompt are one file, `xm-logo`; an install that changes it
+  replaces the running `xm-loading` at Alt+Q too.
+- The net panel no longer flashes for a frame as it opens (about 1 time in 20).
+  It gets its rows while still hidden, and picom's animation for a new size showed
+  it at full strength. A window still loading keeps its frost the same way when
+  another one opens beside it.
+- The workspaces (Super) are a ring in place of the 3 x 3 grid, in under a third
+  of its space (1217 x 270 px at 1080, it was about 1470 x 900): the one you are on
+  and the next in the middle, the ones before and after them smaller and
+  see-through at the sides. ← → pick, and turn it past the middle; so do the wheel
+  and two fingers. Over each workspace its programs, `1 :: [Claude, LibreWolf]`,
+  and under them what Enter does, `λ> windows $ W.view "3"`.
+
 ## 1.9.0 — 2026-12-25
 
 - Shut down, reboot and log out close every window first, on every workspace,

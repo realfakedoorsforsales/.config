@@ -1,0 +1,302 @@
+#!/usr/bin/python3
+"""The sign: the Haskell logo with a GHCi prompt under it. Not started by
+itself: xm-splash (the welcome and goodbye screens) and xm-loading (a program
+slow to start) load this file and draw it, so it looks the same everywhere.
+
+    λ> :load Claude█
+
+One size: the prompt's letters are 1/45 of the monitor's height (24 px at
+1080), and the logo is exactly as wide as the prompt, its cursor included.
+What it says is a GHCi command, `:command thing`: PROMPTS, load().
+
+The logo is drawn, not shown: a pen of light traces each shape's outline, one
+shape after the other, and its purple washes in behind; backwards, the purple
+drains and the pen takes the outline back. The command is typed meanwhile.
+On the light frost (light=True) the pen and the letters are dark purple.
+
+Cairo only, no GTK: the welcome screen draws before GTK loads.
+"""
+import collections
+import ctypes
+import math
+import sys
+
+DRAW_S = 1.2        # the logo is drawn
+UNDRAW_S = 0.8      # and undrawn
+HOLD_S = 0.6        # a program loading: whole for this long...
+PAUSE_S = 0.2       # ...and gone for this long, then again
+BLINK_S = 0.53      # the cursor: on, then off
+TYPED = 0.6         # the command is typed by this part of the drawing
+
+# haskell.org's logo (17 x 12 units), in its own three purples, which are
+# also the desktop's (cPurpleDark, cPurple, cPurpleLight in xmonad.hs)
+LOGO = [
+    ((0x45, 0x3a, 0x62), [[(0, 12), (4, 6), (0, 0), (3, 0), (7, 6), (3, 12)]]),
+    ((0x5e, 0x50, 0x86), [[(4, 12), (8, 6), (4, 0), (7, 0), (15, 12), (12, 12), (9.5, 8.25), (7, 12)]]),
+    ((0x8f, 0x4e, 0x8b), [[(13 + 2 / 3, 8.5), (12 + 1 / 3, 6.5), (17, 6.5), (17, 8.5)],
+                          [(11 + 2 / 3, 5.5), (10 + 1 / 3, 3.5), (17, 3.5), (17, 5.5)]]),
+]
+LOGO_SIZE = (17, 12)
+# Its drawing, 0 (nothing) to 1 (the logo): when each of LOGO's shapes, in
+# order, has its outline traced and its purple washed in
+LOGO_TRACE = [(0.0, 0.42), (0.14, 0.66), (0.46, 0.74), (0.54, 0.82)]
+LOGO_WASH = [(0.34, 0.68), (0.54, 0.88), (0.68, 0.92), (0.76, 1.0)]
+PEN = 0.12          # the outline's width, in the logo's units
+
+FONT = "JetBrainsMono Nerd Font"
+GHCI = "λ> "
+LETTERS = 45        # the monitor's height is this many letter sizes
+PROMPTS = {
+    "welcome": ":load xmonad",
+    "logout": ":quit xmonad",
+    "reboot": ":reload system",
+    "poweroff": ":quit system",
+}
+# How a program is called, where its window's class says it otherwise
+NAMES = {
+    "librewolf": "LibreWolf",
+    "freetube": "FreeTube",
+    "telegramdesktop": "Telegram",
+    "xdg-desktop-portal-gtk": "Files",   # its file chooser
+}
+NAME_MAX = 14       # letters: the logo grows with them
+
+Sign = collections.namedtuple("Sign", "box prompt size left baseline cell height")
+Sign.__doc__ = """Where it goes. box: the logo (x, y, w, h); prompt: the command;
+size: its letters, in px; left, baseline: where the first one goes; cell: a
+letter's width; height: the prompt line's."""
+
+
+def load(wm_class):
+    """What a program's window says while it loads, from its class."""
+    name = NAMES.get(wm_class.lower())
+    if not name:
+        name = wm_class.rsplit(".", 1)[-1] if wm_class.count(".") >= 2 else wm_class   # org.gnome.Nautilus
+        name = "".join(c for c in name if c.isprintable()).strip()[:NAME_MAX] or "program"
+        name = name[0].upper() + name[1:]   # a Haskell module's name
+    return f":load {name}"
+
+
+# --- where it goes ---
+
+def letter_size(monitor_height):
+    return max(14, round(monitor_height / LETTERS))
+
+
+def set_font(cr, size):
+    import cairo
+    cr.select_font_face(FONT, cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_NORMAL)
+    cr.set_font_size(size)
+
+
+def place(cr, area, prompt, size):
+    """The sign in the middle of area (x, y, w, h), its letters size px."""
+    x, y, w, h = area
+    cr.save()
+    set_font(cr, size)
+    cell = cr.text_extents("M").x_advance
+    ascent, descent = cr.font_extents()[:2]
+    cr.restore()
+    lw = cell * (len(GHCI + prompt) + 1)   # and the cursor
+    lh = lw * LOGO_SIZE[1] / LOGO_SIZE[0]
+    gap = lh * 0.2
+    left, top = x + (w - lw) / 2, y + (h - lh - gap - ascent - descent) / 2
+    return Sign((left, top, lw, lh), prompt, size, left, top + lh + gap + ascent, cell, ascent + descent)
+
+
+def extent(sign):
+    """All it draws on, the pen's glow too: whole pixels (x, y, w, h)."""
+    left, top, w, h = sign.box
+    pad = PEN * 5 * w / LOGO_SIZE[0] + 1
+    x, y = math.floor(left - pad), math.floor(top - pad)
+    return x, y, math.ceil(left + w + pad) - x, math.ceil(sign.baseline + sign.height + 1) - y
+
+
+def cursor_box(sign, typed=1.0):
+    """The cursor after what is typed (x, y, w, h)."""
+    n = len(GHCI) + round(typed * len(sign.prompt))
+    return sign.left + n * sign.cell, sign.baseline - sign.height * 0.72, sign.cell, sign.height * 0.88
+
+
+# --- drawing it ---
+
+def purple(rgb, lighter=0.0):
+    return [c / 255 + (1 - c / 255) * lighter for c in rgb]
+
+
+def draw_prompt(cr, sign, typed=1.0, light=False):
+    """GHCi's prompt and the command, its first letters (typed: 0 to 1)."""
+    text = GHCI + sign.prompt[:round(typed * len(sign.prompt))]
+    cr.save()
+    set_font(cr, sign.size)
+    for n, letter in enumerate(text):   # each in its cell: the logo's width is counted in them
+        if n < len(GHCI):
+            cr.set_source_rgb(*purple(LOGO[2][0], 0 if light else 0.55))
+        else:
+            cr.set_source_rgb(*(purple(LOGO[0][0]) if light else (0.95, 0.95, 0.95)))
+        cr.move_to(sign.left + n * sign.cell, sign.baseline)
+        cr.show_text(letter)
+    cr.restore()
+
+
+def draw_cursor(cr, sign, typed=1.0, light=False):
+    cr.save()
+    cr.rectangle(*cursor_box(sign, typed))
+    cr.set_source_rgb(*(purple(LOGO[0][0]) if light else (0.95, 0.95, 0.95)))
+    cr.fill()
+    cr.restore()
+
+
+def draw_logo(cr, box):
+    left, top, lw, lh = box
+    cr.save()
+    cr.translate(left, top)
+    cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
+    for rgb, shapes in LOGO:
+        for pts in shapes:
+            cr.move_to(*pts[0])
+            for p in pts[1:]:
+                cr.line_to(*p)
+            cr.close_path()
+        cr.set_source_rgb(*purple(rgb))
+        cr.fill()
+    cr.restore()
+
+
+def trace(cr, pts, part):
+    """Adds the first part (0 to 1) of the closed outline pts to cr's path;
+    returns where it ends."""
+    sides = list(zip(pts, pts[1:] + pts[:1]))
+    left = part * sum(math.dist(a, b) for a, b in sides)
+    cr.move_to(*pts[0])
+    for a, b in sides:
+        side = math.dist(a, b)
+        if left < side:
+            a = (a[0] + (b[0] - a[0]) * left / side, a[1] + (b[1] - a[1]) * left / side)
+            cr.line_to(*a)
+            return a
+        cr.line_to(*b)
+        left -= side
+    cr.close_path()
+    return pts[0]
+
+
+def draw_logo_part(cr, box, logo, light=False):
+    """The logo partly drawn: logo from 0 (nothing) to 1 (draw_logo's).
+    Only this number says how it looks, so going down undraws it."""
+    import cairo
+    if logo <= 0:
+        return
+    if logo >= 1:
+        draw_logo(cr, box)
+        return
+
+    def within(span):
+        return min(1.0, max(0.0, (logo - span[0]) / (span[1] - span[0])))
+
+    left, top, lw, lh = box
+    cr.save()
+    cr.translate(left, top)
+    cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
+    cr.set_line_width(PEN)
+    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+    shapes = [(rgb, pts) for rgb, group in LOGO for pts in group]
+    for (rgb, pts), trace_span, wash_span in zip(shapes, LOGO_TRACE, LOGO_WASH):
+        traced, washed = within(trace_span), within(wash_span)
+        if traced <= 0:
+            continue
+        if washed > 0:   # left to right, with a soft edge
+            xs = [x for x, _ in pts]
+            soft = (max(xs) - min(xs)) * 0.6
+            edge = min(xs) + (max(xs) - min(xs) + soft) * washed
+            wash = cairo.LinearGradient(edge - soft, 0, edge, 0)
+            wash.add_color_stop_rgba(0, *purple(rgb), 1)
+            wash.add_color_stop_rgba(1, *purple(rgb), 0)
+            trace(cr, pts, 1.0)
+            cr.set_source(wash)
+            cr.fill()
+        x, y = trace(cr, pts, traced)
+        cr.set_source_rgba(*purple(rgb, 0 if light else 0.55), 1 - washed)   # gone once it is filled
+        cr.stroke()
+        glow = min(1.0, traced * 10, (1 - traced) * 10)   # the pen's tip
+        if glow > 0:
+            tip = cairo.RadialGradient(x, y, 0, x, y, PEN * 5)
+            for at, rgb_at, strength in (
+                    [(0, (0.56, 0.31, 0.55), 1), (0.25, (0.56, 0.31, 0.55), 0.6), (1, (0.7, 0.5, 0.8), 0)] if light
+                    else [(0, (1, 1, 1), 1), (0.25, (1, 0.9, 1), 0.5), (1, (0.8, 0.6, 1), 0)]):
+                tip.add_color_stop_rgba(at, *rgb_at, glow * strength)
+            cr.set_source(tip)
+            cr.arc(x, y, PEN * 5, 0, 2 * math.pi)
+            cr.fill()
+    cr.restore()
+
+
+# --- its time ---
+
+def ease(t):
+    """Smooth at both ends, the same either way."""
+    return t * t * (3 - 2 * t)
+
+
+def typed_at(logo):
+    """How much of the command is typed with the logo drawn so far."""
+    return min(1.0, logo / TYPED)
+
+
+def blink(t):
+    """Is the cursor on, t seconds after the typing?"""
+    return t % (2 * BLINK_S) < BLINK_S
+
+
+def loading_at(t):
+    """A program loading, t seconds in: (logo, typed, cursor on). The logo is
+    drawn and undrawn over and over; the command is typed once and stays."""
+    turn = t % (DRAW_S + HOLD_S + UNDRAW_S + PAUSE_S)
+    if turn < DRAW_S:
+        logo = ease(turn / DRAW_S)
+    elif turn < DRAW_S + HOLD_S:
+        logo = 1.0
+    else:
+        logo = 1 - ease(min(1.0, (turn - DRAW_S - HOLD_S) / UNDRAW_S))
+    typed = typed_at(logo) if t < DRAW_S else 1.0
+    return logo, typed, typed < 1 or blink(t - DRAW_S)
+
+
+# --- the monitors (XRandR), for its size ---
+
+class XRRMonitorInfo(ctypes.Structure):
+    _fields_ = [("name", ctypes.c_ulong), ("primary", ctypes.c_int), ("automatic", ctypes.c_int),
+                ("noutput", ctypes.c_int), ("x", ctypes.c_int), ("y", ctypes.c_int),
+                ("width", ctypes.c_int), ("height", ctypes.c_int),
+                ("mwidth", ctypes.c_int), ("mheight", ctypes.c_int), ("outputs", ctypes.c_void_p)]
+
+
+try:
+    xrandr = ctypes.CDLL("libXrandr.so.2")
+    xrandr.XRRGetMonitors.restype = ctypes.POINTER(XRRMonitorInfo)
+    xrandr.XRRGetMonitors.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    xrandr.XRRFreeMonitors.argtypes = [ctypes.c_void_p]
+except OSError:
+    xrandr = None
+
+
+def monitors(dpy, root):
+    """As GDK has them (it asks RandR too): [(x, y, w, h)], the primary
+    (else the first; None: no RandR)."""
+    if not xrandr:
+        return [], None
+    n = ctypes.c_int()
+    ms = xrandr.XRRGetMonitors(dpy, root, 1, ctypes.byref(n))
+    if not ms:
+        return [], None
+    try:
+        geo = [(ms[i].x, ms[i].y, ms[i].width, ms[i].height) for i in range(n.value)]
+        primary = next((geo[i] for i in range(n.value) if ms[i].primary), geo[0] if geo else None)
+    finally:
+        xrandr.XRRFreeMonitors(ms)
+    return geo, primary
+
+
+if __name__ == "__main__":
+    sys.exit("xm-logo: drawn by xm-splash and xm-loading, not started by itself")

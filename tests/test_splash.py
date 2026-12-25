@@ -26,13 +26,13 @@ def load_splash():
     return mod
 
 
-def logo_point(caption=None):
+def logo_point(what="welcome"):
     """A pixel well inside the logo's lambda (units (9, 5) of 17 x 12), on
     the test screen (no RandR monitors: the whole screen is the primary)."""
     import cairo
     mod = load_splash()
     cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_RGB24, 1, 1))
-    left, top, lw, lh = mod.place(cr, SCREEN, None, caption)[0]
+    left, top, lw, lh = mod.place(cr, SCREEN, None, mod.xm_logo.PROMPTS[what]).box
     return round(left + 9 * lw / 17), round(top + 5 * lh / 12)
 
 
@@ -253,10 +253,10 @@ class Splash(SplashCase):
         self.sb.stub("xm-lock-image", LOG_STUB + f"echo {shot}\n")
         self.sb.env["XDG_SESSION_ID"] = "7"
         mod = load_splash()
-        glyph, _, doing, cmd = mod.ACTIONS[action]
+        cmd = mod.ACTIONS[action][-1]
         cmd = cmd[:-1] + ["7"] if action == "logout" else cmd
         self.start("xm-splash", "goodbye", action)
-        at = logo_point((glyph, doing))   # the logo over the picture: neither X's black nor green
+        at = logo_point(action)   # the logo over the picture: neither X's black nor green
         wait_for(lambda: self.x.pixel(*at) not in ((0, 0, 0), GREEN), 10, what="the logo shown")
         self.assertNotIn(" ".join(cmd), self.sb.calls(), "it ran before the logo was undrawn")
         wait_for(lambda: " ".join(cmd) in self.sb.calls(), 5, what=" ".join(cmd))
@@ -528,7 +528,7 @@ class SplashTiming(SplashCase):
         """The bar, a pop-up and the tray showed over it for up to 0.1 s."""
         self.start("xm-splash", "welcome", XM_SPLASH_MAX="12")
         wait_for(self.splash_window, 10, what="the welcome screen")
-        time.sleep(load_splash().LOGO_IN_S + 0.2)   # the logo drawn: its frames can add one to a look
+        time.sleep(load_splash().xm_logo.DRAW_S + 0.2)   # the logo drawn: its frames can add one to a look
         # A look at the screen takes ~30 ms itself, so looks are counted, not
         # time (a limit of 40 ms failed half the runs): covered at once, the
         # second look at the latest finds it covered (7 of 8: one may be late
@@ -548,12 +548,14 @@ class SplashTiming(SplashCase):
 
 class Picture(unittest.TestCase):
     """The logo's drawing on the picture, and the fades around it."""
+    PROMPT = ":quit system"
 
     def setUp(self):
         import cairo
         self.cairo, self.mod = cairo, load_splash()
-        self.bare = self.mod.render_picture((340, 240), [], None, None, logo=False)
-        self.full, self.box = self.mod.add_logo(self.bare, None)
+        self.bare = self.mod.render_picture((340, 240), [], None, None, self.PROMPT)
+        self.full, self.sign = self.mod.add_logo(self.bare, None, self.PROMPT)
+        self.box = self.sign.box
         x, y, w, h = self.box
         self.at = (round(x + 9 * w / 17), round(y + 5 * h / 12))
 
@@ -562,9 +564,9 @@ class Picture(unittest.TestCase):
         b, g, r, a = bytes(surf.get_data()[at[1] * surf.get_stride() + at[0] * 4:][:4])
         return r, g, b, a
 
-    def drawn(self, alpha, logo):
+    def drawn(self, alpha, logo, **kw):
         out = self.cairo.ImageSurface(self.cairo.FORMAT_ARGB32, 340, 240)
-        self.mod.blend(self.cairo.Context(out), self.bare, self.full, self.box, alpha, logo)
+        self.mod.blend(self.cairo.Context(out), self.bare, self.full, self.sign, alpha, logo, **kw)
         return out
 
     def test_bare_has_no_logo(self):
@@ -598,17 +600,43 @@ class Picture(unittest.TestCase):
                 a, b = self.picture_bytes(logo), self.picture_bytes(end)
                 self.assertLess(sum(abs(x - y) > 12 for x, y in zip(a, b)), 40)
 
+    def letters(self, surf):
+        """How many pixels of the prompt's line are drawn on."""
+        surf.flush()
+        x, y, w, h = map(round, (self.box[0], self.sign.baseline - self.sign.height, self.box[2], self.sign.height * 1.3))
+        plain = self.pixel(self.bare, (5, 5))[:3]
+        return sum(self.pixel(surf, (i, j))[:3] != plain for i in range(x, x + w) for j in range(y, y + h))
+
+    def test_goodbye_s_prompt_stays_when_the_logo_is_undrawn(self):
+        """The panel's last frame, ~6 s: it says what is happening."""
+        whole = self.letters(self.full)
+        self.assertGreater(whole, 100)
+        for logo in (0.5, 0.0):
+            self.assertEqual(self.letters(self.drawn(1.0, logo)), whole)
+
+    def test_welcome_types_its_prompt_with_the_logo(self):
+        """Not on the login screen's picture, whole with the logo."""
+        self.bare = self.mod.render_picture((340, 240), [], None, None)
+        self.full, self.sign = self.mod.add_logo(self.bare, None, ":load xmonad", typing=True)
+        seen = [self.letters(self.drawn(1.0, logo, typing=True)) for logo in (0, 0.2, 0.4, 0.99, 1)]
+        self.assertEqual(seen[0], 0)
+        self.assertEqual(seen, sorted(seen))
+        self.assertLess(seen[1], seen[2])
+        self.assertEqual(seen[-2], seen[-1])
+        self.assertGreater(self.letters(self.drawn(1.0, 1, typing=True, cursor=True)), seen[-1], "no cursor")
+
     def test_each_shape_has_its_times(self):
-        shapes = sum(len(group) for _, group in self.mod.LOGO)
-        self.assertEqual((len(self.mod.LOGO_TRACE), len(self.mod.LOGO_WASH)), (shapes, shapes))
-        for t0, t1 in self.mod.LOGO_TRACE + self.mod.LOGO_WASH:
+        mod = self.mod.xm_logo
+        shapes = sum(len(group) for _, group in mod.LOGO)
+        self.assertEqual((len(mod.LOGO_TRACE), len(mod.LOGO_WASH)), (shapes, shapes))
+        for t0, t1 in mod.LOGO_TRACE + mod.LOGO_WASH:
             self.assertTrue(0 <= t0 < t1 <= 1, (t0, t1))
 
     def test_the_pen_goes_round_the_outline(self):
         cr = self.cairo.Context(self.bare)
         square = [(0, 0), (2, 0), (2, 2), (0, 2)]
         for part, at in ((0, (0, 0)), (0.125, (1, 0)), (0.5, (2, 2)), (0.875, (0, 1)), (1, (0, 0))):
-            self.assertEqual(self.mod.trace(cr, square, part), at)
+            self.assertEqual(self.mod.xm_logo.trace(cr, square, part), at)
 
     def test_see_through_half_drawn_is_one_blend(self):
         """Half shown, the lambda half filled: half the mix, not the logo laid twice."""

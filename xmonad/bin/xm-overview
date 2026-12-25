@@ -1,8 +1,12 @@
 #!/usr/bin/python3
-"""All nine workspaces as miniatures, in a see-through window like the help
-window. A tap of Super opens it (xmonad.hs, superTap) and closes it again.
+"""The nine workspaces as miniatures on a ring, in a see-through window like
+the help window: two in the middle, the one before and the one after them
+smaller and see-through at the sides, the others a scroll away. A tap of Super
+opens it (xmonad.hs, superTap) and closes it again.
 
-    ← → ↑ ↓        pick a workspace (from the last one on to the first)
+    ← →  or  ↑ ↓   pick the one before / after; the ring turns when that
+                   isn't in the middle (from the last one on to the first)
+    wheel, two fingers   turn the ring
     Enter, click   go there
     Esc, Super, a click beside it: stay where you are
 
@@ -30,9 +34,12 @@ import time
 import warnings
 
 NAME = "xm-overview"   # lock and WM_CLASS
-SCALE = 0.24           # a miniature's size, of the real one
-COLUMNS = 3
+SCALE = 0.18           # a miniature's size, of the real one
+SIDE = 0.6             # the two at the sides: their size, of one in the middle
+DIM = 0.45             # and how opaque they are
 COUNT = 9              # xmonad.hs, myWorkspaces
+SLIDE_MS = 180         # the ring turning by one
+TOUCHPAD_MS = 120      # two fingers send ~60 scrolls a second: one turn per this long
 FADE_MS = 200          # closing: as the help window
 FADE_TOP = 0.89        # from here: 0.90-0.99 is frost.glsl's frost band
 
@@ -308,11 +315,13 @@ def image(x, pixmap, width, height):
 
 
 def program(x, w):
-    """A window's program, for a tile without a picture."""
+    """A window's program, with a capital as a Haskell constructor; without a
+    name Haskell's wildcard."""
     hint = XClassHint()
     if not x11.XGetClassHint(x.dpy, w, ctypes.byref(hint)):
-        return ""
-    return (hint.res_class or b"").decode(errors="replace").rsplit(".", 1)[-1]
+        return "_"
+    name = (hint.res_class or b"").decode(errors="replace").rsplit(".", 1)[-1]
+    return name[:1].upper() + name[1:] or "_"
 
 
 def look():
@@ -349,18 +358,55 @@ def look():
     return min(current, COUNT - 1), spaces, wallpaper
 
 
-def step(selected, key):
-    """The workspace an arrow key goes to: on past the last one to the first,
-    up and down in the same column."""
-    by = {"Left": -1, "Right": 1, "Up": -COLUMNS, "Down": COLUMNS}[key]
-    return (selected + by) % COUNT
+def step(first, slot, by):
+    """An arrow key: (the workspace on the left in the middle, which of the
+    two is picked: 0 or 1) afterwards. The ring turns only if the next one
+    isn't in the middle. `first` just counts on, past 8 or below 0: the ring
+    never spins back."""
+    if slot + by in (0, 1):
+        return first, slot + by
+    return first + by, slot
+
+
+def place(d, width):
+    """Where a miniature goes, d places after the left one in the middle (0
+    and 1: the middle, -1 and 2: the sides; in between while the ring turns):
+    (its centre from the panel's, its size of a middle one, its opacity).
+    `width`: a middle one's."""
+    side = width * SIDE
+    near = (width + GAP) / 2
+    beside = near + (width + side) / 2 + GAP
+    stops = [(0, 0, 1, 1), (0.5, near, 1, 1), (1.5, beside, SIDE, DIM), (2.5, beside + side + GAP, SIDE, 0)]
+    away = min(abs(d - 0.5), 2.5)
+    for (a, *start), (b, *end) in zip(stops, stops[1:]):
+        if away <= b:
+            break
+    x, scale, alpha = (p + (q - p) * (away - a) / (b - a) for p, q in zip(start, end))
+    return math.copysign(x, d - 0.5), scale, alpha
+
+
+def listed(names, letters):
+    """The programs on a workspace as a Haskell list, in at most so many
+    letters: [Claude, LibreWolf, ..]"""
+    for n in range(len(names), -1, -1):
+        out = "[" + ", ".join(names[:n] + [".."] * (n < len(names))) + "]"
+        if len(out) <= letters:
+            break
+    return out
+
+
+def command(i, current):
+    """What Enter does, as you would tell xmonad."""
+    return "pure ()" if i == current else f'windows $ W.view "{i + 1}"'
 
 
 CSS = b"""
 window  { background: rgba(0, 0, 0, 0.65); border: 2px solid #5e5086; }   /* glass: picom blurs behind */
 """
 WHITE, GREY, PURPLE, FOCUS = (1, 1, 1), (0.4, 0.4, 0.4), (0.37, 0.31, 0.53), (0.78, 0.47, 0.87)
-GAP, NUMBER = 22, 26   # pixels between two tiles; the number's line above each
+LIGHT = (0.75, 0.72, 0.82)       # the programs' names and the command
+GAP, NUMBER, PROMPT = 22, 26, 34   # pixels between two tiles; the line above each; the prompt's under them
+LETTERS = 14                     # their size
 
 
 def glass(win):
@@ -399,12 +445,19 @@ def main():
                     return m
         return g
 
-    def text(cr, s, size, x, y, colour):
+    def font(cr, size):
         cr.select_font_face("JetBrainsMono Nerd Font", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
         cr.set_font_size(size)
-        cr.set_source_rgb(*colour)
-        cr.move_to(x - cr.text_extents(s).x_advance / 2, y)
-        cr.show_text(s)
+
+    def text(cr, x, y, *parts):
+        """Parts (text, colour, opacity) one after the other from x; where it ends."""
+        font(cr, LETTERS)
+        for s, colour, alpha in parts:
+            cr.set_source_rgba(*colour, alpha)
+            cr.move_to(x, y)
+            cr.show_text(s)
+            x += cr.text_extents(s).x_advance
+        return x
 
     def miniature(windows):
         surface = cairo.ImageSurface(cairo.FORMAT_RGB24, *tile)
@@ -431,15 +484,20 @@ def main():
             else:
                 cr.set_source_rgb(0.16, 0.13, 0.23)
                 cr.paint()
-                text(cr, name, 13 / SCALE, x + w / 2, y + h / 2, WHITE)
+                font(cr, 13 / SCALE)
+                cr.set_source_rgb(*WHITE)
+                cr.move_to(x + w / 2 - cr.text_extents(name).x_advance / 2, y + h / 2)
+                cr.show_text(name)
             cr.restore()
         return surface
 
     tiles = [miniature(windows) for windows in spaces]
-    rows = math.ceil(COUNT / COLUMNS)
-
-    def corner(i):
-        return (GAP + i % COLUMNS * (tile[0] + GAP), i // COLUMNS * (tile[1] + NUMBER + GAP / 2) + NUMBER)
+    measure = cairo.Context(cairo.ImageSurface(cairo.FORMAT_A8, 1, 1))
+    font(measure, LETTERS)
+    letters = int(tile[0] / measure.text_extents("0").x_advance) - len("1 :: ")
+    programs = [listed([name for _, _, name in sorted(windows, key=lambda w: w[0][:2])], letters)
+                for windows in spaces]   # from left to right
+    middle = place(2, tile[0])[0] + tile[0] * SIDE / 2 + GAP   # half the panel's width
 
     css = Gtk.CssProvider()
     css.load_from_data(CSS)
@@ -451,36 +509,97 @@ def main():
     win.set_keep_above(True)
     win.set_position(Gtk.WindowPosition.CENTER)
     area = Gtk.DrawingArea()
-    area.set_size_request(COLUMNS * (tile[0] + GAP) + GAP,
-                          int(rows * (tile[1] + NUMBER + GAP / 2)))
-    selected, closing = current, False
+    area.set_size_request(round(2 * middle), NUMBER + tile[1] + PROMPT)
+    first, slot = current, 0   # the left one in the middle; which of the two is picked
+    at_now = float(first)      # `first`, but in between while the ring turns
+    turn = None                # it is turning: (from, since)
+    scrolled, closing = 0, False
+
+    def ring():
+        """The miniatures in view: (workspace, x, y, width, height, opacity)."""
+        for n in range(math.ceil(at_now) - 2, math.floor(at_now) + 4):
+            x, scale, alpha = place(n - at_now, tile[0])
+            if alpha > 0:
+                w, h = tile[0] * scale, tile[1] * scale
+                yield n % COUNT, middle + x - w / 2, NUMBER + (tile[1] - h) / 2, w, h, alpha
 
     def draw(_w, cr):
-        for i, surface in enumerate(tiles):
-            x, y = corner(i)
-            text(cr, str(i + 1), 15, x + tile[0] / 2, y - 7,
-                 FOCUS if i == selected else WHITE if spaces[i] or i == current else GREY)
-            cr.set_source_surface(surface, x, y)
-            cr.paint()
-            line = 3 if i == selected else 1
+        selected = (first + slot) % COUNT
+        for i, x, y, w, h, alpha in ring():
+            picked = i == selected
+            named = max(0, (alpha - DIM) / (1 - DIM))   # at the sides only the number
+            text(cr, x, y - 8,
+                 (str(i + 1), FOCUS if picked else WHITE if spaces[i] or i == current else GREY, alpha),
+                 (" :: ", FOCUS, named), (programs[i], LIGHT if spaces[i] else GREY, named))
+            cr.save()
+            cr.translate(x, y)
+            cr.scale(w / tile[0], h / tile[1])
+            cr.set_source_surface(tiles[i], 0, 0)
+            cr.get_source().set_extend(cairo.EXTEND_PAD)   # no see-through edge while it is resized
+            cr.rectangle(0, 0, *tile)
+            cr.clip()
+            cr.paint_with_alpha(alpha)
+            cr.restore()
+            line = 3 if picked else 1
             cr.set_line_width(line)
-            cr.set_source_rgb(*(FOCUS if i == selected else PURPLE))
-            cr.rectangle(x - line / 2, y - line / 2, tile[0] + line, tile[1] + line)
+            cr.set_source_rgba(*(FOCUS if picked else PURPLE), alpha)
+            cr.rectangle(x - line / 2, y - line / 2, w + line, h + line)
             cr.stroke()
+        left, y = middle - tile[0] - GAP / 2, NUMBER + tile[1] + PROMPT - 9
+        end = text(cr, left, y, ("λ> ", FOCUS, 1), (command(selected, current), LIGHT, 1))
+        cr.set_source_rgb(*FOCUS)   # GHCi's cursor
+        cr.rectangle(end + 1, y - LETTERS + 2, LETTERS * 0.6, LETTERS + 1)
+        cr.fill()
         return False
 
     def at(e):
-        for i in range(COUNT):
-            x, y = corner(i)
-            if x <= e.x < x + tile[0] and y - NUMBER <= e.y < y + tile[1]:
+        for i, x, y, w, h, _ in ring():
+            if x <= e.x < x + w and y - NUMBER <= e.y < y + h:
                 return i
         return None
 
-    def select(i):
-        nonlocal selected
-        if i is not None and i != selected:
-            selected = i
-            area.queue_draw()
+    def show(new_first, new_slot):
+        """Pick another one; the ring turns there if it has to."""
+        nonlocal first, slot, turn
+        if (new_first, new_slot) == (first, slot):
+            return
+        if new_first != first:
+            if turn is None:
+                area.add_tick_callback(turning)
+            turn = at_now, time.monotonic()
+        first, slot = new_first, new_slot
+        area.queue_draw()
+
+    def turning(*_):
+        """Fast at first, then slower; a key meanwhile goes on from there."""
+        nonlocal at_now, turn
+        start, since = turn
+        t = min(1, (time.monotonic() - since) * 1000 / SLIDE_MS)
+        at_now = first + (start - first) * (1 - t) ** 3
+        area.queue_draw()
+        if t == 1:
+            turn = None
+        return turn is not None
+
+    def hover(_w, e):
+        """The mouse picks one in the middle; at the sides it takes a click
+        (the ring would turn on and on under it)."""
+        i = at(e)
+        for n in (0, 1):
+            if i == (first + n) % COUNT:
+                show(first, n)
+
+    def scroll(_w, e):
+        nonlocal scrolled
+        by = {Gdk.ScrollDirection.UP: -1, Gdk.ScrollDirection.LEFT: -1,
+              Gdk.ScrollDirection.DOWN: 1, Gdk.ScrollDirection.RIGHT: 1}.get(e.direction, 0)
+        device, now = e.get_source_device(), time.monotonic()
+        if device and device.get_source() == Gdk.InputSource.TOUCHPAD:
+            if (now - scrolled) * 1000 < TOUCHPAD_MS:
+                return True
+            scrolled = now
+        show(first + by, slot)
+        return True
 
     def close(*_):
         """Glass out, as the help window: even steps, below the frost band."""
@@ -512,9 +631,9 @@ def main():
     def key(_w, e):
         name = Gdk.keyval_name(e.keyval).removeprefix("KP_")
         if name in ("Left", "Right", "Up", "Down"):
-            select(step(selected, name))
+            show(*step(first, slot, 1 if name in ("Right", "Down") else -1))
         elif name in ("Return", "Enter", "space"):
-            go(selected)
+            go((first + slot) % COUNT)
         elif name == "Escape":
             close()
         return True
@@ -531,8 +650,10 @@ def main():
 
     area.connect("draw", draw)
     area.add_events(Gdk.EventMask.BUTTON_RELEASE_MASK | Gdk.EventMask.BUTTON_PRESS_MASK
-                    | Gdk.EventMask.POINTER_MOTION_MASK)
-    area.connect("motion-notify-event", lambda _w, e: select(at(e)))
+                    | Gdk.EventMask.POINTER_MOTION_MASK
+                    | Gdk.EventMask.SCROLL_MASK)   # not SMOOTH_: GTK 3 loses the first notch then
+    area.connect("motion-notify-event", hover)
+    area.connect("scroll-event", scroll)
     area.connect("button-release-event", lambda _w, e: at(e) is not None and go(at(e)))
     win.add_events(Gdk.EventMask.PROPERTY_CHANGE_MASK)
     win.connect("property-notify-event", lambda _w, e: e.atom.name() == "_XM_TOGGLE" and close())   # Super again

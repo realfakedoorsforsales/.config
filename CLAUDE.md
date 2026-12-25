@@ -31,6 +31,22 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   screen, like the lock) fade in and out instead. Hidden is not closed: a workspace
   switch or fullscreen video hiding something shows no effect either way
   (only Alt+Tab does: the window grows over the video and shrinks away).
+- The sign: wherever something takes its time (login, log out, reboot, shut
+  down, a program slow to start) the Haskell logo is drawn, with a GHCi prompt
+  under it. One look, all of it in xm-logo; never a second logo, spinner or
+  caption style:
+  - One size: letters 1/45 of the monitor's height (24 px at 1080), the logo
+    exactly as wide as its prompt, cursor included. No size of its own anywhere.
+  - The prompt is `λ> :command thing` with a blinking block cursor, a command
+    GHCi has (:load, :reload, :quit), a thing of one word: `:load xmonad` (login),
+    `:quit xmonad` (log out), `:reload system` (reboot), `:quit system` (shut
+    down), `:load Claude` (a program, by its name: NAMES). New ones go in
+    PROMPTS. Pop-ups keep plain words ("Shutting down").
+  - The logo is drawn by the pen, never just shown; over a program it is drawn
+    and undrawn in a loop until the frost goes. Light letters on the dark
+    screens, dark purple on frost.
+  - Over a program only after 0.8 s of frost (SIGN_AFTER): most starts never
+    show it.
 - No confirmation dialogs (the power key acts at once).
 - Windows open on the current workspace: no per-program workspace rules, and
   programs' own requests to move (_NET_WM_DESKTOP) are ignored.

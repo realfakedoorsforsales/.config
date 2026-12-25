@@ -41,7 +41,7 @@ class Settings(unittest.TestCase):
         self.assertNotRegex(show, r"(?m)^\s*opacity\s*=", "0.90-0.99 is frost: a fade would flash it")
         # fullscreen's frost: in the band and out, never below
         # it (see-through) nor at 1 part-way (a flash of the sharp picture)
-        self.assertIn('opacity = "var-frost-in + var-frost-out";', geometry)
+        self.assertIn('opacity = "(var-frost-in + var-frost-out) * (1 - (1 - var-full) * (1 - window-raw-opacity))";', geometry)
         self.assertIn('start = "1 - 0.01 * var-old";', geometry)   # 0.99: none
         self.assertIn('end = "1 - 0.10 * var-old";', geometry)     # 0.90: full
         self.assertIn('end = "0.09 * var-old";', geometry)         # back to 0.99
@@ -227,6 +227,40 @@ class JumpZoom(ZoomThroughPicom):
         for how in (self.ask, self.notes):
             with self.subTest(how=how.__name__):
                 self.assertEqual(self.zoomed(w, how(w)), 0)
+
+
+class ResizedAtItsOpacity(ThroughPicom):
+    """picom's animation for a new size has an opacity of its own, for
+    fullscreen's frost. On any other window it showed for a frame: the net
+    panel, hidden till drawn and resized meanwhile, flashed as it opened."""
+
+    def set_opacity(self, w, opacity):
+        self.x._run("xprop", "-id", str(w.id), "-f", "_NET_WM_WINDOW_OPACITY", "32c",
+                    "-set", "_NET_WM_WINDOW_OPACITY", str(int(opacity * 0xffffffff)))
+        time.sleep(0.3)
+
+    def test_no_frame_at_another_one(self):
+        self.window(cls="Backdrop", colour="808080")
+        w = self.window(cls="Glass", dialog=True, size="600x400", colour="000000")
+        i = w.info()
+        box = (i["x"] + 100, i["y"] + 100, i["x"] + 104, i["y"] + 104)
+        for opacity in (0, 0.5):
+            self.set_opacity(w, opacity)
+            flashed = 0
+            for n in range(20):   # 18 and 9 of them did
+                resize = lambda: self.x._run("xdotool", "windowsize", str(w.id), str(600 + 7 * (n % 2)), "400")
+                shades = [im.convert("L").getpixel((1, 1)) for im in self.frames(resize, box, 0.12)]
+                flashed += any(abs(s - 128 * (1 - opacity)) > 6 for s in shades)
+            self.assertEqual(flashed, 0, f"of 20 changes, at opacity {opacity}")
+
+    def test_fullscreen_while_it_loads_is_not_see_through(self):
+        w = self.window(cls="mpv", colour="ffffff")
+        self.set_opacity(w, 0.896)   # plain frost
+        i = w.info()
+        x, y = i["x"] + i["width"] // 2, i["y"] + i["height"] // 2
+        shades = [im.convert("L").getpixel((1, 1)) / 255
+                  for im in self.frames(lambda: w.fullscreen(True), (x, y, x + 4, y + 4), 0.8)]
+        self.assertGreaterEqual(min(shades), 0.88, "below the frost band")
 
 
 class OverFullscreen(ThroughPicom):

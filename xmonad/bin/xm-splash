@@ -12,7 +12,7 @@ out of focus.
                              desktop, as at every Alt+B;
                              until the logo is drawn at least, MAX_S at
                              most. The logo isn't on the login screen: it
-                             is drawn on the picture (LOGO_IN_S), then the
+                             is drawn on the picture (DRAW_S), then the
                              whole screen fades out: the desktop comes into
                              focus.
                              Its picture is drawn on the root window first,
@@ -31,8 +31,8 @@ out of focus.
                              WINDOWS_S at most, a pop-up names the ones still
                              open after TELL_S. Then the screen fades out of focus
                              (blurred like the lock, xm-lock-image), with the
-                             logo and what is happening ("Shutting down").
-                             The logo is undrawn (LOGO_OUT_S), the drawing
+                             logo and what is happening under it (":quit system").
+                             The logo is undrawn (UNDRAW_S), the drawing
                              played backwards, and only then ACTION runs:
                              X stops ~25 ms into a power off, and the panel
                              keeps its last frame until the power goes
@@ -49,9 +49,10 @@ out of focus.
   xm-splash pending          what the welcome screen still waits for, one per
                              line (nothing: it would leave now)
 
-EXPERIMENTAL: the logo's drawing (draw_logo_part). A pen of light traces each
-shape's outline, one shape after the other, and its purple washes in behind;
-backwards, the purple drains and the pen takes the outline back.
+The logo with GHCi's prompt under it, its size and its drawing are xm-logo's,
+the same as over a program slow to start (xm-loading). Welcome: the command is
+typed as the logo is drawn. Goodbye: it is part of the picture, and stays when
+the logo is undrawn (the panel's last frame says what is happening).
 
 Both cover every monitor, above every window. Override-redirect, like the
 lock: xmonad, xm-loading and picom's frost leave them alone, and they fade
@@ -63,8 +64,9 @@ drawn and undrawn (on the opaque picture, not see-through).
 """
 import ctypes
 import fcntl
+import importlib.machinery
+import importlib.util
 import io
-import math
 import os
 import re
 import shutil
@@ -79,8 +81,6 @@ SETTLE_S = 0.4      # after the last program is up: its first drawing, picom's f
 UNDIM_S = 0.3       # welcome: the picture comes up out of the black
 FADE_OUT_S = 0.4    # welcome leaving
 FADE_IN_S = 0.3     # goodbye coming
-LOGO_IN_S = 1.2     # welcome: the logo is drawn; the screen stays at least this long
-LOGO_OUT_S = 0.8    # goodbye: the logo is undrawn, before the action runs (X stops at once)
 LAST_FRAME_S = 0.1  # goodbye: and its last frame gets this long to reach the panel
 WINDOWS_S = 10.0    # goodbye: windows get this long to close (or you to answer what they ask)
 TELL_S = 1.0        # goodbye: still open after this: a pop-up says what is waited for
@@ -92,26 +92,22 @@ STUCK_S = 60        # goodbye: the action worked, yet the session is still here
 LOCK = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "xm-splash.lock"   # held by the welcome screen while it is up
 RAISES = 20         # back on top at most this often in RAISES_S, then a rest as long
 RAISES_S = 0.1
-LOGO_WIDTH = 0.2    # of the primary monitor's width (384 px at 1920)
 LOGIN_IMAGE = Path(os.environ.get("XM_LOGIN_DIR", "/var/lib/xm-login")) / "background.png"
 FREE_LATE = 0.5     # our root picture outlives its use (xmobar dies reading a freed one)
 
-# haskell.org's logo (17 x 12 units), in its own three purples, which are
-# also the desktop's (cPurpleDark, cPurple, cPurpleLight in xmonad.hs)
-LOGO = [
-    ((0x45, 0x3a, 0x62), [[(0, 12), (4, 6), (0, 0), (3, 0), (7, 6), (3, 12)]]),
-    ((0x5e, 0x50, 0x86), [[(4, 12), (8, 6), (4, 0), (7, 0), (15, 12), (12, 12), (9.5, 8.25), (7, 12)]]),
-    ((0x8f, 0x4e, 0x8b), [[(13 + 2 / 3, 8.5), (12 + 1 / 3, 6.5), (17, 6.5), (17, 8.5)],
-                          [(11 + 2 / 3, 5.5), (10 + 1 / 3, 3.5), (17, 3.5), (17, 5.5)]]),
-]
-LOGO_SIZE = (17, 12)
-# Its drawing, 0 (nothing) to 1 (the logo): when each of LOGO's shapes, in
-# order, has its outline traced and its purple washed in
-LOGO_TRACE = [(0.0, 0.42), (0.14, 0.66), (0.46, 0.74), (0.54, 0.82)]
-LOGO_WASH = [(0.34, 0.68), (0.54, 0.88), (0.68, 0.92), (0.76, 1.0)]
-PEN = 0.12          # the outline's width, in the logo's units
 
-# goodbye: the session menu's entry (xm-session), what the screen says, what runs
+def load_logo():
+    """xm-logo, beside this script (nothing cached in ~/.local/bin)."""
+    sys.dont_write_bytecode = True
+    loader = importlib.machinery.SourceFileLoader("xm_logo", str(Path(__file__).resolve().parent / "xm-logo"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_logo", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+xm_logo = load_logo()
+
+# goodbye: the session menu's entry (xm-session), what the pop-up says (the screen: xm-logo's PROMPTS), what runs
 ACTIONS = {
     "logout":   ("\U000F0343", "Log out",   "Logging out",
                  ["loginctl", "terminate-session", os.environ.get("XDG_SESSION_ID", "")]),
@@ -197,22 +193,6 @@ class XEvent(ctypes.Union):
     _fields_ = [("any", XWindowEvent), ("client", XClientMessageEvent), ("pad", ctypes.c_long * 24)]
 
 
-class XRRMonitorInfo(ctypes.Structure):
-    _fields_ = [("name", _L), ("primary", ctypes.c_int), ("automatic", ctypes.c_int),
-                ("noutput", ctypes.c_int), ("x", ctypes.c_int), ("y", ctypes.c_int),
-                ("width", ctypes.c_int), ("height", ctypes.c_int),
-                ("mwidth", ctypes.c_int), ("mheight", ctypes.c_int), ("outputs", _P)]
-
-
-try:
-    xrandr = ctypes.cdll.LoadLibrary("libXrandr.so.2")
-    xrandr.XRRGetMonitors.restype = ctypes.POINTER(XRRMonitorInfo)
-    xrandr.XRRGetMonitors.argtypes = [_P, _L, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
-    xrandr.XRRFreeMonitors.argtypes = [_P]
-except OSError:
-    xrandr = None
-
-
 class X:
     def __init__(self):
         self.dpy = x11.XOpenDisplay(None)
@@ -291,20 +271,7 @@ class X:
         return x11.XDisplayWidth(self.dpy, scr), x11.XDisplayHeight(self.dpy, scr)
 
     def monitors(self):
-        """As GDK has them (it asks RandR too): [(x, y, w, h)], the primary
-        (else the first; None: no RandR)."""
-        if not xrandr:
-            return [], None
-        n = ctypes.c_int()
-        ms = xrandr.XRRGetMonitors(self.dpy, self.root, 1, ctypes.byref(n))
-        if not ms:
-            return [], None
-        try:
-            geo = [(ms[i].x, ms[i].y, ms[i].width, ms[i].height) for i in range(n.value)]
-            primary = next((geo[i] for i in range(n.value) if ms[i].primary), geo[0] if geo else None)
-        finally:
-            xrandr.XRRFreeMonitors(ms)
-        return geo, primary
+        return xm_logo.monitors(self.dpy, self.root)
 
     def wallpaper_set(self):
         """A root background someone else set (feh's, xm-wallpaper-fade's)."""
@@ -643,11 +610,10 @@ def load_image(background):
         return None
 
 
-def render_picture(size, monitors, primary, image, caption=None, logo=True):
+def render_picture(size, monitors, primary, image, prompt=None):
     """The screen's picture (cairo RGB24): image as each monitor's
-    background ('cover') or the whole screen ('screen'), the logo in the
-    middle of the primary monitor (unless not logo), caption (glyph, text)
-    under it. monitors, primary: (x, y, w, h)."""
+    background ('cover') or the whole screen ('screen'), and GHCi's prompt
+    (xm-logo), its logo's place left empty. monitors, primary: (x, y, w, h)."""
     import cairo
     w, h = size
     surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
@@ -670,147 +636,38 @@ def render_picture(size, monitors, primary, image, caption=None, logo=True):
             cr.get_source().set_filter(cairo.FILTER_GOOD)
             cr.paint()
             cr.restore()
-    box, layout, at = place(cr, size, primary, caption)
-    if logo:
-        draw_logo(cr, box)
-    if layout:
-        from gi.repository import PangoCairo
-        cr.move_to(*at)
-        cr.set_source_rgba(1, 1, 1, 0.9)
-        PangoCairo.show_layout(cr, layout)
+    if prompt:
+        xm_logo.draw_prompt(cr, place(cr, size, primary, prompt))
     return surf
 
 
-def place(cr, size, primary, caption):
-    """Where the logo goes (x, y, w, h) and the caption's layout and spot:
-    the two together in the middle of the primary monitor."""
-    w, h = size
-    gx, gy, gw, gh = primary or (0, 0, w, h)
-    lw = gw * LOGO_WIDTH
-    lh = lw * LOGO_SIZE[1] / LOGO_SIZE[0]
-    layout = None
-    if caption:
-        import gi
-        gi.require_version("Pango", "1.0")
-        gi.require_version("PangoCairo", "1.0")
-        from gi.repository import GLib, Pango, PangoCairo
-        layout = PangoCairo.create_layout(cr)
-        pt = max(10, round(gh / 60))   # 18 pt at 1080
-        glyph, text = caption
-        layout.set_markup(f'<span font="JetBrainsMono Nerd Font {round(pt * 1.2)}">{glyph}</span>'
-                          f'  {GLib.markup_escape_text(text)}', -1)
-        layout.set_font_description(Pango.FontDescription.from_string(f"Ubuntu Sans {pt}"))
-    gap = lh * 0.2
-    th = layout.get_pixel_size()[1] if layout else 0
-    top = gy + (gh - lh - (gap + th if layout else 0)) / 2
-    left = gx + (gw - lw) / 2
-    tw = layout.get_pixel_size()[0] if layout else 0
-    return (left, top, lw, lh), layout, (gx + (gw - tw) / 2, top + lh + gap)
+def place(cr, size, primary, prompt):
+    """The logo and prompt (xm-logo's Sign), in the middle of the primary monitor."""
+    area = primary or (0, 0, *size)
+    return xm_logo.place(cr, area, prompt, xm_logo.letter_size(area[3]))
 
 
-def draw_logo(cr, box):
-    left, top, lw, lh = box
-    cr.save()
-    cr.translate(left, top)
-    cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
-    for (r, g, b), shapes in LOGO:
-        for pts in shapes:
-            cr.move_to(*pts[0])
-            for p in pts[1:]:
-                cr.line_to(*p)
-            cr.close_path()
-        cr.set_source_rgb(r / 255, g / 255, b / 255)
-        cr.fill()
-    cr.restore()
-
-
-def trace(cr, pts, part):
-    """Adds the first part (0 to 1) of the closed outline pts to cr's path;
-    returns where it ends."""
-    sides = list(zip(pts, pts[1:] + pts[:1]))
-    left = part * sum(math.dist(a, b) for a, b in sides)
-    cr.move_to(*pts[0])
-    for a, b in sides:
-        side = math.dist(a, b)
-        if left < side:
-            a = (a[0] + (b[0] - a[0]) * left / side, a[1] + (b[1] - a[1]) * left / side)
-            cr.line_to(*a)
-            return a
-        cr.line_to(*b)
-        left -= side
-    cr.close_path()
-    return pts[0]
-
-
-def draw_logo_part(cr, box, logo):
-    """The logo partly drawn: logo from 0 (nothing) to 1 (draw_logo's).
-    Only this number says how it looks, so going down undraws it."""
-    import cairo
-    if logo <= 0:
-        return
-    if logo >= 1:
-        draw_logo(cr, box)
-        return
-
-    def within(span):
-        return min(1.0, max(0.0, (logo - span[0]) / (span[1] - span[0])))
-
-    left, top, lw, lh = box
-    cr.save()
-    cr.translate(left, top)
-    cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
-    cr.set_line_width(PEN)
-    cr.set_line_join(cairo.LINE_JOIN_ROUND)
-    cr.set_line_cap(cairo.LINE_CAP_ROUND)
-    shapes = [([c / 255 for c in rgb], pts) for rgb, group in LOGO for pts in group]
-    for (rgb, pts), trace_span, wash_span in zip(shapes, LOGO_TRACE, LOGO_WASH):
-        traced, washed = within(trace_span), within(wash_span)
-        if traced <= 0:
-            continue
-        if washed > 0:   # left to right, with a soft edge
-            xs = [x for x, _ in pts]
-            soft = (max(xs) - min(xs)) * 0.6
-            edge = min(xs) + (max(xs) - min(xs) + soft) * washed
-            wash = cairo.LinearGradient(edge - soft, 0, edge, 0)
-            wash.add_color_stop_rgba(0, *rgb, 1)
-            wash.add_color_stop_rgba(1, *rgb, 0)
-            trace(cr, pts, 1.0)
-            cr.set_source(wash)
-            cr.fill()
-        x, y = trace(cr, pts, traced)
-        cr.set_source_rgba(*[c + (1 - c) * 0.55 for c in rgb], 1 - washed)   # gone once it is filled
-        cr.stroke()
-        glow = min(1.0, traced * 10, (1 - traced) * 10)   # the pen's tip
-        if glow > 0:
-            tip = cairo.RadialGradient(x, y, 0, x, y, PEN * 5)
-            tip.add_color_stop_rgba(0, 1, 1, 1, glow)
-            tip.add_color_stop_rgba(0.25, 1, 0.9, 1, glow * 0.5)
-            tip.add_color_stop_rgba(1, 0.8, 0.6, 1, 0)
-            cr.set_source(tip)
-            cr.arc(x, y, PEN * 5, 0, 2 * math.pi)
-            cr.fill()
-    cr.restore()
-
-
-def add_logo(bare, primary, caption=None):
-    """bare (render_picture's without the logo) with it: a copy, and the
-    logo's box (x, y, w, h)."""
+def add_logo(bare, primary, prompt, typing=False):
+    """bare (render_picture's) with the logo, and the prompt if that is typed
+    (typing: not on it yet): a copy, and their place."""
     import cairo
     w, h = bare.get_width(), bare.get_height()
     surf = cairo.ImageSurface(cairo.FORMAT_RGB24, w, h)
     cr = cairo.Context(surf)
     cr.set_source_surface(bare, 0, 0)
     cr.paint()
-    box = place(cr, (w, h), primary, caption)[0]
-    draw_logo(cr, box)
-    return surf, box
+    sign = place(cr, (w, h), primary, prompt)
+    xm_logo.draw_logo(cr, sign.box)
+    if typing:
+        xm_logo.draw_prompt(cr, sign)
+    return surf, sign
 
 
-def blend(cr, bare, full, box, alpha, logo):
-    """The window's picture: bare or full (render_picture's without and
-    with the logo, opaque), or bare with the logo partly drawn in box (0
-    none, 1 all), all of it at alpha (0 clear, 1 shown) on cr, which is
-    clear."""
+def blend(cr, bare, full, sign, alpha, logo, typing=False, cursor=False):
+    """The window's picture: bare or full (add_logo's, opaque), or bare with
+    the logo partly drawn (0 none, 1 all; typing: the prompt typed with it),
+    all of it at alpha (0 clear, 1 shown) on cr, which is clear. The cursor
+    only at alpha 1."""
     import cairo
     cr.save()
     cr.set_operator(cairo.OPERATOR_OVER)
@@ -819,20 +676,25 @@ def blend(cr, bare, full, box, alpha, logo):
         cr.push_group()
     cr.set_source_surface(full if logo >= 1 else bare, 0, 0)
     cr.paint_with_alpha(1.0 if group else alpha)
+    typed = xm_logo.typed_at(logo) if typing else 1.0
     if 0 < logo < 1:
-        draw_logo_part(cr, box, logo)
+        xm_logo.draw_logo_part(cr, sign.box, logo)
+        if typing:
+            xm_logo.draw_prompt(cr, sign, typed)
     if group:
         cr.pop_group_to_source()
         cr.paint_with_alpha(alpha)
+    if cursor and alpha >= 1 and typed > 0:
+        xm_logo.draw_cursor(cr, sign, typed)
     cr.restore()
 
 
 # --- the window ---
 
-def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
-    """image: load_image's. frame: the picture without the logo, if already
-    drawn; on_picture gets it whenever it is drawn again. logo: how far the
-    logo is drawn (0 to 1) at first."""
+def splash_window(image, prompt, on_picture=None, frame=None, typing=False):
+    """image: load_image's. prompt: xm-logo's; typing: it comes with the logo,
+    not there at first (welcome), else both are. frame: the picture without
+    the logo, if already drawn; on_picture gets it whenever it is drawn again."""
     import cairo
     import gi
     gi.require_version("Gtk", "3.0")
@@ -857,13 +719,15 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
             screen.connect("monitors-changed", lambda s: self.fit())
             self.image = image
             self.alpha = 1.0
-            self.logo = logo
+            self.logo = 0.0 if typing else 1.0
+            self.cursor = True
             self.bare = self.frame = None
             self.fit()
             if frame is not None and (frame.get_width(), frame.get_height()) == self.size:
                 self.bare = frame
             self.x = X()
             self.raises, self.resting = [], False
+            GLib.timeout_add(int(xm_logo.BLINK_S * 1000), self.blink)
             GLib.io_add_watch(self.x.watch_stacking(), GLib.PRIORITY_HIGH, GLib.IO_IN, self.stacking)
 
         def composited(self):
@@ -923,10 +787,10 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
                 if self.bare is None:
                     self.bare = render_picture(self.size, [(g.x, g.y, g.width, g.height)
                                                            for g in monitors],
-                                               primary, self.image, caption, logo=False)
+                                               primary, self.image, None if typing else prompt)
                     if on_picture:
                         on_picture(self.bare)
-                self.frame, self.box = add_logo(self.bare, primary, caption)
+                self.frame, self.sign = add_logo(self.bare, primary, prompt, typing)
 
         def draw(self, widget, cr):
             cr.set_operator(cairo.OPERATOR_SOURCE)
@@ -934,7 +798,15 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
             cr.paint()
             if self.alpha > 0:
                 self.picture()
-                blend(cr, self.bare, self.frame, self.box, self.alpha, self.logo)
+                blend(cr, self.bare, self.frame, self.sign, self.alpha, self.logo, typing, self.cursor)
+            return True
+
+        def blink(self):
+            """The cursor, steady while the command is typed."""
+            self.cursor = not self.cursor or (typing and self.logo < 1)
+            if self.frame is not None:
+                x, y, w, h = xm_logo.cursor_box(self.sign)
+                self.win.queue_draw_area(int(x) - 1, int(y) - 1, int(w) + 3, int(h) + 3)
             return True
 
         def show(self, alpha):
@@ -959,8 +831,7 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
             """Draws the logo (to 1) or undraws it (to 0), smooth at both
             ends and the same either way; with or without a compositor (the
             picture stays opaque)."""
-            self.animate("logo", to, seconds, done or (lambda: None),
-                         lambda t: t * t * (3 - 2 * t))
+            self.animate("logo", to, seconds, done or (lambda: None), xm_logo.ease)
 
         def animate(self, attr, to, seconds, done, ease):
             start, t0 = getattr(self, attr), None
@@ -972,10 +843,7 @@ def splash_window(image, caption=None, on_picture=None, frame=None, logo=1.0):
                 t = min(1.0, (now - t0) / seconds)
                 setattr(self, attr, start + (to - start) * ease(t))
                 if attr == "logo" and self.frame is not None:   # not the whole screen each frame
-                    left, top, w, h = self.box
-                    pad = math.ceil(PEN * 5 * w / LOGO_SIZE[0]) + 1   # the pen's glow
-                    widget.queue_draw_area(int(left) - pad, int(top) - pad,
-                                           math.ceil(w) + 2 * pad + 1, math.ceil(h) + 2 * pad + 1)
+                    widget.queue_draw_area(*xm_logo.extent(self.sign))
                 else:
                     widget.queue_draw()
                 if t >= 1:
@@ -1008,17 +876,18 @@ def welcome():
     # the screen shows it at once; the window maps over it, the same.
     # Without the logo, as the login screen: it comes up once the window is there.
     image = load_image(welcome_background())
-    frame = render_picture(x.size(), *x.monitors(), image, logo=False)
+    frame = render_picture(x.size(), *x.monitors(), image)
     x.undim(frame, UNDIM_S)
     x.put_root_picture(frame)
-    splash, GLib, Gtk = splash_window(image, on_picture=x.put_root_picture, frame=frame, logo=0.0)
+    splash, GLib, Gtk = splash_window(image, xm_logo.PROMPTS["welcome"], on_picture=x.put_root_picture,
+                                      frame=frame, typing=True)
     splash.show(1.0)
     t0, ready, logo_up = time.monotonic(), None, False
 
     def up():
         nonlocal logo_up
         logo_up = True
-    splash.sketch_logo(1.0, LOGO_IN_S, up)
+    splash.sketch_logo(1.0, xm_logo.DRAW_S, up)
 
     def check():
         nonlocal ready, given_back
@@ -1063,7 +932,7 @@ def goodbye(action):
     except OSError:
         shot = None
     splash, GLib, Gtk = splash_window(load_image(screen_background(shot) if shot else None),
-                                      (glyph, doing))
+                                      xm_logo.PROMPTS[action])
     proc, puffs_off = None, False
 
     def failed(why):
@@ -1086,7 +955,7 @@ def goodbye(action):
 
     def undraw(done=None):
         splash.x.root_background(splash.bare)
-        splash.sketch_logo(0.0, LOGO_OUT_S, done)
+        splash.sketch_logo(0.0, xm_logo.UNDRAW_S, done)
 
     def close_programs(done):
         """What is left of the programs, under this screen: the ones quitting
