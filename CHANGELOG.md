@@ -6,6 +6,16 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.8.0 — 2026-12-25
+
+- Alt+Ctrl+Z: a night light panel. Pick a profile (Soft 4000 K, Warm 3400 K,
+  GNOME 2700 K, Candle 2000 K) or set your own warmth and brightness, and the
+  hours: sunset to sunrise, all day, or set times. The screen shows a colour as
+  you pick it; Enter keeps it, Escape puts the old one back. Nothing changes
+  until then: 2700 K from sunset to sunrise.
+- Night light turned off fades out in 2 s (gammastep's own took 4 s), and a
+  monitor plugged in no longer makes the screen go to daylight and back.
+
 ## 1.7.1 — 2026-12-25
 
 - Claude stays frosted until its page is there (10 s at most). Its window is

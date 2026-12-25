@@ -564,13 +564,14 @@ class NetPanel(unittest.TestCase):
         self.assertIn("echo 'S='", feed)
         self.assertIn("round % 15 == 0", feed, "no full snapshot every 30 s")
 
-    def test_toggle_code_is_the_same_in_both_windows(self):
-        self.assertEqual(toggle_part("xm-keys-hold"), toggle_part("xm-netwatch"))
+    def test_toggle_code_is_the_same_in_every_window(self):
+        for other in ("xm-netwatch", "xm-nightlight-panel"):
+            self.assertEqual(toggle_part("xm-keys-hold"), toggle_part(other), other)
 
-    def test_all_three_windows_are_glass(self):
+    def test_all_four_windows_are_glass(self):
         conf = text("config/picom/picom.conf")
         exclude = re.search(r'\{ match = "(.*?)"; blur-background = false; \}', conf).group(1)
-        for script in ("xm-keys-hold", "xm-netwatch", "xm-overview"):
+        for script in ("xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-overview"):
             with self.subTest(script=script):
                 src = text(f"xmonad/bin/{script}")
                 name = re.search(r'^NAME = "([^"]+)"', src, re.M).group(1)

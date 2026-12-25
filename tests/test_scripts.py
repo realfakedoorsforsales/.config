@@ -1,4 +1,5 @@
 """Small scripts, with their outside programs stubbed."""
+import configparser
 import fcntl
 import importlib.machinery
 import importlib.util
@@ -14,6 +15,8 @@ import time
 import unittest
 import unittest.mock
 from pathlib import Path
+
+from PIL import ImageGrab
 
 from xmtest import BIN, BRIGHTNESS_SYSFS, LOG_STUB, REPO, Sandbox, Window, XkbState, Xvfb, wait_for
 
@@ -546,6 +549,258 @@ class Popups(ScriptCase):
         self.assertIn("Bluetooth on", self.popup("xm-bt", "notify", "on"))
 
 
+# -p (what would it show now): a warm, dimmed night, on stderr as the real one
+GAMMASTEP = LOG_STUB + """for a; do [ "$a" = -p ] && printf 'Notice: Color temperature: 2700K\\nNotice: Brightness: 0.80\\n' >&2; done
+exit 0
+"""
+
+
+class NightLight(ScriptCase):
+    """xm-nightlight's profiles: what the panel keeps is what gammastep gets
+    (the real one reads each file, only printing: -p)."""
+    real = ("xm-nightlight",)
+
+    def setUp(self):
+        super().setUp()
+        self.state = self.sb.home / ".local/state/xm-nightlight"
+        self.state.parent.mkdir(parents=True)
+        self.ini = Path(f"{self.state}.ini")
+        base = self.sb.home / ".config/gammastep"
+        base.mkdir(parents=True)
+        shutil.copy(REPO / "config/gammastep/config.ini", base)
+
+    def nl(self, *args, code=0):
+        self.sb.clear_calls()
+        r = self.sb.run("xm-nightlight", *args)
+        self.assertEqual(r.returncode, code, r.stderr)
+        time.sleep(0.1)   # gammastep starts in the background
+        return self.sb.calls()
+
+    def started(self, calls):
+        return [c for c in calls if c.startswith("gammastep") and " -O " not in c and not c.endswith((" -p", " -x"))]
+
+    def settings(self):
+        """The [general] keys gammastep reads."""
+        c = configparser.ConfigParser()
+        c.read(self.ini)
+        self.assertEqual(c["manual"]["lat"], "52.2", "the place is gone")
+        return dict(c["general"])
+
+    def test_nothing_kept_yet_runs_the_config_as_it_is(self):
+        self.assertEqual(self.started(self.nl("on")), ["gammastep -P"])
+
+    def test_a_kept_profile_is_what_runs_now_and_after_a_login(self):
+        self.state.write_text("off\n")
+        calls = self.nl("keep", "profile=warm", "temp=3400", "brightness=80")
+        self.assertEqual(self.started(calls), [f"gammastep -c {self.ini} -P -r"], "faded in from daylight")
+        self.assertEqual(self.state.read_text(), "on\n")
+        (note,) = [c for c in calls if c.startswith("xm-notify")]
+        self.assertIn("Night light: Warm 3400 K, 80% bright, sunset to sunrise", note)
+        s = self.settings()
+        self.assertEqual((s["temp-day"], s["temp-night"], s["brightness-day"], s["brightness-night"]),
+                         ("6500", "3400", "1", "0.80"))
+        self.assertNotIn("dusk-time", s)
+        self.ini.unlink()
+        self.assertEqual(self.started(self.nl("restore")), [f"gammastep -c {self.ini} -P"])
+        self.assertEqual(self.settings()["temp-night"], "3400")
+
+    def test_all_day_is_warm_by_day_too(self):
+        self.nl("keep", "temp=2000", "brightness=90", "hours=always")
+        s = self.settings()
+        self.assertEqual((s["temp-day"], s["temp-night"], s["brightness-day"]), ("2000", "2000", "0.90"))
+
+    def test_set_times_across_midnight_and_within_a_day(self):
+        self.nl("keep", "temp=3000", "hours=set", "times=21:00-07:00")
+        s = self.settings()
+        self.assertEqual((s["temp-day"], s["temp-night"], s["dawn-time"], s["dusk-time"]),
+                         ("6500", "3000", "07:00-07:15", "21:00-21:15"))
+        # gammastep refuses dusk before dawn: its day is the warm part then
+        self.nl("keep", "temp=3000", "brightness=70", "hours=set", "times=00:30-08:00")
+        s = self.settings()
+        self.assertEqual((s["temp-day"], s["temp-night"], s["dawn-time"], s["dusk-time"]),
+                         ("3000", "6500", "00:30-00:45", "08:00-08:15"))
+        self.assertEqual((s["brightness-day"], s["brightness-night"]), ("0.70", "1"))
+
+    @unittest.skipUnless(os.path.exists("/usr/bin/gammastep"), "no gammastep")
+    def test_the_real_gammastep_takes_every_time(self):
+        for times in ("21:00-07:00", "00:30-08:00", "23:45-00:00", "00:00-23:45", "21:00-21:15", "21:15-21:00"):
+            with self.subTest(times=times):
+                self.nl("keep", "temp=3000", "hours=set", f"times={times}")
+                r = self.sb.run("/usr/bin/gammastep", "-c", self.ini, "-p")
+                self.assertRegex(r.stdout + r.stderr, r"olou?r temperature: \d+K")
+                self.assertNotIn("rror", r.stdout + r.stderr)
+
+    def test_a_preview_shows_at_once_and_revert_goes_back(self):
+        calls = self.nl("preview", "2000", "85")
+        self.assertEqual(calls, ["pkill -KILL -x gammastep", "gammastep -m randr -P -O 2000 -b 0.85:0.85"])
+        self.assertEqual(self.started(self.nl("revert")), ["gammastep -P -r"])
+        self.assertFalse(Path(f"{self.state}.profile").exists(), "a preview was kept")
+        self.state.write_text("off\n")
+        calls = self.nl("revert")
+        self.assertEqual(self.started(calls), [])
+        self.assertIn("gammastep -m randr -x", calls)
+
+    def test_anything_else_is_refused_and_a_damaged_file_ignored(self):
+        for bad in (["temp=900"], ["temp=2700;id"], ["brightness=5"], ["hours=never"], ["times=25:00-07:00"],
+                    ["times=07:00-07:00"], ["profile=x"], ["colour=red"]):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.nl("keep", *bad, code=2), [])
+        self.nl("preview", "hot", "100", code=2)
+        self.assertFalse(Path(f"{self.state}.profile").exists())
+        Path(f"{self.state}.profile").write_text("temp=$(touch /tmp/x)\nhours=\nbrightness=80\nrubbish\n")
+        self.nl("on")
+        self.assertEqual((self.settings()["temp-night"], self.settings()["brightness-night"]), ("2700", "0.80"))
+
+    def colours(self):
+        return [int(m[1]) for c in self.sb.calls() if (m := re.search(r" -O (\d+)", c))]
+
+    def test_off_fades_to_daylight(self):
+        self.sb.stub("gammastep", GAMMASTEP)
+        calls = self.nl("off")
+        seen = self.colours()
+        self.assertGreater(len(seen), 20, "no fade")
+        self.assertEqual(seen, sorted(seen))
+        self.assertLess(seen[0], 2900, "it jumped at the start")
+        self.assertGreater(seen[-1], 6300, "it jumped at the end")
+        self.assertEqual(calls[-1], "gammastep -m randr -x")
+
+    def test_turned_on_again_the_fade_gives_up(self):
+        self.sb.stub("gammastep", GAMMASTEP)
+        off = self.sb.popen("xm-nightlight", "off")
+        self.addCleanup(off.wait, 5)
+        wait_for(lambda: len(self.colours()) > 3, 3, what="the fade")
+        self.sb.run("xm-nightlight", "on")
+        off.wait(1)
+        self.assertLess(len(self.colours()), 30, "it went on over the night light")
+        self.assertNotIn("gammastep -m randr -x", self.sb.calls())
+
+
+class NightLightPanel(ScriptCase):
+    """The panel (Alt+Ctrl+Z), the real one, with xm-nightlight a stub."""
+    real = ("xm-nightlight-panel",)
+    CLS = "^xm-nightlight-panel$"
+
+    def setUp(self):
+        super().setUp()
+        self.x = Xvfb(self.sb)
+        self.addCleanup(self.x.stop)
+        self.profile = self.sb.home / ".local/state/xm-nightlight.profile"
+        self.profile.parent.mkdir(parents=True)
+
+    def windows(self):
+        return self.x._run("xdotool", "search", "--onlyvisible", "--classname", self.CLS).stdout.split()
+
+    def open(self):
+        self.sb.clear_calls()
+        proc = self.sb.popen("xm-nightlight-panel", start_new_session=True)
+        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait()))
+        self.w = wait_for(self.windows, 10, what="the panel")[0]
+        time.sleep(0.3)
+        self.x._run("xdotool", "windowfocus", "--sync", self.w)
+        return proc
+
+    def keys(self, *names):
+        for n in names:
+            self.x._run("xdotool", "key", n)
+            time.sleep(0.08)   # past PREVIEW_MS
+
+    def test_it_starts_as_config_ini_and_a_look_changes_nothing(self):
+        proc = self.open()
+        self.keys("Tab", "Tab", "Escape")
+        proc.wait(3)
+        self.assertEqual(self.sb.calls(), [])
+        proc = self.open()
+        self.keys("Return")
+        proc.wait(3)
+        (keep,) = self.sb.calls()
+        temp = re.search(r"^temp-night=(\d+)", (REPO / "config/gammastep/config.ini").read_text(), re.M)[1]
+        self.assertEqual(keep, f"xm-nightlight keep profile=gnome temp={temp} brightness=100 hours=sun "
+                               f"times=21:00-07:00 custom={temp},100")
+
+    def test_a_profile_previews_and_escape_puts_it_back(self):
+        proc = self.open()
+        self.keys("4", "Up", "Escape")
+        proc.wait(3)
+        self.assertEqual(self.sb.calls(), ["xm-nightlight preview 2000 100", "xm-nightlight preview 2700 100",
+                                           "xm-nightlight revert"])
+
+    def test_every_other_way_it_closes_puts_it_back_too(self):
+        ways = {"Alt+Ctrl+Z": lambda p: self.x._run("xprop", "-id", self.w, "-f", "_XM_TOGGLE", "32c",
+                                                    "-set", "_XM_TOGGLE", "1"),
+                "a second start": lambda p: self.sb.run("xm-nightlight-panel"),
+                "logout": lambda p: p.terminate()}
+        for name, close in ways.items():
+            with self.subTest(way=name):
+                proc = self.open()
+                self.keys("1")
+                close(proc)
+                proc.wait(3)
+                self.assertEqual(self.sb.calls(), ["xm-nightlight preview 4000 100", "xm-nightlight revert"])
+
+    def test_own_warmth_brightness_and_times_by_keyboard(self):
+        self.profile.write_text("profile=warm\ntemp=3400\nbrightness=100\nhours=sun\n"
+                                "times=21:00-07:00\ncustom=3000,90\n")
+        proc = self.open()
+        self.keys("Tab", "Right", "Tab", "Left", "Tab", "Right", "Right", "Tab", "Left", "Tab", "Right", "Return")
+        proc.wait(3)
+        self.assertEqual(self.sb.calls(), [
+            "xm-nightlight preview 3300 100", "xm-nightlight preview 3300 95",
+            "xm-nightlight keep profile=custom temp=3300 brightness=95 hours=set times=20:45-07:15 custom=3300,95"])
+
+    def test_custom_is_remembered_beside_a_ready_made_one(self):
+        self.profile.write_text("profile=warm\ntemp=3400\ncustom=3000,90\n")
+        proc = self.open()
+        self.keys("5", "1", "Return")
+        proc.wait(3)
+        self.assertEqual(self.sb.calls()[0], "xm-nightlight preview 3000 90")
+        self.assertIn("profile=soft temp=4000 brightness=100", self.sb.calls()[-1])
+        self.assertIn("custom=3000,90", self.sb.calls()[-1])
+
+    def test_a_damaged_file_opens_with_the_defaults(self):
+        for text in ("temp=hot\n", "profile=x\n", "times=7\n", "custom=\n", "hours=never\n"):
+            with self.subTest(text=text):
+                self.profile.write_text(text)
+                proc = self.open()
+                self.keys("Return")
+                proc.wait(3)
+                self.assertIn("profile=gnome temp=2700", self.sb.calls()[-1])
+
+    def test_the_mouse_picks_drags_and_keeps(self):
+        proc = self.open()
+        g = self.x.info(int(self.w))
+
+        def at(x, y, *then):
+            self.x._run("xdotool", "mousemove", str(g["x"] + x), str(g["y"] + y), *then)
+            time.sleep(0.1)
+        at(120, 72, "click", "1")                      # Soft's row
+        self.assertEqual(self.sb.calls(), ["xm-nightlight preview 4000 100"])
+        slider = self.warmth_y()
+        at(250, slider, "mousedown", "1")
+        for x in range(260, 380, 10):
+            at(x, slider)
+        self.x._run("xdotool", "mouseup", "1")
+        time.sleep(0.1)
+        temps = [int(c.split()[2]) for c in self.sb.calls()[1:]]
+        self.assertGreater(len(temps), 3, "the drag showed nothing on its way")
+        self.assertEqual(temps[1:], sorted(temps[1:], reverse=True), "to the right isn't warmer")
+        self.assertEqual([t % 100 for t in temps], [0] * len(temps))
+        at(70, g["height"] - 40, "click", "1")         # Enter, keep it
+        proc.wait(3)
+        self.assertIn("xm-nightlight keep profile=custom", self.sb.calls()[-1])
+
+    def warmth_y(self):
+        """The warmth slider's height in the window: its white knob."""
+        g = self.x.info(int(self.w))
+        img = ImageGrab.grab(bbox=(g["x"], g["y"], g["x"] + g["width"], g["y"] + g["height"]),
+                             xdisplay=self.x.display).convert("RGB")
+        px = img.load()
+        for y in range(200, img.height):
+            for x in range(140, img.width - 100):
+                if all(px[x + i, y] == (255, 255, 255) for i in range(10)):
+                    return y + 2
+        self.fail("no slider knob")
+
+
 PACTL_SINKS = LOG_STUB + r"""case "$*" in
   get-default-sink) echo alsa.speakers ;;
   "list sinks") [ -n "$XM_NO_SINKS" ] || printf 'Sink #%s\n\tState: IDLE\n\tName: %s\n\tDescription: %s\n' \
@@ -998,14 +1253,15 @@ class ToggleWhileLoading(ScriptCase):
     """The help window and net panel: a second start while the first is
     still loading GTK (a key repeat on a slow start) passes its press on by
     a signal. Before the handlers were set, that signal killed the first."""
-    real = ("xm-keys-hold", "xm-netwatch")
+    real = ("xm-keys-hold", "xm-netwatch", "xm-nightlight-panel")
 
     def test_the_loading_window_survives(self):
         x = Xvfb(self.sb)
         self.addCleanup(x.stop)
         sheet = self.sb.root / "keys.txt"
         sheet.write_text(">> Help\nAlt+/                   These shortcuts\n")
-        for cmd, cls in ((["xm-keys-hold", "--key", sheet], "xm-keys"), (["xm-netwatch", "--key"], "xm-netwatch")):
+        for cmd, cls in ((["xm-keys-hold", "--key", sheet], "xm-keys"), (["xm-netwatch", "--key"], "xm-netwatch"),
+                         (["xm-nightlight-panel", "--key"], "xm-nightlight-panel")):
             with self.subTest(cls=cls):
                 first = self.sb.popen(*cmd, start_new_session=True)
                 self.addCleanup(lambda p=first: (p.poll() is None and p.kill(), p.wait()))

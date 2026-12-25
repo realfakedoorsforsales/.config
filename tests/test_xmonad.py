@@ -568,10 +568,11 @@ def toggled_stub(cls):
 
 
 class ToggledWindows(XmonadCase):
-    """Alt+/ (help window) and Alt+Ctrl+/ (net panel): one press opens, the
-    next closes. The window closes itself when xmonad marks it _XM_TOGGLE;
+    """Alt+/ (help window), Alt+Ctrl+/ (net panel) and Alt+Ctrl+Z (night
+    light): one press opens, the next closes. The window closes itself when xmonad marks it _XM_TOGGLE;
     test_perf.ToggledWindows runs the real ones."""
-    KEYS = [("alt+slash", "xm-keys-hold", "xm-keys"), ("ctrl+alt+slash", "xm-netwatch", "xm-netwatch")]
+    KEYS = [("alt+slash", "xm-keys-hold", "xm-keys"), ("ctrl+alt+slash", "xm-netwatch", "xm-netwatch"),
+            ("ctrl+alt+z", "xm-nightlight-panel", "xm-nightlight-panel")]
 
     def open(self, xkey, prog, cls):
         self.sb.stub(prog, toggled_stub(cls))
@@ -981,7 +982,7 @@ class FrostedPlaceholder(XmonadCase):
         """The help window and the net panel are see-through: no light frost,
         but no empty bordered frame either while GTK starts."""
         self.start_watcher()
-        for cls in ("xm-keys", "xm-netwatch"):
+        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel"):
             with self.subTest(cls=cls):
                 start = time.monotonic()
                 w = self.window(cls=cls, paint_delay=800)
@@ -1132,7 +1133,7 @@ class ClosePuff(XmonadCase):
     def test_the_help_window_and_net_panel_do_not_puff(self):
         """They fade themselves out (their toggle part): a dark window, a
         frame of sharp desktop, then a puff was a blink."""
-        for cls in ("xm-keys", "xm-netwatch"):
+        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel"):
             with self.subTest(cls=cls):
                 w = self.window(cls=cls)
                 self.assertFalse(self.saw_puff(lambda: w.close(hide_first=True)))

@@ -1,21 +1,142 @@
 #!/bin/bash
-# Night light with gammastep: warm from sunset to sunrise (settings in
-# ~/.config/gammastep/config.ini). Runs in the background while on.
+# Night light with gammastep, in the profile picked in its panel
+# (xm-nightlight-panel, Alt+Ctrl+Z): warmth, brightness and hours. None picked
+# yet: ~/.config/gammastep/config.ini as it is (2700 K, sunset to sunrise).
+# Runs in the background while on.
 #   xm-nightlight on|off|toggle   (Alt+Shift+Z toggles)
 #   xm-nightlight restore         start it again if it was on (login, monitor change)
+# The panel's:
+#   xm-nightlight preview TEMP BRIGHTNESS   show it now, whatever the hour (K, %)
+#   xm-nightlight revert                    back to what is kept
+#   xm-nightlight keep KEY=VALUE...         keep a profile and turn night light on:
+#        profile=soft|warm|gnome|candle|custom  temp=2700  brightness=100
+#        hours=sun|always|set  times=21:00-07:00 (from-to, for set)
+#        custom=3000,90 (what Custom last was)
+# Its files, in ~/.local/state: xm-nightlight (on or off), xm-nightlight.profile
+# (the lines above), xm-nightlight.ini (config.ini with the profile put in).
 set -u
 
 state=${XDG_STATE_HOME:-$HOME/.local/state}/xm-nightlight
+base=${XDG_CONFIG_HOME:-$HOME/.config}/gammastep/config.ini
 mkdir -p "$(dirname "$state")"
 current=$(cat "$state" 2>/dev/null || echo on)
 
-start() { pkill -x gammastep; sleep 0.2; setsid gammastep >/dev/null 2>&1 < /dev/null & }
-stop()  { pkill -x gammastep; sleep 0.2; gammastep -m randr -x >/dev/null 2>&1; }
+declare -A P=([profile]=gnome [temp]=2700 [brightness]=100 [hours]=sun [times]=21:00-07:00 [custom]='2700,100')
+time='([01][0-9]|2[0-3]):[0-5][0-9]' percent='([1-9][0-9]|100)' kelvin='[1-6][0-9]{3}'
+take() { # KEY=VALUE into P; fails on anything else
+  [[ $1 =~ ^(profile=(soft|warm|gnome|candle|custom)|temp=$kelvin|brightness=$percent|hours=(sun|always|set)|times=$time-$time|custom=$kelvin,$percent)$ ]] || return 1
+  P[${1%%=*}]=${1#*=}
+}
+if [[ -r $state.profile ]]; then
+  while read -r line; do take "$line" || true; done <"$state.profile"
+fi
+
+hours() {
+  case ${P[hours]} in
+    sun) echo 'sunset to sunrise' ;;
+    always) echo 'all day' ;;
+    set) echo "${P[times]/-/ to }" ;;
+  esac
+}
+describe() { # "3400 K, 80% bright, sunset to sunrise"
+  local b=
+  ((P[brightness] == 100)) || b="${P[brightness]}% bright, "
+  echo "${P[temp]} K, $b$(hours)"
+}
+
+quarter() { # HH:MM -> HH:MM-HH:MM, the 15 min the colour takes to change
+  local m=$((10#${1%:*} * 60 + 10#${1#*:} + 15))
+  ((m < 1440)) || m=1439   # gammastep can't cross midnight here
+  printf '%s-%02d:%02d' "$1" $((m / 60)) $((m % 60))
+}
+
+args=()   # gammastep's, for the profile kept
+configure() {
+  [[ -r $state.profile && -r $base ]] || return 0
+  local day light=1 warm=${P[temp]} dim lines from=${P[times]%-*} to=${P[times]#*-}
+  day=$(sed -n 's/^temp-day=\([0-9]*\).*/\1/p' "$base" | tail -n 1)
+  day=${day:-6500}
+  dim=$(printf '%d.%02d' $((P[brightness] / 100)) $((P[brightness] % 100)))
+  case ${P[hours]} in
+    sun) ;;
+    always) day=$warm light=$dim ;;
+    set)
+      if [[ $from > $to ]]; then
+        lines="dawn-time=$(quarter "$to")\ndusk-time=$(quarter "$from")\n"
+      else
+        # from and to on the same day (00:30 to 07:00): gammastep wants dawn
+        # before dusk, so its "day" is the warm part
+        lines="dawn-time=$(quarter "$from")\ndusk-time=$(quarter "$to")\n"
+        local t=$day; day=$warm warm=$t light=$dim dim=1
+      fi ;;
+  esac
+  lines="temp-day=$day\ntemp-night=$warm\nbrightness-day=$light\nbrightness-night=$dim\n${lines:-}"
+  awk -v add="$lines" '
+    /^\[/ { general = /^\[general\]/ }
+    general && /^[ \t]*(temp|brightness)-(day|night)[ \t]*=|^[ \t]*(dawn|dusk)-time[ \t]*=/ { next }
+    { print }
+    /^\[general\]/ { printf "%s", add }' "$base" >"$state.ini.new" && mv "$state.ini.new" "$state.ini"
+  args=(-c "$state.ini")
+}
+
+# The old one is killed outright: told to stop, it fades to daylight for 4 s
+# over what the new one shows. -P: colours it left are cleared, not warmed
+# twice. -r (no fade in from daylight) where the screen is warm already.
+start() { # [-r]
+  configure
+  pgrep -x gammastep >/dev/null && set -- -r
+  pkill -KILL -x gammastep
+  setsid gammastep "${args[@]}" -P "$@" >/dev/null 2>&1 < /dev/null &
+}
+clear_colour() { pkill -KILL -x gammastep; gammastep -m randr -x >/dev/null 2>&1; }
+
+# Off: from the colour of this hour to daylight in 2 s, given up when it is
+# turned on again meanwhile. (gammastep's own fade is gone with -r.)
+fade_off() {
+  local now temp bright i
+  configure
+  now=$(LC_ALL=C gammastep "${args[@]}" -p 2>&1)   # its notices go to stderr
+  pkill -KILL -x gammastep
+  [[ $now =~ [Cc]olou?r\ temperature:\ ([0-9]+)K ]] && temp=${BASH_REMATCH[1]}
+  [[ $now =~ Brightness:\ ([01])\.([0-9][0-9]) ]] && bright=$((10#${BASH_REMATCH[1]}${BASH_REMATCH[2]}))
+  if [[ -n ${temp:-} && -n ${bright:-} ]] && ((temp != 6500 || bright != 100)); then
+    for ((i = 1; i < 40; i++)); do
+      [[ $(<"$state") == off ]] || return 0
+      show $((temp + (6500 - temp) * i / 40)) $((bright + (100 - bright) * i / 40))
+      sleep 0.05
+    done
+    [[ $(<"$state") == off ]] || return 0
+  fi
+  gammastep -m randr -x >/dev/null 2>&1
+}
+show() { # TEMP BRIGHTNESS
+  local b
+  b=$(printf '%d.%02d' $(($2 / 100)) $(($2 % 100)))
+  gammastep -m randr -P -O "$1" -b "$b:$b" >/dev/null 2>&1
+}
+
+usage() { echo "usage: xm-nightlight on|off|toggle|restore|revert | preview TEMP BRIGHTNESS | keep KEY=VALUE..." >&2; exit 2; }
 
 case ${1:-toggle} in
-  on)      start; echo on  >"$state"; xm-notify nightlight $'\U000F0594  Night light on' 'Warm from sunset to sunrise' ;;
-  off)     stop;  echo off >"$state"; xm-notify nightlight $'\U000F0599  Night light off' ;;
+  on)      start; echo on  >"$state"; xm-notify nightlight $'\U000F0594  Night light on' "$(describe)" ;;
+  off)     echo off >"$state"; xm-notify nightlight $'\U000F0599  Night light off'; fade_off ;;
   toggle)  if [[ $current == on ]]; then "$0" off; else "$0" on; fi ;;
-  restore) if [[ $current == on ]]; then start; else stop; fi ;;   # a monitor change resets colours
-  *) echo "usage: xm-nightlight on|off|toggle|restore" >&2; exit 2 ;;
+  restore) if [[ $current == on ]]; then start; else clear_colour; fi ;;   # a monitor change resets colours
+  revert)  if [[ $current == on ]]; then start -r; else clear_colour; fi ;;
+  preview)
+    [[ ${2:-} =~ ^$kelvin$ && ${3:-} =~ ^$percent$ ]] || usage
+    pkill -KILL -x gammastep   # it would put its own colour back within 5 s
+    show "$2" "$3" ;;
+  keep)
+    shift
+    for a; do take "$a" || usage; done
+    [[ ${P[times]%-*} != "${P[times]#*-}" ]] || usage
+    for k in profile temp brightness hours times custom; do echo "$k=${P[$k]}"; done >"$state.profile.new"
+    mv "$state.profile.new" "$state.profile"
+    echo on >"$state"
+    start -r
+    name=${P[profile]^}
+    [[ $name != Gnome ]] || name=GNOME
+    xm-notify nightlight $'\U000F0594  Night light: '"$name" "$(describe)" ;;
+  *) usage ;;
 esac

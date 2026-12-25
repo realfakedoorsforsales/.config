@@ -132,7 +132,8 @@ PUFF = 0.25   # seconds the frost puff of a closed window takes to fade out
 BAR_IN = 0.3        # seconds an opening bar or tray then takes to fade in over it
 PUFF_START = 0.88   # its opacity at first: below frost.glsl's 0.90-0.99 band
 PUFF_TINT = (0.96, 0.95, 0.98, 0.45)   # frost.glsl's lavender white, 45% over the blur
-GLASS = {b"xm-keys", b"xm-netwatch", b"xm-overview"}   # help window, net panel, workspaces: see-through (glass), no puff
+# help window, net panel, night light, workspaces: see-through (glass), no puff
+GLASS = {b"xm-keys", b"xm-netwatch", b"xm-nightlight-panel", b"xm-overview"}
 GLASS_TOP = 0.89     # their fade in ends here, below frost.glsl's band, then 1.0
 GLASS_FADE = 0.2     # seconds they take to fade in
 GLASS_QUIET = 0.05   # GTK draws the whole window in one go

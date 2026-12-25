@@ -1,0 +1,610 @@
+#!/usr/bin/python3
+"""The night light's panel: how warm, how bright, from when to when, in a
+centred see-through window like the help window. Alt+Ctrl+Z opens it.
+
+    1-5, up / down   pick a profile
+    Tab, up / down   the next row (warmth, brightness, hours, from, to)
+    left / right     change it; the mouse works too (drag, click, wheel)
+    Enter            keep it, and turn night light on
+    Escape           put back what was kept; so does Alt+Ctrl+Z again
+
+A change of colour shows on the whole screen at once, also by day: it is a
+preview until Enter. Changing a ready-made profile's warmth or brightness
+makes it Custom, which is remembered. xm-nightlight does the work (preview,
+revert, keep) and holds the files; this only draws and asks.
+"""
+import ctypes
+import fcntl
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+NAME = "xm-nightlight-panel"                              # lock and WM_CLASS
+HELD = [("z",), ("Alt_L", "Alt_R"), ("Control_L", "Control_R")]   # Alt+Ctrl+Z
+
+# --- toggle: the same in xm-keys-hold, xm-netwatch and xm-nightlight-panel (test_static checks) ---
+# A window that one press opens and the next press closes. xmonad starts it
+# with --key while it isn't open; while it is, xmonad marks it _XM_TOGGLE
+# instead of starting it again. X repeats a held key ~25 times a second, so
+# a press while the keys are still down from the one that opened it is a
+# repeat and changes nothing. The press that closes it takes the window away
+# at once, but the process stays until the keys come up, and LINGER_MS
+# after: its repeats find the lock taken and can't open it again. (Gone as
+# the keys came up, a repeat from just before, still starting, found the
+# lock free and opened a new window.) A start while one is open (a click
+# on the bar, or a key repeat before the window showed) passes its press on
+# through the lock and quits before GTK loads.
+POLL_MS = 40
+LINGER_MS = 400    # closed: the lock is kept this long after the keys come up
+FADE_MS = 200      # closing: the window fades out (picom fades the blur behind with it)
+FADE_TOP = 0.89    # from here: 0.90-0.99 is frost.glsl's frost band
+KEY = "--key" in sys.argv[1:]   # started by xmonad's key, not by a click
+# Until Toggle's handlers exist (GTK takes ~0.2 s to load), a press passed on
+# by a later start is a repeat of the one starting this one: ignored. By
+# default the signal killed the window still loading.
+signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+signal.signal(signal.SIGUSR2, signal.SIG_IGN)
+
+
+def take_lock():
+    """One window of NAME at a time; a later start passes its press to it
+    (SIGUSR2 for a key press, SIGUSR1 for anything else) and quits."""
+    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), NAME + ".lock"), "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.seek(0)
+        try:
+            os.kill(int(lock.read()), signal.SIGUSR2 if KEY else signal.SIGUSR1)
+        except (ValueError, OSError):
+            pass
+        sys.exit(0)
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
+    return lock
+
+
+# physical key state through libX11: no GTK needed
+x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+keymap = ctypes.create_string_buffer(32)
+KEYSYMS = {"slash": 0x2F, "z": 0x7A, "Alt_L": 0xFFE9, "Alt_R": 0xFFEA,   # Right Alt is a plain Alt here
+           "Control_L": 0xFFE3, "Control_R": 0xFFE4}
+dpy = code = None
+
+
+def still_held():
+    """Every group of HELD has a key down."""
+    global dpy, code
+    if dpy is None:
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            sys.exit(f"{NAME}: cannot open the X display")
+        code = {name: x11.XKeysymToKeycode(dpy, sym) for name, sym in KEYSYMS.items()}
+    x11.XQueryKeymap(dpy, keymap)
+    down = lambda n: code[n] and keymap.raw[code[n] // 8] & (1 << (code[n] % 8))
+    return all(any(down(n) for n in group) for group in HELD)
+
+
+class Toggle:
+    """Closes win on Escape, on a press passed on by a later start, or on
+    xmonad's _XM_TOGGLE mark; then Gtk.main() returns."""
+
+    def __init__(self, win):
+        self.win, self.armed, self.closing, self.quitting = win, not KEY, False, False
+        win.add_events(Gdk.EventMask.PROPERTY_CHANGE_MASK)
+        win.connect("property-notify-event", self.marked)
+        win.connect("key-press-event", lambda _w, e: e.keyval == Gdk.KEY_Escape and self.quit())
+        win.connect("destroy", lambda _w: self.closing or self.quit())
+        win.connect("delete-event", lambda *_: self.quit() or True)   # Alt+Shift+C: fades out too
+        try:                          # GLib.unix_signal_add before GLib 2.88
+            gi.require_version("GLibUnix", "2.0")
+            from gi.repository import GLibUnix
+            on_signal = GLibUnix.signal_add
+        except (ImportError, ValueError):
+            on_signal = GLib.unix_signal_add
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.passed, False)
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self.passed, True)
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.quit)
+        if KEY:
+            GLib.timeout_add(POLL_MS, self.poll)   # until the opening keys come up
+
+    def marked(self, _w, e):
+        if e.atom.name() == "_XM_TOGGLE":
+            self.press(True)
+        elif e.atom.name() == "_XM_BROUGHT":   # brought from another workspace
+            self.disarm()
+        return False
+
+    def disarm(self):
+        """The keys that brought it are held: their repeats aren't a new press
+        (the first one closed it again) until they come up."""
+        if not self.closing:
+            self.armed = False
+            GLib.timeout_add(POLL_MS, self.poll)
+
+    def passed(self, key):
+        self.press(key)
+        return True
+
+    def press(self, key):
+        if self.closing:
+            return
+        if not key:
+            self.quit()
+        elif self.armed:              # a new press, not a repeat: close
+            self.closing = True
+            self.fade_out(self.gone)
+
+    def gone(self):
+        self.win.destroy()
+        GLib.timeout_add(POLL_MS, self.poll)   # then wait for the keys to come up
+
+    def fade_out(self, then):
+        """Glass out, the way xm-loading fades it in: opacity from FADE_TOP to
+        0 in even steps, then `then`. (A puff after it went showed the
+        desktop sharp for a frame between two dark panes: a blink.)"""
+        start = time.monotonic()
+
+        def step():
+            t = (time.monotonic() - start) * 1000 / FADE_MS
+            if t >= 1:
+                then()
+                return False
+            self.win.get_window().set_opacity(FADE_TOP * (1 - t))
+            return True
+        self.win.get_window().set_opacity(FADE_TOP)   # the X window: GTK's own sets no property
+        GLib.timeout_add(16, step)
+
+    def poll(self):
+        if still_held():
+            return True
+        if self.closing:   # a repeat from just before may still be starting
+            GLib.timeout_add(LINGER_MS, self.quit)
+        self.armed = True
+        return False
+
+    def quit(self, *_):
+        if not self.quitting:
+            self.quitting = self.closing = True
+            if self.win.get_window() is not None and self.win.get_visible():
+                self.fade_out(Gtk.main_quit)
+            else:
+                Gtk.main_quit()
+        return False
+
+
+def glass(win):
+    """A see-through window: its CSS background is translucent, and picom
+    blurs what lies behind it (picom.conf: blur-background-exclude)."""
+    visual = win.get_screen().get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+# --- end of toggle -----------------------------------------------------------
+
+
+# --- the choice (no GTK) -----------------------------------------------------
+PROFILES = [("soft", "Soft", 4000), ("warm", "Warm", 3400), ("gnome", "GNOME", 2700),
+            ("candle", "Candle", 2000), ("custom", "Custom", None)]
+HOURS = [("sun", "Sunset to sunrise"), ("always", "All day"), ("set", "Set times")]
+WARMEST, COLDEST, WARM_STEP = 1500, 6500, 100   # K
+DIMMEST, DIM_STEP = 30, 5                       # %: below 30 the panel is hard to read
+TIME_STEP = 15                                  # minutes
+STATE = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "xm-nightlight"
+
+
+def clamp(v, low, high):
+    return max(low, min(high, v))
+
+
+def minutes(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
+
+
+class Choice:
+    """What the panel shows: a profile, its warmth and brightness, the hours."""
+
+    def __init__(self, text=""):
+        kept = dict(line.split("=", 1) for line in text.splitlines() if "=" in line)
+        try:
+            self.load({**self.defaults(), **kept})
+        except (ValueError, KeyError):   # a damaged file: the defaults
+            self.load(self.defaults())
+
+    @staticmethod
+    def defaults():
+        """config/gammastep/config.ini's own, as before any profile was kept."""
+        return {"profile": "gnome", "temp": "2700", "brightness": "100", "hours": "sun",
+                "times": "21:00-07:00", "custom": "2700,100"}
+
+    def load(self, kept):
+        self.profile, self.hours = kept["profile"], kept["hours"]
+        if self.profile not in [p for p, *_ in PROFILES] or self.hours not in dict(HOURS):
+            raise ValueError
+        self.temp, self.brightness = int(kept["temp"]), int(kept["brightness"])
+        self.times = [minutes(t) for t in kept["times"].split("-")]
+        self.custom = [int(v) for v in kept["custom"].split(",")]
+        if len(self.times) != 2 or len(self.custom) != 2:
+            raise ValueError
+
+    def pick(self, profile):
+        self.profile = profile
+        warmth = {p: t for p, _, t in PROFILES}[profile]
+        self.temp, self.brightness = (warmth, 100) if warmth else self.custom
+
+    def set_colour(self, temp=None, brightness=None):
+        temp = clamp(self.temp if temp is None else temp, WARMEST, COLDEST)
+        brightness = clamp(self.brightness if brightness is None else brightness, DIMMEST, 100)
+        if (temp, brightness) != (self.temp, self.brightness):
+            self.profile, self.temp, self.brightness = "custom", temp, brightness
+            self.custom = [temp, brightness]
+
+    def move_time(self, which, steps):
+        """From (0) or to (1), steps of 15 min; the two never meet."""
+        t = (self.times[which] + steps * TIME_STEP) % 1440
+        if t == self.times[1 - which]:
+            t = (t + (1 if steps > 0 else -1) * TIME_STEP) % 1440
+        self.times[which] = t
+        self.hours = "set"
+
+    def clock(self, which):
+        return "%02d:%02d" % divmod(self.times[which], 60)
+
+    def args(self):
+        return [f"profile={self.profile}", f"temp={self.temp}", f"brightness={self.brightness}",
+                f"hours={self.hours}", f"times={self.clock(0)}-{self.clock(1)}",
+                "custom=%d,%d" % tuple(self.custom)]
+
+
+def read(path):
+    try:
+        return path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return ""
+# --- end of the choice -------------------------------------------------------
+
+
+if __name__ == "__main__":
+    lock = take_lock()
+
+import gi  # noqa: E402  (after the lock: GTK takes ~0.2 s to load)
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk, Gdk  # noqa: E402
+
+GLib.set_prgname(NAME)   # WM_CLASS: xmonad centres and floats it, picom blurs behind it
+
+PREVIEW_MS = 30   # dragging a slider: the screen follows at most this often
+ROWS = ["profile", "warmth", "brightness", "hours", "from", "to"]
+
+CSS = b"""
+window  { background: rgba(0, 0, 0, 0.65); border: 2px solid #5e5086; }   /* glass: picom blurs behind */
+label   { font-family: "JetBrainsMono Nerd Font"; }
+.title  { color: #8f4e8b; font-size: 11pt; font-weight: bold; }
+.desc   { color: #cccccc; font-size: 11pt; }
+.or     { color: #7a6aa8; font-size: 9pt; }
+.row    { border: 1px solid transparent; }
+.row.here { border-color: #8f4e8b; }              /* where the arrow keys act */
+.pick.chosen { background: #5e5086; }
+.pick.chosen label { color: #ffffff; }
+.pick.chosen .cap  { border-color: #8f7fc0; }
+.faint label { color: #777777; }
+.cap {
+  color: #ffffff; font-size: 10pt; font-weight: bold;
+  min-width: 16px; padding: 2px 7px;
+  background-image: linear-gradient(to bottom, #3d3354, #221c31);
+  border: 1px solid #5e5086; border-bottom: 3px solid #2e2645;
+  border-radius: 5px;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.6), inset 0 1px rgba(255, 255, 255, 0.15);
+}
+scale { padding: 6px 8px; min-height: 14px; }
+scale trough { min-height: 4px; background: #2e2645; border: none; border-radius: 2px; }
+scale highlight { background: #8f4e8b; border: none; border-radius: 2px; }
+scale slider {
+  min-width: 14px; min-height: 14px; margin: -6px; border-radius: 8px;
+  background: #ffffff; border: none; box-shadow: none;
+}
+"""
+
+
+def label(text, cls, chars=0, xalign=0.0):
+    """chars: a fixed width, so nothing moves as its text changes."""
+    w = Gtk.Label(label=text, xalign=xalign)
+    w.get_style_context().add_class(cls)
+    if chars:
+        w.set_width_chars(chars)
+        w.set_max_width_chars(chars)
+    w.set_valign(Gtk.Align.CENTER)
+    return w
+
+
+def clickable(child, *classes, click=None, wheel=None):
+    box = Gtk.EventBox()
+    for c in classes:
+        box.get_style_context().add_class(c)
+    if classes:   # an EventBox has no padding of its own
+        child.set_margin_start(8)
+        child.set_margin_end(8)
+        child.set_margin_top(4)
+        child.set_margin_bottom(4)
+    box.add(child)
+    if click:
+        box.connect("button-press-event", lambda _w, e: e.type == Gdk.EventType.BUTTON_PRESS
+                    and e.button == 1 and (click() or True))
+    if wheel:
+        box.add_events(Gdk.EventMask.SCROLL_MASK)
+        turn = {Gdk.ScrollDirection.UP: 1, Gdk.ScrollDirection.DOWN: -1}
+        box.connect("scroll-event", lambda _w, e: e.direction in turn and (wheel(turn[e.direction]) or True))
+    return box
+
+
+def style(widget, cls, on):
+    ctx = widget.get_style_context()
+    (ctx.add_class if on else ctx.remove_class)(cls)
+
+
+class PanelToggle(Toggle):
+    """However it closes, but for Enter: what was kept comes back as it fades."""
+
+    def __init__(self, win, closing):
+        self.on_close = closing
+        super().__init__(win)
+
+    def fade_out(self, then):
+        self.on_close()
+        super().fade_out(then)
+
+
+class Panel:
+    def __init__(self):
+        self.choice = Choice(read(Path(f"{STATE}.profile")))
+        self.kept = self.choice.profile
+        self.shown = (self.choice.temp, self.choice.brightness)   # the last colour asked for
+        self.previewed = self.done = False
+        self.waiting = 0
+        self.here = "profile"
+        css = Gtk.CssProvider()
+        css.load_from_data(CSS)
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        win = self.win = Gtk.Window(title="Night light")
+        glass(win)
+        win.set_decorated(False)
+        win.set_resizable(False)
+        win.set_keep_above(True)
+        win.set_position(Gtk.WindowPosition.CENTER)
+        win.add(self.build())
+        self.render()
+        self.toggle = PanelToggle(win, self.put_back)
+        win.connect("key-press-event", self.key)
+        win.show_all()
+
+    # what it looks like
+    def build(self):
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        for side in ("top", "bottom"):
+            getattr(outer, f"set_margin_{side}")(20)
+        for side in ("start", "end"):
+            getattr(outer, f"set_margin_{side}")(26)
+        self.rows, self.picks, self.hours = {}, {}, {}
+
+        top = Gtk.Box()
+        top.pack_start(label("Night light", "title"), False, False, 8)
+        # off now: Enter turns it on
+        self.on = label("off" if read(STATE).strip() == "off" else "on", "or")
+        top.pack_end(self.on, False, False, 8)
+        outer.pack_start(top, False, False, 4)
+
+        profiles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.custom = None
+        for i, (key, name, temp) in enumerate(PROFILES, 1):
+            line = Gtk.Box(spacing=14)
+            line.pack_start(label(str(i), "cap", xalign=0.5), False, False, 0)
+            line.pack_start(label(name, "desc", 8), False, False, 0)
+            kelvin = label(f"{temp} K" if temp else "", "desc", 18)
+            line.pack_start(kelvin, False, False, 0)
+            line.pack_end(label("kept" if key == self.kept else "", "or", 4, 1.0), False, False, 0)
+            if temp is None:
+                self.custom = kelvin
+            self.picks[key] = clickable(line, "pick", click=lambda k=key: self.pick(k))
+            profiles.pack_start(self.picks[key], False, False, 0)
+        self.add_row(outer, "profile", profiles)
+
+        self.warmth, self.warmth_text = self.slider(
+            outer, "warmth", "Warmth", WARMEST, COLDEST, WARM_STEP,
+            lambda v: self.colour(temp=WARMEST + COLDEST - v))   # to the right: warmer
+        self.bright, self.bright_text = self.slider(
+            outer, "brightness", "Brightness", DIMMEST, 100, DIM_STEP, lambda v: self.colour(brightness=v))
+
+        line = Gtk.Box(spacing=4)
+        line.pack_start(label("Hours", "desc", 11), False, False, 0)
+        for key, name in HOURS:
+            self.hours[key] = clickable(label(name, "desc"), "pick", click=lambda k=key: self.set_hours(k))
+            line.pack_start(self.hours[key], False, False, 0)
+        self.add_row(outer, "hours", line)
+
+        times = Gtk.Box(spacing=4)
+        times.pack_start(label("", "desc", 11), False, False, 4)
+        self.clocks = []
+        for i, (key, name) in enumerate((("from", "From"), ("to", "to"))):
+            line = Gtk.Box(spacing=8)
+            line.pack_start(label(name, "desc"), False, False, 0)
+            clock = label("", "desc", 5, 0.5)
+            for w in (clickable(label("\u2039", "desc", 2, 0.5), click=lambda i=i: self.move_time(i, -1)), clock,
+                      clickable(label("\u203a", "desc", 2, 0.5), click=lambda i=i: self.move_time(i, 1))):
+                line.pack_start(w, False, False, 0)
+            self.clocks.append(clock)
+            self.add_row(times, key, line, wheel=lambda n, i=i: self.move_time(i, n))
+        outer.pack_start(times, False, False, 0)
+
+        foot = Gtk.Box(spacing=16)
+        for cap, text, click in (("Enter", "keep it", self.keep), ("Esc", "put it back", self.leave)):
+            line = Gtk.Box(spacing=8)
+            line.pack_start(label(cap, "cap"), False, False, 0)
+            line.pack_start(label(text, "desc"), False, False, 0)
+            foot.pack_start(clickable(line, click=click), False, False, 0)
+        foot.pack_end(label("Tab  next row   \u2190 \u2192  change", "or"), False, False, 0)
+        foot.set_margin_top(12)
+        foot.set_margin_start(8)
+        foot.set_margin_end(8)
+        outer.pack_start(foot, False, False, 0)
+        return outer
+
+    def add_row(self, box, name, child, **on):
+        self.rows[name] = clickable(child, "row", **on)
+        box.pack_start(self.rows[name], False, False, 0)
+
+    def slider(self, box, name, title, low, high, step, changed):
+        line = Gtk.Box(spacing=4)
+        line.pack_start(label(title, "desc", 11), False, False, 0)
+        scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, low, high, step)
+        scale.set_draw_value(False)
+        scale.set_can_focus(False)   # the arrow keys are the panel's (key)
+        scale.set_size_request(300, -1)
+        # a drag gives any value: to the nearest step; the wheel, a step a notch
+        scale.connect("change-value", lambda _s, _how, v: changed(round(v / step) * step) or True)
+        scale.connect("button-press-event", lambda *_: self.go(name))
+        line.pack_start(scale, True, True, 0)
+        value = label("", "desc", 7, 1.0)
+        line.pack_start(value, False, False, 0)
+        self.add_row(box, name, line)
+        return scale, value
+
+    def render(self):
+        c = self.choice
+        for key, w in self.picks.items():
+            style(w, "chosen", key == c.profile)
+        for key, w in self.hours.items():
+            style(w, "chosen", key == c.hours)
+        for name, w in self.rows.items():
+            style(w, "here", name == self.here)
+            if name in ("from", "to"):
+                style(w, "faint", c.hours != "set")
+        self.custom.set_text(f"{c.custom[0]} K" + (f", {c.custom[1]}%" if c.custom[1] < 100 else ""))
+        self.warmth.set_value(WARMEST + COLDEST - c.temp)
+        self.warmth_text.set_text(f"{c.temp} K")
+        self.bright.set_value(c.brightness)
+        self.bright_text.set_text(f"{c.brightness}%")
+        for i, w in enumerate(self.clocks):
+            w.set_text(c.clock(i))
+
+    # what it does
+    def pick(self, profile):
+        self.here = "profile"
+        self.choice.pick(profile)
+        self.changed()
+
+    def colour(self, **to):
+        self.here = "warmth" if "temp" in to else "brightness"
+        self.choice.set_colour(**{k: int(v) for k, v in to.items()})
+        self.changed()
+
+    def set_hours(self, hours):
+        self.here = "hours"
+        self.choice.hours = hours
+        self.changed()
+
+    def move_time(self, which, steps):
+        self.here = ("from", "to")[which]
+        self.choice.move_time(which, steps)
+        self.changed()
+
+    def go(self, row):
+        self.here = row
+        self.render()
+        return False
+
+    def changed(self):
+        self.render()
+        if not self.waiting and (self.choice.temp, self.choice.brightness) != self.shown:
+            self.waiting = GLib.timeout_add(PREVIEW_MS, self.preview)
+
+    def preview(self):
+        """The latest colour on the screen (~10 ms); one at a time, in order."""
+        self.waiting = 0
+        if not self.done:
+            self.shown = (self.choice.temp, self.choice.brightness)
+            self.previewed = True
+            self.run("preview", *map(str, self.shown))
+        return False
+
+    @staticmethod
+    def run(*args):
+        try:
+            subprocess.run(["xm-nightlight", *args], stdin=subprocess.DEVNULL, timeout=3)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            print(f"{NAME}: {e}", file=sys.stderr)
+
+    def keep(self):
+        if not self.done:
+            self.done = True
+            self.run("keep", *self.choice.args())
+            self.toggle.quit()
+
+    def leave(self):
+        self.toggle.quit()
+
+    def put_back(self):
+        if not self.done:
+            self.done = True
+            if self.previewed:
+                self.run("revert")
+
+    def key(self, _w, e):
+        if self.toggle.closing or e.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK
+                                             | Gdk.ModifierType.MOD4_MASK):
+            return False
+        name = Gdk.keyval_name(e.keyval) or ""
+        name = name.removeprefix("KP_")
+        if name in ("Return", "Enter"):
+            self.keep()
+        elif name in ("1", "2", "3", "4", "5"):
+            self.pick(PROFILES[int(name) - 1][0])
+        elif name in ("Tab", "ISO_Left_Tab"):
+            step = 1 if name == "Tab" else -1
+            self.go(ROWS[(ROWS.index(self.here) + step) % len(ROWS)])
+        elif name in ("Up", "Down"):
+            self.up_down(1 if name == "Down" else -1)
+        elif name in ("Left", "Right"):
+            self.left_right(1 if name == "Right" else -1)
+        else:
+            return False
+        return True
+
+    def up_down(self, step):
+        """Through the profiles, then on through the rows under them."""
+        names = [p for p, *_ in PROFILES]
+        at = names.index(self.choice.profile) + step
+        if self.here == "profile" and at < len(names):
+            self.pick(names[max(at, 0)])
+        else:
+            self.go(ROWS[clamp(ROWS.index(self.here) + step, 0, len(ROWS) - 1)])
+
+    def left_right(self, step):
+        c = self.choice
+        if self.here == "warmth":
+            self.colour(temp=c.temp - step * WARM_STEP)   # to the right: warmer
+        elif self.here == "brightness":
+            self.colour(brightness=c.brightness + step * DIM_STEP)
+        elif self.here == "hours":
+            names = [h for h, _ in HOURS]
+            self.set_hours(names[clamp(names.index(c.hours) + step, 0, len(names) - 1)])
+        elif self.here in ("from", "to"):
+            self.move_time(("from", "to").index(self.here), step)
+
+
+def main():
+    panel = Panel()
+    Gtk.main()
+    panel.put_back()   # closed some way that didn't fade
+
+
+if __name__ == "__main__":
+    main()

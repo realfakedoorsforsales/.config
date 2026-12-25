@@ -33,7 +33,7 @@ NAME = "xm-netwatch"                                       # lock and WM_CLASS
 HELD = [("slash",), ("Alt_L", "Alt_R"), ("Control_L", "Control_R")]   # Alt+Ctrl+/
 FEED = "/usr/local/sbin/xm-netwatch-feed"
 
-# --- toggle: the same in xm-keys-hold and xm-netwatch (test_static checks) ---
+# --- toggle: the same in xm-keys-hold, xm-netwatch and xm-nightlight-panel (test_static checks) ---
 # A window that one press opens and the next press closes. xmonad starts it
 # with --key while it isn't open; while it is, xmonad marks it _XM_TOGGLE
 # instead of starting it again. X repeats a held key ~25 times a second, so
@@ -83,7 +83,7 @@ x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XKeysymToKeycode.restype = ctypes.c_ubyte
 x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 keymap = ctypes.create_string_buffer(32)
-KEYSYMS = {"slash": 0x2F, "Alt_L": 0xFFE9, "Alt_R": 0xFFEA,   # Right Alt is a plain Alt here
+KEYSYMS = {"slash": 0x2F, "z": 0x7A, "Alt_L": 0xFFE9, "Alt_R": 0xFFEA,   # Right Alt is a plain Alt here
            "Control_L": 0xFFE3, "Control_R": 0xFFE4}
 dpy = code = None
 

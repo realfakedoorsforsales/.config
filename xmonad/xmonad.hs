@@ -107,6 +107,7 @@ myKeys c = keymap
         , ("M-a",   run "Go to the last pop-up's program" "xm-popjump")
         , ("M-S-d", run "Display layout"           "xm-display")
         , ("M-S-z", run "Night light on/off"       "xm-nightlight toggle")
+        , ("M-C-z", addName "Night light: warmth and hours" (toggleWindow "xm-nightlight-panel" (spawn "xm-nightlight-panel --key")))
         , ("M-S-p", run "Next power profile"       "xm-power cycle")
         , ("M-S-n", run "Do not disturb on/off"    "xm-dnd toggle")
         , ("M-S-a", run "Keep awake on/off"        "xm-dim awake")
@@ -180,7 +181,7 @@ cheatSheet ks = addName "These shortcuts" $
   toggleWindow "xm-keys" (showSheet "xm-keys-hold --key" ks)
 
 -- A window one key opens and the same key closes (the help window, the net
--- panel). Not open: run start. Open here: mark it _XM_TOGGLE and it closes
+-- panel, the night light). Not open: run start. Open here: mark it _XM_TOGGLE and it closes
 -- itself, but only on a new press: holding the keys repeats the press ~25
 -- times a second, and the window ignores repeats of the press that opened
 -- it. Marking instead of starting the program again keeps repeats cheap
@@ -470,7 +471,7 @@ role = stringProperty "WM_WINDOW_ROLE"
 -- They are nearly black, and the light frost over that was grey. Only as they open,
 -- but not when fullscreen video gives them back: those are the same windows,
 -- already marked _XM_SHOWN, and come back sharp like the windows xmonad hid
--- behind the video. The help window and the net panel are glass
+-- behind the video. The help window, the net panel and the night light are glass
 -- (see-through, blurred behind): frost is opaque and light, so they are
 -- marked 2 and hidden instead (opacity 0), and xm-loading fades them in once
 -- GTK has drawn them: no empty bordered frame while they start.
@@ -479,6 +480,7 @@ markLoading = do
   w <- ask
   dock <- checkDock
   glass <- resource =? "xm-keys" <||> resource =? "xm-netwatch" <||> resource =? "xm-overview"
+           <||> resource =? "xm-nightlight-panel"
   shown <- liftX (alreadyShown w)
   program <- role =? "btop"
   page <- className =? "com.anthropic.Claude" <&&> not <$> (isDialog <||> skipsTaskbar)
@@ -558,6 +560,7 @@ myManageHook = composeAll
   [ isDialog                 --> doCenterFloat
   , resource  =? "xm-keys"   --> doCenterFloat   -- help window (Alt+/)
   , resource  =? "xm-netwatch" --> doCenterFloat -- net panel (Alt+Ctrl+/)
+  , resource  =? "xm-nightlight-panel" --> doCenterFloat -- night light (Alt+Ctrl+Z)
   , resource  =? "xm-overview" --> doCenterFloat -- all workspaces (Super)
   , className =? "Nsxiv"     --> doCenterFloat
   , className =? "flameshot" --> doFullFloat
@@ -718,6 +721,7 @@ programNames = M.fromList
   , ("nsxiv",                "nsxiv")
   , ("xm-keys",              "Help")        -- Alt+/
   , ("xm-netwatch",          "Net panel")   -- Alt+Ctrl+/
+  , ("xm-nightlight-panel",  "Night light") -- Alt+Ctrl+Z
   , ("xm-overview",          "Workspaces")  -- Super
   ]
 
