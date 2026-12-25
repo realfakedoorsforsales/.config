@@ -6,6 +6,21 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.11.0 — 2026-12-25
+
+- Programs that look loaded and aren't (Firefox, GIMP, FreeTube, LibreWolf after a
+  boot: their window is drawn, nearly empty, 1-2 s before anything is in it) keep
+  the frost, with the logo from the start, until something is there; 8 s at
+  most. `xm-loading` learns which they are from its log: a new one opens empty
+  once, and is held from then on. Claude has the logo from the start too.
+- Experimental, off: the logo over every program as it starts (`SIGN_ALL` in
+  `xm-loading`).
+- The logo is no longer cut off half drawn: once the program is there its frost
+  goes at once, as before, and the logo finishes the drawing or undrawing it is
+  in, then fades. 1.5 s at most; clicks go through it.
+- The workspaces (Super): the one you had just left sometimes showed its programs'
+  names in place of its picture.
+
 ## 1.10.2 — 2026-12-25
 
 - The workspaces (Super): a tap of Super while they fade out, or just after you

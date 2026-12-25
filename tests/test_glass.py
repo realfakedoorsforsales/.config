@@ -25,6 +25,7 @@ class GlassWindow(ThroughPicom):
         wait_for(lambda: any(b"xm-loading" in c for c in self.running()), what="xm-loading")
         time.sleep(0.3)   # it has its place on the screen's events
         self.window(cls="Backdrop", colour="808080")
+        wait_for(lambda: not self.find("xm-sign"), 4, what="the backdrop's logo to finish")
 
     def running(self):
         for pid in self.sb.left_running():

@@ -59,7 +59,7 @@ NAMES = {
     "telegramdesktop": "Telegram",
     "xdg-desktop-portal-gtk": "Files",   # its file chooser
 }
-NAME_MAX = 14       # letters: the logo grows with them
+NAME_MAX = 18       # letters: the logo grows with them
 
 Sign = collections.namedtuple("Sign", "box prompt size left baseline cell height")
 Sign.__doc__ = """Where it goes. box: the logo (x, y, w, h); prompt: the command;
@@ -72,6 +72,7 @@ def load(wm_class):
     name = NAMES.get(wm_class.lower())
     if not name:
         name = wm_class.rsplit(".", 1)[-1] if wm_class.count(".") >= 2 else wm_class   # org.gnome.Nautilus
+        name = name.rsplit("_", 1)[-1] or name   # a snap's: firefox_firefox
         name = "".join(c for c in name if c.isprintable()).strip()[:NAME_MAX] or "program"
         name = name[0].upper() + name[1:]   # a Haskell module's name
     return f":load {name}"
@@ -261,6 +262,16 @@ def loading_at(t):
         logo = 1 - ease(min(1.0, (turn - DRAW_S - HOLD_S) / UNDRAW_S))
     typed = typed_at(logo) if t < DRAW_S else 1.0
     return logo, typed, typed < 1 or blink(t - DRAW_S)
+
+
+def finished_at(t):
+    """The program is there, t seconds in: when the drawing or undrawing then
+    under way is done (now, if the logo stands whole or is gone)."""
+    turn = t % (DRAW_S + HOLD_S + UNDRAW_S + PAUSE_S)
+    for start, end in ((0, DRAW_S), (DRAW_S + HOLD_S, DRAW_S + HOLD_S + UNDRAW_S)):
+        if start <= turn < end:
+            return t - turn + end
+    return t
 
 
 # --- the monitors (XRandR), for its size ---

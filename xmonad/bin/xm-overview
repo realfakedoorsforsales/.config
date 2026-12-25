@@ -241,6 +241,7 @@ class Watcher(X):
     def hidden(self, w):
         if w not in self.pictures:
             return
+        self.failed()   # an older one: the overview, gone just before, cost the next window its picture
         pixmap, width, height = small = self.shrink(*self.pictures[w])
         self.release(w)
         if self.failed():

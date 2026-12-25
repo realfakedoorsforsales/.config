@@ -43,10 +43,15 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
     down), `:load Claude` (a program, by its name: NAMES). New ones go in
     PROMPTS. Pop-ups keep plain words ("Shutting down").
   - The logo is drawn by the pen, never just shown; over a program it is drawn
-    and undrawn in a loop until the frost goes. Light letters on the dark
-    screens, dark purple on frost.
+    and undrawn in a loop until the program is there. Then the frost goes at
+    once, but the logo finishes the drawing or undrawing it is in before it
+    fades: never stopped half drawn. Light letters on the dark screens, dark
+    purple on frost.
   - Over a program only after 0.8 s of frost (SIGN_AFTER): most starts never
-    show it.
+    show it. At once, with the frost, over a "ghost": a program whose window
+    looks loaded and isn't. Both stay till it really shows something (8 s at
+    most). Ghosts are learned from xm-loading's log, never listed by name.
+  - Experimental, off, keep it: every program at once (SIGN_ALL in xm-loading).
 - No confirmation dialogs (the power key acts at once).
 - Windows open on the current workspace: no per-program workspace rules, and
   programs' own requests to move (_NET_WM_DESKTOP) are ignored.

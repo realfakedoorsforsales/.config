@@ -57,13 +57,26 @@ its time runs on (away): back before that is up it is still frosted, till it has
 drawn again; later it is a normal window. Given up on, as it was, it came back
 bare: LibreWolf and Claude both, opened on two workspaces right after a boot.
 
-A program slow to start: once its window has been frosted SIGN_AFTER seconds,
-the sign (xm-logo: the Haskell logo drawn and undrawn over and over, GHCi's
-":load Claude" under it) shows in its middle, and fades away with the frost.
-Most starts are quicker and never show it; cairo loads only for the first that
-does. It is a small see-through window of ours (xm-sign), right above the
+Ghosts: programs whose window looks loaded and isn't. They draw all of it, nearly
+empty, and pause: the frost went, and what they show came 1-2 s later (Firefox,
+GIMP, FreeTube; LibreWolf after a boot). So for them the frost stays till
+GHOST_CELLS cells of the window hold something, as for Claude's page, GHOST_CAP
+at most. Which programs those are is learned from the log (ghosts()): ones that
+opened with less than that, but mostly end up with more. A terminal is empty
+too, but stays so: no ghost. A new one shows itself once, then is known; one that
+is held for nothing (a browser set to a blank page) stops counting as one. Only
+windows with room for GHOST_ROOM cells, and no dialogs.
+
+A program slow to start, frosted for SIGN_AFTER seconds, shows the sign (xm-logo:
+the Haskell logo drawn and undrawn over and over, GHCi's ":load Claude" under it)
+in the middle of its window; a ghost and Claude from the moment that opens.
+EXPERIMENTAL, off: SIGN_ALL, every program from that moment (its dialogs, a file
+chooser, a splash screen are no program starting: as slow ones). The program there, the frost goes
+at once, but the logo finishes the drawing or undrawing it is in, over the
+program, and only then fades (stopped half drawn it looked broken off).
+Cairo loads for the first one. It is a small see-through window of ours (xm-sign), right above the
 frosted one and under all others, that clicks pass through; it goes at once when
-that window is hidden or closed, and a window too small for it gets none
+that window is hidden or closed, also while it finishes, and a window too small for it gets none
 (everywhere it has one size). Behind it a soft patch of the frost's tint: not
 seen on plain frost, but over a program showing blurred (Telegram, dark) the
 letters were hard to read. Its fades are drawn, not its window's opacity: that
@@ -128,11 +141,13 @@ Waits on X's events: no polling, nothing to do while no window opens.
 
     XM_LOADING_DEBUG=1 xm-loading    log every event with its time to stderr
 """
+import collections
 import ctypes
 import importlib.machinery
 import importlib.util
 import math
 import os
+import re
 import select
 import sys
 import time
@@ -157,7 +172,11 @@ PAGE_SETTLE = 0.5   # seconds it may go on drawing once the page is there
 CELL, PAGE_CELLS, PAGE_SHADES = 80, 6, 6
 AFTER = 2.0         # seconds after the frost went, for the log's second look
 LOG_LINES = 300
-SIGN_AFTER = 0.8    # seconds frosted before the logo and ":load NAME" show
+GHOST_CELLS = 20    # a ghost is there once this many cells hold something (Claude's page: PAGE_CELLS)
+GHOST_ROOM = 100    # and only a window with room for this many can be one
+GHOST_CAP = float(os.environ.get("XM_LOADING_GHOST_CAP", "8"))   # seconds it may stay frosted
+SIGN_AFTER = 0.8    # seconds frosted before the logo and ":load NAME" show; a ghost: at once
+SIGN_ALL = os.environ.get("XM_LOADING_SIGN_ALL", "0") == "1"   # EXPERIMENTAL, off: every program at once (here: "1")
 SIGN_FRAME = 1 / 30
 SIGN_IN = 0.2       # seconds the patch behind it takes to fade in
 SIGN_PATCH = 0.8    # how much of the tint that is
@@ -298,6 +317,7 @@ for lib, name, res, args in [
     (x11, "XMapWindow", I, [P, L]),
     (x11, "XRestackWindows", I, [P, ctypes.POINTER(L), I]),
     (x11, "XSetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
+    (x11, "XGetTransientForHint", I, [P, L, ctypes.POINTER(L)]),
     (x11, "XGetClassHint", I, [P, L, ctypes.POINTER(XClassHint)]),
     (x11, "XGetWindowAttributes", I, [P, L, ctypes.POINTER(XWindowAttributes)]),
     (x11, "XGetImage", ctypes.POINTER(XImage), [P, L, I, I, U, U, L, I]),
@@ -387,6 +407,34 @@ def log_file():
     return os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "xm-loading.log")
 
 
+OPENED = re.compile(r" min, (.+) (\d+)x(\d+): (.*); detail (\d+) then (\w+)")
+
+
+def room(width, height):
+    return (width // CELL) * (height // CELL)
+
+
+def ghosts():
+    """The programs (their window's class, in small letters) that look loaded
+    before they are, by the log: they left the frost nearly empty, or were held
+    till they weren't, and most of their windows end up with more."""
+    seen, empty, full = collections.Counter(), set(), collections.Counter()
+    try:
+        with open(log_file()) as f:
+            lines = f.readlines()
+    except (OSError, ValueError):
+        return set()
+    for m in filter(None, map(OPENED.search, lines)):
+        name, first = m[1].lower(), int(m[5])
+        if room(int(m[2]), int(m[3])) < GHOST_ROOM:
+            continue
+        seen[name] += 1
+        if first < GHOST_CELLS or ", ghost " in m[4]:
+            empty.add(name)
+        full[name] += max(first, int(m[6]) if m[6].isdigit() else 0) >= GHOST_CELLS
+    return {name for name in empty if 2 * full[name] > seen[name]}
+
+
 class Opening:
     """One line of the log: how a window opened."""
 
@@ -440,6 +488,7 @@ class Watcher:
                               # or None, when it was all drawn and the cover began to go, or None]
         self.programs = set() # of those, terminals whose program is still to draw (mark 4)
         self.pages = {}       # of those, Claude's without its page yet (mark 5) -> [drew since, last look]
+        self.ghosts = set()   # of these, programs that look loaded before they are
         self.paged = {}       # then -> when it came
         self.log = {}         # window opening -> its Opening
         self.later = {}       # opened window -> when to look at it again for the log
@@ -451,7 +500,7 @@ class Watcher:
         self.puffs = {}       # frost puff window -> its geometry
         self.puffed = {}      # frost puff window -> when it began to go
         self.signs = {}       # frosted window -> the sign over it (show_sign's)
-        self.no_sign = set()  # frosted windows that get none: too small for it
+        self.sign_at = {}     # frosted window still without one -> when it is to show
         self.logo = None      # xm-logo, once one was needed (False: it can't be loaded)
         self.bars = set()     # the bar and the tray, hidden till they have drawn (mark 1)
         self.opening = {}     # then -> [the pane building up there (None: inside another's), since when]
@@ -459,6 +508,8 @@ class Watcher:
         self.wm_type = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE", 0)
         self.closing = x11.XInternAtom(dpy, b"_XM_CLOSING", 0)
         self.type_dock = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_DOCK", 0)
+        self.type_minor = [x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_" + t, 0)
+                           for t in (b"DIALOG", b"SPLASH", b"UTILITY")]
         self.type_popup = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_NOTIFICATION", 0)
         self.argb = XVisualInfo()
         if not x11.XMatchVisualInfo(dpy, x11.XDefaultScreen(dpy), 32, TRUE_COLOR, ctypes.byref(self.argb)):
@@ -541,16 +592,17 @@ class Watcher:
         return cells(data, *size, enough) if data else None
 
     def page_step(self, w, now):
-        """Has Claude's page come?"""
+        """Has Claude's page come, or what a ghost is to show?"""
         page = self.pages[w]
         if not page[0] or now < page[1] + PAGE_LOOK:
             return
         page[:] = False, now
-        if (self.detail(w, PAGE_CELLS) or 0) >= PAGE_CELLS:
+        enough = GHOST_CELLS if w in self.ghosts else PAGE_CELLS
+        if (self.detail(w, enough) or 0) >= enough:
             del self.pages[w]
             self.covered[w][1] = self.paged[w] = time.monotonic()
             if w in self.log:
-                self.log[w].add("page")
+                self.log[w].add("ghost" if w in self.ghosts else "page")
             log(f"  page {w:#x}")
 
     def name(self, w):
@@ -733,19 +785,18 @@ class Watcher:
 
     # --- the sign over a slow start ---
 
-    def sign_due(self, w):
-        """When its sign is to show; None: it has one, or gets none."""
-        shown, _, hidden = self.frosted[w]
-        if hidden or w in self.signs or w in self.no_sign or not self.argb or self.logo is False:
-            return None
-        return shown + SIGN_AFTER
+    def minor(self, w):
+        """A dialog, a splash screen: not a program's own window."""
+        of = L()
+        return bool(x11.XGetTransientForHint(self.dpy, w, ctypes.byref(of))) or any(
+            self.is_dock(w, kind) for kind in self.type_minor)
 
     def composited(self):
         cm = x11.XInternAtom(self.dpy, f"_NET_WM_CM_S{x11.XDefaultScreen(self.dpy)}".encode(), 0)
         return x11.XGetSelectionOwner(self.dpy, cm) != 0
 
     def show_sign(self, w):
-        self.no_sign.add(w)   # unless it gets there
+        self.sign_at.pop(w, None)
         a = XWindowAttributes()
         if not self.composited() or not x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a)):
             return
@@ -756,7 +807,7 @@ class Watcher:
             except Exception as e:   # the frost does without
                 print(f"xm-loading: no logo: {e!r}", file=sys.stderr)
                 self.logo = False
-        if not self.logo:
+        if not self.logo or not self.argb:
             return
         cx, cy = a.x + a.width // 2, a.y + a.height // 2
         height = next((mh for mx, my, mw, mh in self.logo.monitors(self.dpy, self.root)[0]
@@ -780,8 +831,7 @@ class Watcher:
         self.signs[w] = types.SimpleNamespace(
             win=win, width=width, height=height, surface=surface, behind=behind, gc=x11.XCreateGC(self.dpy, win, 0, None),
             sign=self.logo.place(cr, (SIGN_ROOM - x, SIGN_ROOM - y, 0, 0), prompt, size),
-            since=time.monotonic(), going=None, look=None, next=0.0)
-        self.no_sign.discard(w)
+            since=time.monotonic(), until=None, look=None, next=0.0)
         self.place_sign(w)
         x11.XMapWindow(self.dpy, win)
         if w in self.log:
@@ -797,7 +847,6 @@ class Watcher:
         b = a.border_width
         if s.width > a.width or s.height > a.height:   # its tile got too small
             self.drop_sign(w)
-            self.no_sign.add(w)
             return
         x11.XMoveWindow(self.dpy, s.win, a.x + b + (a.width - s.width) // 2, a.y + b + (a.height - s.height) // 2)
         change = XWindowChanges(sibling=w, stack_mode=ABOVE)
@@ -806,14 +855,16 @@ class Watcher:
 
     def sign_step(self, w, now):
         """Draws it as it looks now, if that is another look than the last."""
-        s = self.signs[w]
-        alpha = (1 - min(1, (now - s.going) / FADE)) ** 2 if s.going else 1.0   # with the frost
+        s, alpha = self.signs[w], 1.0
+        t = now - s.since
+        if s.until is not None and t > s.until:   # finished: fades as the frost does
+            alpha, t = (1 - min(1, (t - s.until) / FADE)) ** 2, s.until
         if alpha <= 0:
             self.drop_sign(w)
             return
-        logo, typed, cursor = self.logo.loading_at((s.going or now) - s.since)
+        logo, typed, cursor = self.logo.loading_at(t)
         shade = min(1, (now - s.since) / SIGN_IN)
-        s.next = now + SIGN_FRAME
+        s.next = now + (SIGN_FRAME if alpha == 1 else FRAME)
         if (alpha, logo, typed, cursor, shade) == s.look:
             return
         s.look = alpha, logo, typed, cursor, shade
@@ -840,7 +891,7 @@ class Watcher:
         x11.XFlush(self.dpy)
 
     def drop_sign(self, w):
-        self.no_sign.discard(w)
+        self.sign_at.pop(w, None)
         s = self.signs.pop(w, None)
         if s:
             x11.XFreeGC(self.dpy, s.gc)
@@ -855,11 +906,13 @@ class Watcher:
     def unfrost(self, w, why, fade=True):
         """Fades the frost away, or a glass window in (or ends it at once: fade=False)."""
         glass = self.frosted.pop(w, [None, None, False])[2]
+        self.sign_at.pop(w, None)
         start = self.cover(w, time.monotonic())
         self.covered.pop(w, None)
         self.programs.discard(w)
         self.pages.pop(w, None)
         self.paged.pop(w, None)
+        self.ghosts.discard(w)
         if w in self.log:
             self.log[w].add(why.split(",")[0])
             if fade:
@@ -876,18 +929,21 @@ class Watcher:
         elif fade:
             self.fading[w] = (time.monotonic(), glass, start)
             if w in self.signs:
-                self.signs[w].going = time.monotonic()
+                s = self.signs[w]
+                s.until = self.logo.finished_at(time.monotonic() - s.since)
         else:
             self.clear(w)
 
     def cap(self, w):
         """Seconds a frosted window may stay so."""
-        return (PROGRAM_CAP if w in self.programs else PAGE_CAP if w in self.pages
+        return (PROGRAM_CAP if w in self.programs
+                else GHOST_CAP if w in self.ghosts and w in self.pages else PAGE_CAP if w in self.pages
                 else 2 * PAGE_CAP if w in self.paged else CAP)   # its page came: never capped
 
     def leave(self, w):
         """Hidden while frosted: the mark stays, for when it is back."""
-        cap = PAGE_CAP if w in self.paged else self.cap(w)
+        cap = (GHOST_CAP if w in self.ghosts else PAGE_CAP) if w in self.paged else self.cap(w)
+        self.ghosts.discard(w)
         self.away[w] = self.frosted.pop(w)[0], cap
         self.drop_sign(w)   # back in time, it starts over
         for of in (self.covered, self.pages, self.paged):
@@ -948,7 +1004,8 @@ class Watcher:
         x11.XDeleteProperty(self.dpy, w, self.mark)
         x11.XDeleteProperty(self.dpy, w, self.opacity)   # a normal window again
         self.drop_pane(w)
-        self.drop_sign(w)
+        if w not in self.signs or self.signs[w].until is None:   # else it finishes by itself
+            self.drop_sign(w)
         x11.XFlush(self.dpy)
 
     def fade_step(self, w, now):
@@ -1025,12 +1082,19 @@ class Watcher:
                         self.covered[w] = [None, None]
                         a = XWindowAttributes()
                         x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a))
+                        minor = self.minor(w)
+                        ghost = (mark == 3 and not minor and room(a.width, a.height) >= GHOST_ROOM
+                                 and self.name(w).lower() in ghosts())
+                        if ghost:
+                            self.ghosts.add(w)
+                        at_once = ghost or mark == 5 or (SIGN_ALL and not minor)
+                        self.sign_at[w] = self.frosted[w][0] + (0 if at_once else SIGN_AFTER)
                         self.later.pop(w, None)
                         if w in self.log:
                             self.log[w].add("back")
                         else:
                             self.log[w] = Opening(self.name(w), (a.width, a.height))
-                    if mark == 5:
+                    if mark == 5 or w in self.ghosts:
                         self.pages[w] = [False, 0]
                     if mark == 4:
                         self.programs.add(w)
@@ -1067,6 +1131,7 @@ class Watcher:
                 self.puff(self.managed.pop(w, None) or self.unmapped.pop(w))
             if w in self.later or (t == DESTROY_NOTIFY and w in self.log):
                 self.end_log(w, look=False)   # gone before the second look
+            self.drop_sign(w)   # also one that outlived the frost
             if t == UNMAP_NOTIFY and w in self.frosted:
                 if self.frosted[w][2]:   # the bar, the tray, glass
                     self.unfrost(w, "hidden while frosted", fade=False)
@@ -1082,6 +1147,7 @@ class Watcher:
                 self.programs.discard(w)
                 self.pages.pop(w, None)
                 self.paged.pop(w, None)
+                self.ghosts.discard(w)
                 self.bars.discard(w)
                 self.fading.pop(w, None)
                 self.drop_sign(w)
@@ -1120,10 +1186,9 @@ class Watcher:
                     cap = self.cap(w)
                     self.unfrost(w, f"drawn, quiet since {(last - shown) * 1000:.0f} ms" if last
                                  and now < shown + cap else f"cap: {cap:g} s")
-            for w in list(self.frosted):   # after the above: not for one just drawn
-                if now >= (self.sign_due(w) or math.inf):
-                    self.show_sign(w)
-            for w in [w for w, s in self.signs.items() if now >= s.next or s.going]:
+            for w in [w for w, at in self.sign_at.items() if now >= at]:   # after the above: not for one just drawn
+                self.show_sign(w)
+            for w in [w for w, s in self.signs.items() if now >= s.next]:
                 self.sign_step(w, now)
             for w in [w for w, (shown, cap) in self.away.items() if now >= shown + cap]:
                 self.give_up(w)
@@ -1132,7 +1197,7 @@ class Watcher:
             looks = [last + PAGE_LOOK for drew, last in self.pages.values() if drew]
             wait = min([*self.due().values(), *looks, *self.later.values(),
                         *(shown + cap for shown, cap in self.away.values()), *(s.next for s in self.signs.values()),
-                        *(at for at in map(self.sign_due, self.frosted) if at)], default=now + 3600) - now
+                        *self.sign_at.values()], default=now + 3600) - now
             if self.fading or self.puffed or self.opening or any(gone for _, gone in self.covered.values()):
                 wait = min(wait, FRAME)
             # an answer from X since the loop above (a property, the sign's place)
@@ -1147,10 +1212,11 @@ class Watcher:
         (WHOLE_CAP at most); CAP after shown at the latest.
         A glass window: GLASS_QUIET after its last paint (hidden, it can't blink).
         btop's terminal: PROGRAM_QUIET, once btop has drawn; PROGRAM_CAP at the latest.
-        Claude: once its page is there and quiet, or PAGE_SETTLE later; PAGE_CAP at the latest."""
+        Claude: once its page is there and quiet, or PAGE_SETTLE later; PAGE_CAP at the latest.
+        A ghost the same, GHOST_CAP."""
         def due(w, shown, last, glass):
             if w in self.pages:
-                return shown + PAGE_CAP
+                return shown + self.cap(w)
             if w in self.paged:
                 return max(shown + MIN, min(last + QUIET, self.paged[w] + PAGE_SETTLE))
             if w in self.programs:
