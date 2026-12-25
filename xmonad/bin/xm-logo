@@ -14,17 +14,28 @@ shape after the other, and its purple washes in behind; backwards, the purple
 drains and the pen takes the outline back. The command is typed meanwhile.
 On the light frost (light=True) the pen and the letters are dark purple.
 
+EXPERIMENTAL, over a program loading (LOADING): "lit", the whole logo stands
+there faintly and its three colours light up one after the other, over and
+over; or "drawn", as above, drawn and undrawn.
+
 Cairo only, no GTK: the welcome screen draws before GTK loads.
 """
 import collections
 import ctypes
 import math
+import os
 import sys
 
 DRAW_S = 1.2        # the logo is drawn
 UNDRAW_S = 0.8      # and undrawn
 HOLD_S = 0.6        # a program loading: whole for this long...
 PAUSE_S = 0.2       # ...and gone for this long, then again
+LOADING = os.environ.get("XM_LOADING_LOGO", "lit")   # EXPERIMENTAL: "lit", or "drawn" as it was
+TURN_S = 1.8        # lit: one round...
+STEP_S = 0.25       # ...each colour this long after the one before
+RISE_S, FALL_S = 0.54, 0.72   # ...up to full, and back down
+FAINT = 0.18        # ...and this strong in between
+FAINT_IN_S = 0.2    # the faint logo comes up at first
 BLINK_S = 0.53      # the cursor: on, then off
 TYPED = 0.6         # the command is typed by this part of the drawing
 
@@ -164,6 +175,28 @@ def draw_logo(cr, box):
     cr.restore()
 
 
+def draw_logo_lit(cr, box, lit):
+    """The logo, each of its three colours as strong as lit says (0 to 1)."""
+    left, top, lw, lh = box
+    cr.save()
+    cr.translate(left, top)
+    cr.scale(lw / LOGO_SIZE[0], lh / LOGO_SIZE[1])
+    for (rgb, shapes), strength in zip(LOGO, lit):
+        for pts in shapes:
+            trace(cr, pts, 1.0)
+        cr.set_source_rgba(*purple(rgb), strength)
+        cr.fill()
+    cr.restore()
+
+
+def draw_loading(cr, box, logo, light=False):
+    """The logo as loading_at has it."""
+    if isinstance(logo, tuple):
+        draw_logo_lit(cr, box, logo)
+    else:
+        draw_logo_part(cr, box, logo, light)
+
+
 def trace(cr, pts, part):
     """Adds the first part (0 to 1) of the closed outline pts to cr's path;
     returns where it ends."""
@@ -250,9 +283,20 @@ def blink(t):
     return t % (2 * BLINK_S) < BLINK_S
 
 
-def loading_at(t):
+def lit_at(t):
+    """How strong each colour is, t seconds in: up and down in turn, all
+    faint again as the round ends."""
+    def one(n):
+        at = t % TURN_S - n * STEP_S
+        up = ease(min(1.0, max(0.0, at / RISE_S))) - ease(min(1.0, max(0.0, (at - RISE_S) / FALL_S)))
+        return (FAINT + (1 - FAINT) * up) * min(1.0, t / FAINT_IN_S)
+    return tuple(one(n) for n in range(len(LOGO)))
+
+
+def loading_at(t, style=LOADING):
     """A program loading, t seconds in: (logo, typed, cursor on). The logo is
-    drawn and undrawn over and over; the command is typed once and stays."""
+    lit in turn, or drawn and undrawn, over and over (for draw_loading); the
+    command is typed once and stays."""
     turn = t % (DRAW_S + HOLD_S + UNDRAW_S + PAUSE_S)
     if turn < DRAW_S:
         logo = ease(turn / DRAW_S)
@@ -261,12 +305,18 @@ def loading_at(t):
     else:
         logo = 1 - ease(min(1.0, (turn - DRAW_S - HOLD_S) / UNDRAW_S))
     typed = typed_at(logo) if t < DRAW_S else 1.0
+    if style == "lit":
+        logo = lit_at(t)
     return logo, typed, typed < 1 or blink(t - DRAW_S)
 
 
-def finished_at(t):
-    """The program is there, t seconds in: when the drawing or undrawing then
-    under way is done (now, if the logo stands whole or is gone)."""
+def finished_at(t, style=LOADING):
+    """The program is there, t seconds in: when the round, or the drawing or
+    undrawing, then under way is done (now, if nothing is)."""
+    if style == "lit":
+        turn = t % TURN_S
+        done = (len(LOGO) - 1) * STEP_S + RISE_S + FALL_S
+        return t - turn + done if turn < done else t
     turn = t % (DRAW_S + HOLD_S + UNDRAW_S + PAUSE_S)
     for start, end in ((0, DRAW_S), (DRAW_S + HOLD_S, DRAW_S + HOLD_S + UNDRAW_S)):
         if start <= turn < end:

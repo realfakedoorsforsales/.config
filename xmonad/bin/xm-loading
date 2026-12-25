@@ -65,15 +65,22 @@ at most. Which programs those are is learned from the log (ghosts()): ones that
 opened with less than that, but mostly end up with more. A terminal is empty
 too, but stays so: no ghost. A new one shows itself once, then is known; one that
 is held for nothing (a browser set to a blank page) stops counting as one. Only
-windows with room for GHOST_ROOM cells, and no dialogs.
+windows with room for GHOST_ROOM cells, and no dialogs. Looked at only once
+painted (one drawing of nearly all of it, or GHOST_LOOK seconds): LibreWolf's
+see-through window passed for full 60 ms after it opened, nothing drawn in it.
+
+A browser's private window (LibreWolf, Firefox) is nearly empty and stays so: it
+gets the plain short frost, no logo, no wait, and no line in the log. Only its
+title tells it, 30-130 ms after it is shown, so a browser's logo comes after
+SIGN_AFTER_BROWSER at the earliest.
 
 A program slow to start, frosted for SIGN_AFTER seconds, shows the sign (xm-logo:
-the Haskell logo drawn and undrawn over and over, GHCi's ":load Claude" under it)
+the Haskell logo, its colours lit in turn over and over, GHCi's ":load Claude" under it)
 in the middle of its window; a ghost and Claude from the moment that opens.
 EXPERIMENTAL, off: SIGN_ALL, every program from that moment (its dialogs, a file
 chooser, a splash screen are no program starting: as slow ones). The program there, the frost goes
-at once, but the logo finishes the drawing or undrawing it is in, over the
-program, and only then fades (stopped half drawn it looked broken off).
+at once, but the logo finishes its round (its stroke, if it is drawn: LOADING in
+xm-logo), over the program, and only then fades (stopped midway it looked broken off).
 Cairo loads for the first one. It is a small see-through window of ours (xm-sign), right above the
 frosted one and under all others, that clicks pass through; it goes at once when
 that window is hidden or closed, also while it finishes, and a window too small for it gets none
@@ -176,6 +183,9 @@ GHOST_CELLS = 20    # a ghost is there once this many cells hold something (Clau
 GHOST_ROOM = 100    # and only a window with room for this many can be one
 GHOST_CAP = float(os.environ.get("XM_LOADING_GHOST_CAP", "8"))   # seconds it may stay frosted
 SIGN_AFTER = 0.8    # seconds frosted before the logo and ":load NAME" show; a ghost: at once
+GHOST_LOOK = 1.0    # seconds after which a ghost is looked at, however little it has painted
+SIGN_AFTER_BROWSER = 0.3   # a browser that is one: its title says by then if the window is private
+PRIVATE = "Private Browsing"   # how that title ends
 SIGN_ALL = os.environ.get("XM_LOADING_SIGN_ALL", "0") == "1"   # EXPERIMENTAL, off: every program at once (here: "1")
 SIGN_FRAME = 1 / 30
 SIGN_IN = 0.2       # seconds the patch behind it takes to fade in
@@ -488,6 +498,7 @@ class Watcher:
                               # or None, when it was all drawn and the cover began to go, or None]
         self.programs = set() # of those, terminals whose program is still to draw (mark 4)
         self.pages = {}       # of those, Claude's without its page yet (mark 5) -> [drew since, last look]
+        self.unpainted = set()   # of these, ghosts that haven't painted yet
         self.ghosts = set()   # of these, programs that look loaded before they are
         self.paged = {}       # then -> when it came
         self.log = {}         # window opening -> its Opening
@@ -508,6 +519,8 @@ class Watcher:
         self.wm_type = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE", 0)
         self.closing = x11.XInternAtom(dpy, b"_XM_CLOSING", 0)
         self.type_dock = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_DOCK", 0)
+        self.wm_name = x11.XInternAtom(dpy, b"_NET_WM_NAME", 0)
+        self.wm_role = x11.XInternAtom(dpy, b"WM_WINDOW_ROLE", 0)
         self.type_minor = [x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_" + t, 0)
                            for t in (b"DIALOG", b"SPLASH", b"UTILITY")]
         self.type_popup = x11.XInternAtom(dpy, b"_NET_WM_WINDOW_TYPE_NOTIFICATION", 0)
@@ -611,6 +624,30 @@ class Watcher:
             return "?"
         name = (hint.res_class or b"?").decode(errors="replace")
         return name.replace("\n", " ")[:40]
+
+    def text(self, w, atom):
+        typ, fmt, n, after, data = L(), I(), L(), L(), P()
+        ok = x11.XGetWindowProperty(self.dpy, w, atom, 0, 1024, 0, 0, ctypes.byref(typ), ctypes.byref(fmt),
+                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
+        value = ctypes.string_at(data, n.value).decode(errors="replace") if ok == 0 and data and fmt.value == 8 else ""
+        if data:
+            x11.XFree(data)
+        return value
+
+    def private(self, w):
+        return self.text(w, self.wm_name).endswith(PRIVATE)
+
+    def plain(self, w):
+        """A private window after all: no logo, no wait for it to fill, no log."""
+        self.drop_sign(w)
+        self.log.pop(w, None)
+        self.later.pop(w, None)
+        if w in self.ghosts:
+            if self.pages.pop(w, None) and w not in self.unpainted:   # painted: the cover goes
+                self.covered[w][1] = time.monotonic()
+            self.paged.pop(w, None)
+            self.ghosts.discard(w)
+            self.unpainted.discard(w)
 
     def end_log(self, w, look):
         """The opening's line: after the second look, or cut short."""
@@ -875,7 +912,7 @@ class Watcher:
         cr.push_group()
         cr.set_source_surface(s.behind, 0, 0)
         cr.paint_with_alpha(shade)
-        self.logo.draw_logo_part(cr, s.sign.box, logo, light=True)
+        self.logo.draw_loading(cr, s.sign.box, logo, light=True)
         self.logo.draw_prompt(cr, s.sign, typed, light=True)
         if cursor:
             self.logo.draw_cursor(cr, s.sign, typed, light=True)
@@ -913,6 +950,7 @@ class Watcher:
         self.pages.pop(w, None)
         self.paged.pop(w, None)
         self.ghosts.discard(w)
+        self.unpainted.discard(w)
         if w in self.log:
             self.log[w].add(why.split(",")[0])
             if fade:
@@ -944,6 +982,7 @@ class Watcher:
         """Hidden while frosted: the mark stays, for when it is back."""
         cap = (GHOST_CAP if w in self.ghosts else PAGE_CAP) if w in self.paged else self.cap(w)
         self.ghosts.discard(w)
+        self.unpainted.discard(w)
         self.away[w] = self.frosted.pop(w)[0], cap
         self.drop_sign(w)   # back in time, it starts over
         for of in (self.covered, self.pages, self.paged):
@@ -966,7 +1005,12 @@ class Watcher:
         window, the cover goes."""
         seen = self.covered.get(w)
         if w in self.pages:
-            self.pages[w][0] = True   # page_step looks at it
+            page, now = self.pages[w], time.monotonic()
+            page[0] = True   # page_step looks at it
+            if w in self.unpainted and (
+                    d.area.width * d.area.height * 10 >= d.geometry.width * d.geometry.height * 9):
+                self.unpainted.discard(w)
+                page[1] = now - PAGE_LOOK
             return
         if not seen or seen[1]:
             return
@@ -1052,6 +1096,8 @@ class Watcher:
         elif t == PROPERTY_NOTIFY:
             p = ev.xproperty
             w = p.window
+            if p.atom == self.wm_name and (w in self.frosted or w in self.signs) and self.private(w):
+                self.plain(w)
             # its program closed it. Still "managed" if another window closed at
             # the same moment: xmonad, taking that in, shows this one again,
             # then marks it and hides it (a dock's mark comes from xm-bar)
@@ -1083,19 +1129,24 @@ class Watcher:
                         a = XWindowAttributes()
                         x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a))
                         minor = self.minor(w)
-                        ghost = (mark == 3 and not minor and room(a.width, a.height) >= GHOST_ROOM
+                        private = self.private(w)   # back from another workspace, say
+                        ghost = (mark == 3 and not minor and not private and room(a.width, a.height) >= GHOST_ROOM
                                  and self.name(w).lower() in ghosts())
                         if ghost:
                             self.ghosts.add(w)
+                            self.unpainted.add(w)
                         at_once = ghost or mark == 5 or (SIGN_ALL and not minor)
-                        self.sign_at[w] = self.frosted[w][0] + (0 if at_once else SIGN_AFTER)
+                        if not private:
+                            soon = SIGN_AFTER_BROWSER if self.text(w, self.wm_role) == "browser" else 0
+                            self.sign_at[w] = self.frosted[w][0] + (soon if at_once else SIGN_AFTER)
                         self.later.pop(w, None)
                         if w in self.log:
                             self.log[w].add("back")
-                        else:
+                        elif not private:
                             self.log[w] = Opening(self.name(w), (a.width, a.height))
                     if mark == 5 or w in self.ghosts:
-                        self.pages[w] = [False, 0]
+                        # a ghost not before it has painted (drew), or GHOST_LOOK
+                        self.pages[w] = [False, self.frosted[w][0] + GHOST_LOOK - PAGE_LOOK if w in self.ghosts else 0]
                     if mark == 4:
                         self.programs.add(w)
                     log(f"{'hidden' if mark in (1, 2) else 'frosted'} {w:#x}")
@@ -1148,6 +1199,7 @@ class Watcher:
                 self.pages.pop(w, None)
                 self.paged.pop(w, None)
                 self.ghosts.discard(w)
+                self.unpainted.discard(w)
                 self.bars.discard(w)
                 self.fading.pop(w, None)
                 self.drop_sign(w)

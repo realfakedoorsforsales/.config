@@ -542,25 +542,28 @@ class FrostedPlaceholder(Live):
         self.go(self.ws_test)
         time.sleep(0.5)
         w, h = self.size
-        centre = lambda: self.grab((w // 2, h // 2, w // 2 + 1, h // 2 + 1)).getpixel((0, 0))[:3]
+        # not the middle: the logo shows there, and finishes over the window
+        # once the frost is gone
+        spot = (w // 2, h // 5, w // 2 + 1, h // 5 + 1)
+        seen = lambda: self.grab(spot).getpixel((0, 0))[:3]
         tint = (245, 242, 250)   # frost.glsl's TINT: plain frost till the program has drawn
         win = Window(self.s, cls="xm-live-slow", colour="c678dd", paint_delay=1500, argb=True)
         self.addCleanup(win.close)
         time.sleep(0.6)
         self.assertEqual(self.s.prop(win.id, "_XM_LOADING"), "3",
                          "not marked: is this session's xmonad the new build? (Alt+Q)")
-        frost = centre()
+        frost = seen()
         self.assertTrue(near(frost, tint, 6), f"not plain frost: {frost}, expected ~{tint}")
         wait_for(lambda: self.s.prop(win.id, "_NET_WM_WINDOW_OPACITY") is None, 3, what="the frost to fade")
         time.sleep(0.2)
-        self.assertTrue(near(centre(), (0xc6, 0x78, 0xdd), 10), f"the window itself didn't show: {centre()}")
+        self.assertTrue(near(seen(), (0xc6, 0x78, 0xdd), 10), f"the window itself didn't show: {seen()}")
         # closing, as programs do (hide, then destroy): a frost puff, then nothing
-        frames = self.record((w // 2, h // 2, w // 2 + 1, h // 2 + 1), lambda: win.close(hide_first=True), after=0.4)
+        frames = self.record(spot, lambda: win.close(hide_first=True), after=0.4)
         shades = [im.getpixel((0, 0))[:3] for _, im in frames]
         # the puff is the frost over what is left: brighter than the bare
         # wallpaper, as at opening (not a fixed brightness: over a dark
         # wallpaper the frost stays darker than 150, and the puff was missed)
-        bare = centre()
+        bare = seen()
         puff = [c for c in shades if not near(c, (0xc6, 0x78, 0xdd), 30)
                 and all(x - b > 15 for x, b in zip(c, bare))]
         self.assertTrue(puff, f"no frost puff on closing over {bare}: brightest "

@@ -6,6 +6,19 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.12.0 — 2026-12-25
+
+- Experimental: the logo over a loading program is no longer drawn and undrawn.
+  It stands there faintly, and its three colours light up one after the other;
+  once the program is there it finishes its round, then fades. Back to the pen:
+  `LOADING = "drawn"` in `xm-logo`. Login, log out, reboot and shut down keep it.
+- LibreWolf's private windows (Firefox's too) open without the logo and are never
+  held: they are nearly empty and stay so. They leave no line in the log either.
+- Programs that look loaded and aren't are looked at only once they have painted:
+  LibreWolf passed for full after 60 ms, before anything was in its window, and
+  its frost went too early.
+- Tests: the live check of the frost looks beside the logo, not under it.
+
 ## 1.11.0 — 2026-12-25
 
 - Programs that look loaded and aren't (Firefox, GIMP, FreeTube, LibreWolf after a

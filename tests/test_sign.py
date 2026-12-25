@@ -7,6 +7,7 @@ import importlib.util
 import os
 import re
 import signal
+import subprocess
 import time
 import unittest
 from pathlib import Path
@@ -18,6 +19,7 @@ from test_xmonad import XmonadCase, top_first
 from xmtest import BIN, Window, wait_for
 
 CLAUDE = "com.anthropic.Claude"
+LIBREWOLF = "/usr/share/librewolf/librewolf"
 DARK, LILAC = (0x45, 0x3a, 0x62), (0x8f, 0x4e, 0x8b)
 
 
@@ -61,7 +63,8 @@ class Drawing(unittest.TestCase):
         for logo in (0.1, 0.3, 0.6, 0.8, 1):
             for light in (False, True):
                 def all_of_it(cr, sign):
-                    self.mod.draw_logo_part(cr, sign.box, logo, light)
+                    self.mod.draw_loading(cr, sign.box, logo, light)
+                    self.mod.draw_loading(cr, sign.box, (logo,) * 3, light)
                     self.mod.draw_prompt(cr, sign, light=light)
                     self.mod.draw_cursor(cr, sign, light=light)
                 box, sign = self.drawn(":load Claude", all_of_it)
@@ -81,22 +84,35 @@ class Drawing(unittest.TestCase):
                           ("Averyveryverylongname", "Averyveryverylongn")):
             self.assertEqual(self.mod.load(cls), f":load {name}")
 
-    def test_it_loops_without_a_jump(self):
-        looks = [self.mod.loading_at(n / 100) for n in range(1200)]
-        self.assertLess(max(abs(a[0] - b[0]) for a, b in zip(looks, looks[1:])), 0.03, "the logo jumped")
-        self.assertEqual({min(l[0] for l in looks), max(l[0] for l in looks)}, {0.0, 1.0})
-        typed = [l[1] for l in looks]
-        self.assertEqual(typed, sorted(typed), "typed again")
-        self.assertEqual({l[2] for l in looks[300:]}, {True, False}, "the cursor doesn't blink")
+    def test_both_loops_have_no_jump(self):
+        for style, step in (("drawn", 0.03), ("lit", 0.06)):
+            with self.subTest(style=style):
+                looks = [self.mod.loading_at(n / 100, style) for n in range(1200)]
+                logos = [l[0] if style == "lit" else (l[0],) for l in looks]
+                self.assertLess(max(abs(x - y) for a, b in zip(logos, logos[1:]) for x, y in zip(a, b)), step, "it jumped")
+                for each in zip(*logos):
+                    self.assertGreater(max(each), 0.999, "never whole")
+                    self.assertLess(min(each[300:]), self.mod.FAINT + 0.001, "never gone, or faint")
+                typed = [l[1] for l in looks]
+                self.assertEqual(typed, sorted(typed), "typed again")
+                self.assertEqual({l[2] for l in looks[300:]}, {True, False}, "the cursor doesn't blink")
 
-    def test_the_program_there_it_finishes_its_stroke(self):
-        """Drawn to the end or undrawn to the end, never stopped in between."""
+    def test_lit_one_after_the_other(self):
+        """The colours in the logo's order, each round alike."""
+        for turn in (0, 3):
+            looks = [self.mod.loading_at(turn * self.mod.TURN_S + n / 100, "lit")[0] for n in range(180)]
+            peaks = [max(range(180), key=lambda n: looks[n][c]) for c in range(3)]
+            self.assertEqual(peaks, sorted(set(peaks)), "not in turn")
+
+    def test_the_program_there_it_finishes(self):
+        """Drawn: to the end or undrawn to the end, never stopped in between.
+        Lit: the round, all faint again."""
         mod = self.mod
         turn = mod.DRAW_S + mod.HOLD_S + mod.UNDRAW_S + mod.PAUSE_S
         for n in range(700):
             t = n / 100
-            end = mod.finished_at(t)
-            before, after = mod.loading_at(t)[0], mod.loading_at(end)[0]
+            end = mod.finished_at(t, "drawn")
+            before, after = mod.loading_at(t, "drawn")[0], mod.loading_at(end, "drawn")[0]
             self.assertTrue(0 <= end - t <= mod.DRAW_S + 1e-6, (t, end))
             self.assertLess(min(after, 1 - after), 1e-6, f"half drawn at {end}, asked at {t}")
             part = t % turn
@@ -104,6 +120,10 @@ class Drawing(unittest.TestCase):
                 self.assertGreaterEqual(after, before, "undrawn instead")
             elif mod.DRAW_S + mod.HOLD_S < part:
                 self.assertLessEqual(after, before, "drawn instead")
+            end = mod.finished_at(t, "lit")
+            self.assertTrue(0 <= end - t <= mod.TURN_S, (t, end))
+            if end > mod.FAINT_IN_S:
+                self.assertLess(max(mod.loading_at(end, "lit")[0]), mod.FAINT + 0.001, f"still lit at {end}, asked at {t}")
 
     def test_both_draw_it_from_the_one_file(self):
         for script in ("xm-splash", "xm-loading"):
@@ -160,7 +180,7 @@ class SlowStart(SignCase):
         for colour in (DARK, LILAC):
             self.assertIn(colour, seen, "no logo in it")
         wait_for(lambda: not self.frosted(w), 4, what="the frost to go")
-        wait_for(lambda: self.sign() is None, 1.8, what="the sign to finish")
+        wait_for(lambda: self.sign() is None, 2.4, what="the sign to finish")
         log = self.sb.home / ".local/state/xm-loading.log"
         self.assertRegex(wait_for(lambda: log.exists() and log.read_text(), 5, what="the log"), r", sign \d+,")
 
@@ -245,17 +265,20 @@ class EveryProgram(SignCase):
         self.assertEqual(self.sign(), sign, "it went with the frost, half drawn")
         return w, sign
 
-    def test_the_frost_goes_first_then_the_logo_is_drawn_to_its_end(self):
+    def test_the_frost_goes_first_then_the_logo_finishes(self):
         w, sign = self.finishing()
         i = self.x.info(sign)
         box = (i["x"], i["y"], i["x"] + i["width"], i["y"] + i["height"])
+        # its lilac, down to ~60%: whole for a frame or two only, then it fades
+        # (the logo's other purples are bluer, faint or fading too)
+        near = lambda c: c[0] - c[1] > 40 and c[0] >= c[2] - 2
         most, end = 0, time.monotonic() + 3
         while self.sign() and time.monotonic() < end:
             seen = ImageGrab.grab(bbox=box, xdisplay=self.x.display).getcolors(1 << 20)
-            most = max(most, sum(n for n, c in seen if c == LILAC))
+            most = max(most, sum(n for n, c in seen if near(c)))
         self.assertIsNone(self.sign(), "never went")
         whole = 20 * ((i["width"] - 103) / 18.2) ** 2   # its two bars: 20 of the logo's square units
-        self.assertGreater(most, whole * 0.8, "faded before it was drawn")
+        self.assertGreater(most, whole * 0.8, "faded before it had finished")
         self.assertFalse(self.frosted(w))
 
     def test_closed_or_hidden_while_it_finishes(self):
@@ -288,6 +311,13 @@ class EveryProgram(SignCase):
         wait_for(lambda: len(find()) == 2, 1, what="both signs")
         for w in (a, b):
             wait_for(lambda: sum(self.in_the_middle(int(s), w) for s in find()) == 1, 1, what="one in each")
+
+
+class DrawnAsItWas(SignCase):
+    """The other look: XM_LOADING_LOGO=drawn, the pen's."""
+    env = {"XM_LOADING_SIGN_ALL": "1", "XM_LOADING_LOGO": "drawn"}
+    finishing = EveryProgram.finishing
+    test_the_frost_goes_first_then_the_logo_finishes = EveryProgram.test_the_frost_goes_first_then_the_logo_finishes
 
 
 class Ghosts(SignCase):
@@ -348,6 +378,39 @@ class Ghosts(SignCase):
                 self.assertIsNone(self.sign())
                 w.close()
 
+    def title(self, w, title):
+        self.x._run("xprop", "-id", str(w.id), "-f", "_NET_WM_NAME", "8u", "-set", "_NET_WM_NAME", title)
+
+    def test_a_browser_s_private_window_is_none(self):
+        """Nearly empty, and stays so. Its title says it, a moment later."""
+        self.known((12, 60), (266, 266), name="librewolf")
+        before = self.log_file().read_text()
+        w = self.window(cls="librewolf", role="browser", paint_delay=0)
+        self.title(w, "LibreWolf Private Browsing")
+        time.sleep(0.1)
+        end = time.monotonic() + 1.2
+        while time.monotonic() < end:
+            self.assertIsNone(self.sign())
+        self.assertFalse(self.frosted(w), "held for what never comes")
+        time.sleep(2.2)   # past the log's second look
+        self.assertEqual(self.log_file().read_text(), before, "a private window in the log")
+
+    def test_a_title_that_comes_late_takes_the_logo_away(self):
+        self.known((12, 60), (266, 266), name="librewolf")
+        w = self.window(cls="librewolf", role="browser", paint_delay=0)
+        wait_for(self.sign, 1, 0.02, what="a browser's logo")
+        self.title(w, "Some page \u2014 LibreWolf Private Browsing")
+        wait_for(lambda: self.sign() is None, 0.3, 0.02, what="the logo gone")
+        wait_for(lambda: not self.frosted(w), 1.2, what="the frost to go")
+
+    def test_not_looked_at_before_it_has_painted(self):
+        """LibreWolf's borders alone at first: X's leftovers in the rest
+        passed for a full window."""
+        self.known((3, 60))
+        self.window(cls="Page", page_after=0)   # what lies under it is full
+        w = self.window(cls="Ghosty", paint_delay=20000, argb=True)
+        self.held(w, time.monotonic() + 1.5)
+
     def test_which_ones_the_log_says(self):
         loader = importlib.machinery.SourceFileLoader("xm_loading", str(BIN / "xm-loading"))
         mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_loading", loader))
@@ -363,6 +426,33 @@ class Ghosts(SignCase):
         with open(self.log_file(), "a") as f:
             f.write("half a line\n2026-12-25 12:00:00 up 9 min, Held 1890x1020: 1890x1020 0, ghost 900, drawn 990; detail 80 then 80\n")
         self.assertEqual(mod.ghosts(), {"firefox_firefox", "librewolf", "held"})
+
+
+@unittest.skipUnless(os.access(LIBREWOLF, os.X_OK), "LibreWolf isn't installed")
+class RealLibreWolf(SignCase):
+    """The real one, a profile of its own: how it says that a window is
+    private is up to its version."""
+    known, log_file = Ghosts.known, Ghosts.log_file
+
+    def test_a_private_window(self):
+        self.known((12, 60), (266, 266), name="librewolf")
+        before = self.log_file().read_text()
+        (self.sb.home / "p").mkdir()
+        p = self.sb.popen(LIBREWOLF, "--profile", str(self.sb.home / "p"), "--private-window", start_new_session=True,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.wait, 5)
+        self.addCleanup(lambda: os.killpg(p.pid, signal.SIGKILL))
+        find = lambda: self.x._run("xdotool", "search", "--onlyvisible", "--class", "^librewolf$").stdout.split()
+        w = wait_for(find, 30, 0.02, what="its window")[0]
+        wait_for(lambda: (self.x.prop(w, "_NET_WM_NAME") or "").endswith('Private Browsing"'), 5, 0.01, what="its title")
+        time.sleep(0.05)
+        self.assertIsNone(self.sign())
+        end = time.monotonic() + 3
+        while time.monotonic() < end and self.x.prop(w, "_XM_LOADING") is not None:
+            self.assertIsNone(self.sign())
+        self.assertIsNone(self.x.prop(w, "_XM_LOADING"), "held for what never comes")
+        time.sleep(2.2)
+        self.assertEqual(self.log_file().read_text(), before, "a private window in the log")
 
 
 class WithoutPicom(XmonadCase):
