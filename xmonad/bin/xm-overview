@@ -521,6 +521,7 @@ def main():
     turn = None                # it is turning: (from, since)
     clicked = None             # where a click turned it, till the mouse moves on
     scrolled, closing = 0, False
+    leaving = again = False    # on the way to another workspace; Super meanwhile
 
     def ring(left):
         """The miniatures in view, `left` the left one in the middle: (which,
@@ -646,10 +647,23 @@ def main():
         GLib.timeout_add(16, fade)
         return True
 
+    def tapped(_w, e):
+        """Super again: xmonad marks the window _XM_TOGGLE, or _XM_BROUGHT if
+        it is hidden already, with the workspace just left. Going away by then,
+        it opens anew once it is gone (those taps did nothing)."""
+        nonlocal again
+        name = e.atom.name()
+        if name == "_XM_BROUGHT" or (name == "_XM_TOGGLE" and (closing or leaving)):
+            again = True
+        elif name == "_XM_TOGGLE":
+            close()
+
     def go(i):
+        nonlocal leaving
         if i == current:
             close()
         elif not closing:
+            leaving = True
             # xmonad hides this window with the workspace it is on ("unmap");
             # still here if that one stays in view on another monitor
             subprocess.run(["xdotool", "set_desktop", str(i)], check=False)
@@ -683,7 +697,7 @@ def main():
     area.connect("scroll-event", scroll)
     area.connect("button-release-event", click)
     win.add_events(Gdk.EventMask.PROPERTY_CHANGE_MASK)
-    win.connect("property-notify-event", lambda _w, e: e.atom.name() == "_XM_TOGGLE" and close())   # Super again
+    win.connect("property-notify-event", tapped)
     win.connect("key-press-event", key)
     win.connect("focus-out-event", unfocused)
     win.connect("delete-event", close)      # Alt+Shift+C
@@ -693,6 +707,15 @@ def main():
     win.add(area)
     win.show_all()
     Gtk.main()
+    # a tap from the last moment is still to read; then the window goes at once,
+    # not with the program ~40 ms later: xmonad took it for an open one
+    display.sync()
+    while Gtk.events_pending():
+        Gtk.main_iteration_do(False)
+    win.destroy()
+    display.sync()
+    if again:   # the lock goes with this program
+        os.execv(os.path.abspath(__file__), [NAME])
 
 
 if __name__ == "__main__":

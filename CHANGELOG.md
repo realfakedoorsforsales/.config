@@ -6,6 +6,14 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.10.2 — 2026-12-25
+
+- The workspaces (Super): a tap of Super while they fade out, or just after you
+  went to one, opens them again. It did nothing for ~0.25 s after Escape and
+  ~50 ms after going.
+- Tests: the jump zoom looks up to three times (picom sometimes drew its first
+  frame late, and that stopped a push) and runs with those that count frames.
+
 ## 1.10.1 — 2026-12-25
 
 - The workspaces (Super): a click on one at a side no longer goes there at once.

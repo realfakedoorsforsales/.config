@@ -81,8 +81,8 @@ DNS lookups as they happen, and the ports open to the outside.
   Caps Lock shows a pop-up when it turns on or off.
 - **Super** on its own (a tap) shows all nine workspaces in small, each as it looked when
   you left it. ← → ↑ ↓ pick one, Enter or a click goes there; Escape, Super again or a
-  click beside it stays. **Alt+Ctrl+↑** goes back to the last workspace, and again to
-  flip between the two.
+  click beside it stays (Super once more, even while it fades out, opens it again).
+  **Alt+Ctrl+↑** goes back to the last workspace, and again to flip between the two.
 - **Alt+Ctrl+Z** opens the night light panel: 1-5 pick a profile (Soft, Warm, GNOME,
   Candle, or Custom with your own warmth and brightness), Tab goes to the next row and
   ← → change it, or use the mouse. The hours are sunset to sunrise, all day, or set

@@ -219,6 +219,23 @@ class Overview(XmonadCase):
         self.x.key("Left", "Return")   # from the first on to the last
         wait_for(lambda: self.x.current_ws() == 8, 2, what="workspace 9")
 
+    def test_a_tap_as_it_goes_opens_it_again(self):
+        """While it fades out, or hidden with the workspace just left: xmonad
+        marked the window about to go, and the tap did nothing."""
+        for leave, ws in (("Escape", 1), ("Return", 2)):
+            with self.subTest(leave=leave):
+                self.open()
+                if leave == "Return":
+                    self.x.key("Right")
+                    time.sleep(0.3)
+                self.x._run("xdotool", "key", leave, "sleep", "0.06", "key", "Super_L")
+                time.sleep(0.6)   # the first one is gone
+                w = int(wait_for(self.find, 5, what="the overview again")[0])
+                wait_for(lambda: self.x.prop(w, "_XM_LOADING") is None, 4, what="it to have faded in")
+                self.assertEqual(self.x.current_ws(), ws)
+                self.x.key("Escape")
+                self.closed()
+
     def test_a_click_goes(self):
         w = self.open()
         self.x._run("xdotool", "mousemove", *map(str, self.tile(w, 1)), "click", "1")

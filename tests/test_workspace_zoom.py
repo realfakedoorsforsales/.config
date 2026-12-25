@@ -177,6 +177,19 @@ class JumpZoom(ZoomThroughPicom):
         self.assertEqual(inside, sorted(inside, reverse=True), f"zoomed twice: {edges}")
         return max(inside, default=0)
 
+    def largest(self, w, act, enough, away):
+        """zoomed(), up to three times: picom may draw its first frame when
+        most of the zoom is over (4 jumps in 60). A smaller zoom never looks
+        larger than it is, so one good look settles it. away: leaves w again."""
+        grew = 0
+        for n in range(3):
+            if n:
+                away()
+            grew = max(grew, self.zoomed(w, act))
+            if grew > enough:
+                break
+        return grew
+
     def ask(self, w):
         """What a program does when its pop-up is clicked: _NET_ACTIVE_WINDOW."""
         return lambda: w.activate()
@@ -190,7 +203,11 @@ class JumpZoom(ZoomThroughPicom):
             with self.subTest(how=how.__name__):
                 w = self.window(cls="TelegramDesktop", colour="ff00ff")
                 other = self.window(cls="Other", colour="00ff00")
-                self.assertGreater(self.zoomed(w, how(w)), 20, "didn't grow")
+
+                def away(other=other):
+                    other.activate()
+                    time.sleep(0.8)   # its own zoom, and its marks gone
+                self.assertGreater(self.largest(w, how(w), 20, away), 20, "didn't grow")
                 other.close()
                 w.close()
                 time.sleep(0.2)
@@ -200,11 +217,14 @@ class JumpZoom(ZoomThroughPicom):
         for how in (self.ask, self.notes):
             with self.subTest(how=how.__name__):
                 box = self.strip(w)
-                self.x.key("ctrl+alt+Right")
-                wait_for(lambda: self.x.current_ws() == 1)
-                time.sleep(0.4)
+
+                def away():
+                    self.x.key("ctrl+alt+Right")
+                    wait_for(lambda: self.x.current_ws() == 1)
+                    time.sleep(0.4)
+                away()
                 self.strip = lambda _w, box=box: box   # hidden: its place is the same
-                grew = self.zoomed(w, how(w))
+                grew = self.largest(w, how(w), 40, away)
                 del self.strip
                 self.assertGreater(grew, 40, "only the workspace's own zoom (96%)")
                 self.assertEqual(self.x.current_ws(), 0)
