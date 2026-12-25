@@ -113,7 +113,7 @@ trap 'rm -rf "$out"' EXIT
 python3 - "${files[@]}" >"$out/units" <<'EOF' || { echo "tests/run: could not list the tests" >&2; exit 1; }
 import sys
 import unittest
-PER_TEST = {"test_wallpaper.Fade", "test_overview.Overview"}
+PER_TEST = {"test_xmonad.FirstStarts", "test_xmonad.RealClaude", "test_wallpaper.Fade", "test_splash.ClosesWindows", "test_overview.Overview"}
 
 def tests(suite):
     for t in suite:
@@ -157,7 +157,7 @@ fi
 # window (the zoom got 12 under load, and picom fewer frames), and the bar
 # scripts' CPU budget (5% of a core) came out at 5.1% under load. The glass
 # windows' fades (test_glass) are watched frame by frame too.
-QUIET="test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_workspace_zoom.ZoomThroughPicom test_workspace_zoom.GrowIntoFullscreen test_workspace_zoom.OverFullscreen test_perf.BarScripts test_splash.SplashTiming test_glass.Help test_glass.NetPanel test_glass.NightLight test_glass.Workspaces"
+QUIET="test_splash.ClosesWindows.test_every_window_puffs_then_the_screen_then_the_power_off test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_workspace_zoom.ZoomThroughPicom test_workspace_zoom.GrowIntoFullscreen test_workspace_zoom.OverFullscreen test_perf.BarScripts test_splash.SplashTiming test_glass.Help test_glass.NetPanel test_glass.NightLight test_glass.Workspaces"
 times=$(dirname "$log")/unit-times
 jobs=${XM_TEST_JOBS:-$(( $(nproc) / 2 > 2 ? $(nproc) / 2 : 2 ))}
 mapfile -t units < <(for u in "${units[@]}"; do

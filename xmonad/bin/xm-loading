@@ -41,14 +41,21 @@ to PROGRAM_CAP. btop draws in three parts up to 0.14 s apart: PROGRAM_QUIET.
 Claude (mark 5) opens a window that is empty for seconds: X fills it with its
 background as it is shown, 0.45 s later it draws itself at the size it had
 last time in a corner, then at its tile's, with only the window buttons, and
-its page comes 1.2-5.5 s after the window (53 starts in its own log; the slow
-ones mostly the first after a boot; offline, 10 s and more). The background
+its page comes 1.2-5.5 s after the window on a good connection. On a weak one,
+or the first after a boot, 10 s and more (30 of 141 starts in its own log; the
+slowest 71), and till then the window is all white: nothing is hidden by
+frosting it so long. Offline it draws an error at once: a page too. The background
 passed for the whole drawing: the frost went at 0.3 s, over all of that. And
 every drawing it reports is the whole window, so Damage can't tell the page
 from the shell. So there the window's picture is looked at after it drew
 (every PAGE_LOOK at most, ~10 ms): the page is there once PAGE_CELLS cells of
 CELL pixels hold text or pictures (PAGE_SHADES colours in a line of one)
 below the title bar. Plain frost till then, PAGE_CAP at most.
+
+A frosted window hidden (another workspace, while it opens) keeps its mark and
+its time runs on (away): back before that is up it is still frosted, till it has
+drawn again; later it is a normal window. Given up on, as it was, it came back
+bare: LibreWolf and Claude both, opened on two workspaces right after a boot.
 
 A log of every opening, ~/.local/state/xm-loading.log (the last LOG_LINES;
 no window titles): what drew when, why the frost went, and the detail in the
@@ -126,7 +133,8 @@ COVER_FADE = 0.1    # seconds from there to FULL, the program showing blurred
 WHOLE_CAP = 1.0     # seconds to wait for the program to draw its whole window
 PROGRAM_CAP = 4.0     # btop's terminal: seconds it may stay frosted...
 PROGRAM_QUIET = 0.25  # ...and without drawing that mean "drawn"
-PAGE_CAP = 10.0     # Claude: seconds it may stay frosted without its page
+PAGE_CAP = float(os.environ.get("XM_LOADING_PAGE_CAP", "60"))   # Claude: the same without its page
+BACK = 0.5          # seconds a window hidden while frosted has at least to draw, once back
 PAGE_LOOK = 0.2     # seconds between two looks for it
 PAGE_SETTLE = 0.5   # seconds it may go on drawing once the page is there
 CELL, PAGE_CELLS, PAGE_SHADES = 80, 6, 6
@@ -361,6 +369,7 @@ class Watcher:
         self.paged = {}       # then -> when it came
         self.log = {}         # window opening -> its Opening
         self.later = {}       # opened window -> when to look at it again for the log
+        self.away = {}        # window hidden while frosted -> (when it was shown, seconds it may be frosted)
         self.fading = {}      # window -> (when its fade started, glass, opacity it started at)
         self.managed = {}     # shown window xmonad manages -> (x, y, width, height) with border
         self.docks = set()    # of those, the bar and the tray
@@ -671,6 +680,30 @@ class Watcher:
         else:
             self.clear(w)
 
+    def cap(self, w):
+        """Seconds a frosted window may stay so."""
+        return (PROGRAM_CAP if w in self.programs else PAGE_CAP if w in self.pages
+                else 2 * PAGE_CAP if w in self.paged else CAP)   # its page came: never capped
+
+    def leave(self, w):
+        """Hidden while frosted: the mark stays, for when it is back."""
+        cap = PAGE_CAP if w in self.paged else self.cap(w)
+        self.away[w] = self.frosted.pop(w)[0], cap
+        for of in (self.covered, self.pages, self.paged):
+            of.pop(w, None)
+        self.programs.discard(w)
+        self.set_opacity(w, COVER)
+        if w in self.log:
+            self.log[w].add("hidden")
+        log(f"hidden while frosted {w:#x}")
+
+    def give_up(self, w):
+        """It was closed there, or its time was up."""
+        if self.away.pop(w, None):
+            self.end_log(w, look=False)
+            self.forget(w)
+            self.clear(w)
+
     def drew(self, w, d):
         """The program drew here: once its drawings reach every edge of the
         window, the cover goes."""
@@ -758,21 +791,30 @@ class Watcher:
         elif t == PROPERTY_NOTIFY:
             p = ev.xproperty
             w = p.window
-            if p.atom == self.closing and p.state == PROPERTY_NEW_VALUE and w in self.unmapped:
-                self.puff(self.unmapped.pop(w))   # its program closed it
+            # its program closed it. Still "managed" if another window closed at
+            # the same moment: xmonad, taking that in, shows this one again,
+            # then marks it and hides it (a dock's mark comes from xm-bar)
+            if (p.atom == self.closing and p.state == PROPERTY_NEW_VALUE and w not in self.docks
+                    and (w in self.unmapped or w in self.managed)):
+                self.puff(self.unmapped.pop(w, None) or self.managed.pop(w))
+                self.give_up(w)
                 self.watch_hidden(w, withdrawn=True)
             elif p.atom == self.wm_state and self.state(w) == WM_STATE_ICONIC:
                 self.unmapped.pop(w, None)        # xmonad hid it: no puff
                 self.watch_hidden(w)
         elif t == MAP_NOTIFY:
             w = ev.xany.window
-            self.unmapped.pop(w, None)
+            was = self.unmapped.pop(w, None)
             if w not in self.puffs:
                 self.track(w)
+            if was and w not in self.managed:   # shown again by xmonad as above, but gone or hidden
+                self.unmapped[w] = was          # again by now: what comes next says if it closed
             if w in self.damage_of:
                 mark = self.marked(w)
                 if mark:
-                    self.frosted[w] = [time.monotonic(), None, mark in (1, 2)]
+                    now = time.monotonic()
+                    shown, cap = self.away.pop(w, (now, 0))
+                    self.frosted[w] = [max(shown, now + BACK - cap) if cap else now, None, mark in (1, 2)]
                     if mark == 1:
                         self.bars.add(w)
                     if mark in (3, 4, 5):
@@ -780,7 +822,10 @@ class Watcher:
                         a = XWindowAttributes()
                         x11.XGetWindowAttributes(self.dpy, w, ctypes.byref(a))
                         self.later.pop(w, None)
-                        self.log[w] = Opening(self.name(w), (a.width, a.height))
+                        if w in self.log:
+                            self.log[w].add("back")
+                        else:
+                            self.log[w] = Opening(self.name(w), (a.width, a.height))
                     if mark == 5:
                         self.pages[w] = [False, 0]
                     if mark == 4:
@@ -819,14 +864,16 @@ class Watcher:
             if w in self.later or (t == DESTROY_NOTIFY and w in self.log):
                 self.end_log(w, look=False)   # gone before the second look
             if t == UNMAP_NOTIFY and w in self.frosted:
-                # hidden before it painted (another workspace): no mark left
-                # to come back frosted with nobody watching it
-                self.unfrost(w, "hidden while frosted", fade=False)
+                if self.frosted[w][2]:   # the bar, the tray, glass
+                    self.unfrost(w, "hidden while frosted", fade=False)
+                else:
+                    self.leave(w)
             elif t == UNMAP_NOTIFY and w in self.fading:
                 self.clear(w)
             elif t == DESTROY_NOTIFY:
                 self.unmapped.pop(w, None)
                 self.frosted.pop(w, None)
+                self.away.pop(w, None)
                 self.covered.pop(w, None)
                 self.programs.discard(w)
                 self.pages.pop(w, None)
@@ -865,14 +912,16 @@ class Watcher:
             for w, due in list(self.due().items()):
                 if now >= due:
                     shown, last, _ = self.frosted[w]
-                    cap = (PROGRAM_CAP if w in self.programs else PAGE_CAP if w in self.pages
-                           else 2 * PAGE_CAP if w in self.paged else CAP)   # its page came: never capped
+                    cap = self.cap(w)
                     self.unfrost(w, f"drawn, quiet since {(last - shown) * 1000:.0f} ms" if last
                                  and now < shown + cap else f"cap: {cap:g} s")
+            for w in [w for w, (shown, cap) in self.away.items() if now >= shown + cap]:
+                self.give_up(w)
             for w in [w for w, at in self.later.items() if now >= at]:
                 self.end_log(w, look=True)
             looks = [last + PAGE_LOOK for drew, last in self.pages.values() if drew]
-            wait = min([*self.due().values(), *looks, *self.later.values()], default=now + 3600) - now
+            wait = min([*self.due().values(), *looks, *self.later.values(),
+                        *(shown + cap for shown, cap in self.away.values())], default=now + 3600) - now
             if self.fading or self.puffed or self.opening or any(gone for _, gone in self.covered.values()):
                 wait = min(wait, FRAME)
             select.select([fd], [], [], max(0.0, wait))

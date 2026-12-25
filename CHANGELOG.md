@@ -6,6 +6,28 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.9.0 — 2026-12-25
+
+- Shut down, reboot and log out close every window first, on every workspace,
+  as Alt+Shift+C does: each puffs away, then the goodbye screen comes. Before,
+  a shut down stopped X at once and every program ended there and then. Slow ones
+  get their time: 10 s to close their windows (a pop-up says which one is waited
+  for), then 10 s to finish under the goodbye screen (LibreWolf takes ~5), then
+  they are told to quit. If the shut down would be refused (an upgrade is
+  running), nothing is closed.
+- Two windows closing at the same moment both puff: the second one's puff was
+  lost now and then, always if its program hid it before quitting. (Alt+Q once
+  after the install.)
+- Claude on a weak connection, as right after a boot, stays frosted until its
+  page is there (60 s at most, it was 10: about one start in five took longer,
+  and showed a bare white window). Offline its error shows at once, as before.
+- LibreWolf or Claude left for another workspace while it opens is still frosted
+  when you come back: it came back bare, half loaded.
+- Shut down and reboot: the Haskell logo is undrawn again. It stood there whole
+  until the power went: its animation started once the shut down was under way,
+  but X stops ~25 ms into that, and the panel keeps the last frame for the ~6 s
+  left. Now the logo is undrawn first, then the shut down starts.
+
 ## 1.8.1 — 2026-12-25
 
 - The night light panel disappeared twice, with a blink: it faded out, then a

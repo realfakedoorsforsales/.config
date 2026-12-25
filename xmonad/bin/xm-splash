@@ -25,13 +25,22 @@ out of focus.
                              show only the root, black without it. Without
                              the logo: that is the login screen's picture.
   xm-splash goodbye ACTION   the session menu's logout, reboot or poweroff
-                             (xm-session): the screen fades out of focus
+                             (xm-session). First every window, on every
+                             workspace, is asked to close, as Alt+Shift+C
+                             does, and puffs as it goes (close_windows):
+                             WINDOWS_S at most, a pop-up names the ones still
+                             open after TELL_S. Then the screen fades out of focus
                              (blurred like the lock, xm-lock-image), with the
-                             logo and what is happening ("Shutting down"),
-                             then ACTION runs. Once it is under way the
-                             logo is undrawn (LOGO_OUT_S), the drawing
-                             played backwards. Logging out, the
-                             programs close under it first, then xmonad
+                             logo and what is happening ("Shutting down").
+                             The logo is undrawn (LOGO_OUT_S), the drawing
+                             played backwards, and only then ACTION runs:
+                             X stops ~25 ms into a power off, and the panel
+                             keeps its last frame until the power goes
+                             (~6 s). Before that, under the whole logo,
+                             programs still busy get time to finish: SAVE_S
+                             after their windows went, then CLOSE_S after
+                             a SIGTERM. Logging out, that is every program of
+                             the session (killed after it), then xmonad
                              exits and GDM takes over; the picture is the
                              root background by then, so nothing else shows
                              as this window goes. If it fails, or the session
@@ -71,8 +80,13 @@ UNDIM_S = 0.3       # welcome: the picture comes up out of the black
 FADE_OUT_S = 0.4    # welcome leaving
 FADE_IN_S = 0.3     # goodbye coming
 LOGO_IN_S = 1.2     # welcome: the logo is drawn; the screen stays at least this long
-LOGO_OUT_S = 0.8    # goodbye: the logo is undrawn (the session is killed ~1 s on)
-CLOSE_S = 5.0       # logout: programs get this long to close, then are killed
+LOGO_OUT_S = 0.8    # goodbye: the logo is undrawn, before the action runs (X stops at once)
+LAST_FRAME_S = 0.1  # goodbye: and its last frame gets this long to reach the panel
+WINDOWS_S = 10.0    # goodbye: windows get this long to close (or you to answer what they ask)
+TELL_S = 1.0        # goodbye: still open after this: a pop-up says what is waited for
+PUFF_S = 0.3        # goodbye: the last window's puff fades (xm-loading's PUFF), then the screen comes
+SAVE_S = 10.0       # goodbye: a program whose windows are gone gets this long to quit by itself (LibreWolf: ~5)
+CLOSE_S = 5.0       # goodbye: and this long once told to (logout: then it is killed)
 QUIT_S = 3.0        # logout: and xmonad this long to exit when asked
 STUCK_S = 60        # goodbye: the action worked, yet the session is still here
 LOCK = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "xm-splash.lock"   # held by the welcome screen while it is up
@@ -109,6 +123,8 @@ ACTIONS = {
 # if it is installed. Not xmobar, trayer and copyq (its icon needs the tray):
 # they wait for this screen to leave.
 PROGRAMS = ["dunst", "xm-events", "xss-lock", "xm-wifi-agent", "udiskie"]
+# The session's own programs with windows, beside xm-*: a refused power off needs them still
+HELPERS = PROGRAMS + ["xmobar", "trayer", "copyq", "picom", "gammastep"]
 
 
 # --- what the welcome screen waits for (no GTK needed) ---
@@ -143,6 +159,9 @@ for _name, _res, _args in [
     ("XPutImage", ctypes.c_int, [_P, _L, _P, _P, ctypes.c_int, ctypes.c_int,
                                  ctypes.c_int, ctypes.c_int, ctypes.c_uint, ctypes.c_uint]),
     ("XSync", ctypes.c_int, [_P, ctypes.c_int]),
+    ("XSetErrorHandler", _P, [_P]),
+    ("XQueryTree", ctypes.c_int, [_P, _L, ctypes.POINTER(_L), ctypes.POINTER(_L),
+                                  ctypes.POINTER(ctypes.POINTER(_L)), ctypes.POINTER(ctypes.c_uint)]),
     ("XDisplayWidth", ctypes.c_int, [_P, ctypes.c_int]),
     ("XDisplayHeight", ctypes.c_int, [_P, ctypes.c_int]),
     ("XBlackPixel", _L, [_P, ctypes.c_int]),
@@ -158,7 +177,8 @@ for _name, _res, _args in [
 ]:
     getattr(x11, _name).restype = _res
     getattr(x11, _name).argtypes = _args
-XA_PIXMAP = 20
+XA_CARDINAL, XA_PIXMAP, XA_WINDOW = 6, 20, 33
+IGNORE_X_ERROR = ctypes.CFUNCTYPE(ctypes.c_int, _P, _P)(lambda dpy, error: 0)
 MAP_NOTIFY, CONFIGURE_NOTIFY, CLIENT_MESSAGE = 19, 22, 33
 SUBSTRUCTURE_NOTIFY, SUBSTRUCTURE_REDIRECT = 1 << 19, 1 << 20
 
@@ -208,32 +228,63 @@ class X:
         return bool(a) and x11.XGetSelectionOwner(self.dpy, a) != 0
 
     def root_has(self, prop):
+        return self.has(self.root, prop)
+
+    def has(self, win, prop):
         a = self.atom(prop)
         if not a:
             return False
         n = ctypes.c_int()
-        atoms = x11.XListProperties(self.dpy, self.root, ctypes.byref(n))
+        atoms = x11.XListProperties(self.dpy, win, ctypes.byref(n))
         try:
             return any(atoms[i] == a for i in range(n.value))
         finally:
             if atoms:
                 x11.XFree(atoms)
 
-    def root_pixmap(self, prop):
-        """The pixmap a root property names (0: none)."""
+    def values(self, win, prop, wanted, most=1):
+        """A property's numbers (at most `most`), if it is of the type wanted."""
         a = self.atom(prop)
         if not a:
-            return 0
+            return []
         typ, fmt, n, after = _L(), ctypes.c_int(), _L(), _L()
         data = ctypes.POINTER(_L)()
-        if x11.XGetWindowProperty(self.dpy, self.root, a, 0, 1, 0, XA_PIXMAP, ctypes.byref(typ),
+        if x11.XGetWindowProperty(self.dpy, win, a, 0, most, 0, wanted, ctypes.byref(typ),
                                   ctypes.byref(fmt), ctypes.byref(n), ctypes.byref(after),
                                   ctypes.byref(data)) != 0 or not data:
-            return 0
+            return []
         try:
-            return data[0] if typ.value == XA_PIXMAP and n.value == 1 else 0
+            return data[:n.value] if typ.value == wanted and fmt.value == 32 else []
         finally:
             x11.XFree(data)
+
+    def root_pixmap(self, prop):
+        """The pixmap a root property names (0: none)."""
+        return next(iter(self.values(self.root, prop, XA_PIXMAP)), 0)
+
+    def windows(self):
+        """What xmonad manages, on every workspace. Also its stand-in for a
+        window just closed, till the puff there is gone (closingSlot)."""
+        return self.values(self.root, "_NET_CLIENT_LIST", XA_WINDOW, 4096)
+
+    def top_windows(self):
+        """Every window there is, shown or not (xmonad puts none in a frame)."""
+        root, parent, kids, n = _L(), _L(), ctypes.POINTER(_L)(), ctypes.c_uint()
+        if not x11.XQueryTree(self.dpy, self.root, ctypes.byref(root), ctypes.byref(parent),
+                              ctypes.byref(kids), ctypes.byref(n)) or not kids:
+            return []
+        try:
+            return kids[:n.value]
+        finally:
+            x11.XFree(kids)
+
+    def owner(self, win):
+        """The program a window says it is of, if that runs as you (else 0)."""
+        pid = next(iter(self.values(win, "_NET_WM_PID", XA_CARDINAL)), 0)
+        try:
+            return pid if pid and os.stat(f"/proc/{pid}").st_uid == os.getuid() else 0
+        except OSError:
+            return 0
 
     def size(self):
         scr = x11.XDefaultScreen(self.dpy)
@@ -282,10 +333,10 @@ class X:
             moved |= ev.any.type in (MAP_NOTIFY, CONFIGURE_NOTIFY) and ev.any.window != mine
         return moved
 
-    def ask_xmonad_to_exit(self):
+    def ask_xmonad(self, what, win):
         ev = XEvent()
-        ev.client.type, ev.client.window, ev.client.format = CLIENT_MESSAGE, self.root, 32
-        ev.client.message_type = x11.XInternAtom(self.dpy, b"_XM_LOGOUT", 0)
+        ev.client.type, ev.client.window, ev.client.format = CLIENT_MESSAGE, win, 32
+        ev.client.message_type = x11.XInternAtom(self.dpy, what, 0)
         x11.XSendEvent(self.dpy, self.root, 0, SUBSTRUCTURE_NOTIFY | SUBSTRUCTURE_REDIRECT, ctypes.byref(ev))
         x11.XSync(self.dpy, 0)
 
@@ -443,6 +494,54 @@ def session_programs():
         up = parent[up]
     return xmonad, [p for p, (name, cgroup) in found.items() if p not in keep
                     and cgroup == found[xmonad][1] and name not in ("Xorg", "gdm-x-session", "picom")]
+
+
+def close_windows(x, doing):
+    """Asks every window to close, as Alt+Shift+C does, and waits: each puffs
+    as it goes, and its program quits by itself. Not at the power off: X stops
+    ~25 ms into it, and every program lost the screen and ended there and
+    then. Before GTK loads: it ends this script at the first X error, and here
+    windows go while they are looked at. Returns (programs still quitting,
+    every program with a window, hidden ones too, windows still open?)."""
+    before = x11.XSetErrorHandler(ctypes.cast(IGNORE_X_ERROR, _P))
+    try:
+        # Only a program's: closing xmonad's stand-in would close xmonad
+        asked = {w: x.owner(w) for w in x.windows() if x.has(w, "WM_CLASS")}
+        for w in asked:
+            x.ask_xmonad(b"_NET_CLOSE_WINDOW", w)
+        start, told = time.monotonic(), False
+        while (left := x.windows()) and time.monotonic() - start < WINDOWS_S:
+            if not told and time.monotonic() - start >= TELL_S:
+                names = sorted({process_name(p) for p in map(x.owner, left) if p} - {""})
+                told = True
+                subprocess.run(["xm-notify", "-u", "normal", "session", doing,
+                                f"Waiting for {', '.join(names) or 'a window'} to close"], check=False)
+            time.sleep(0.05)
+        if asked:
+            time.sleep(PUFF_S)
+        there = x.top_windows()
+        # its window still there but hidden: closed to the tray, not quitting
+        quitting = {p for p in asked.values() if p} - {asked[w] for w in there if w in asked}
+        owners = {x.owner(w) for w in there} | quitting
+    finally:
+        x11.XSetErrorHandler(before)
+    return quitting, [p for p in owners if p and p != os.getpid() and process_name(p) not in HELPERS
+                      and not process_name(p).startswith("xm-")], bool(left)
+
+
+def allowed(action):
+    """May it? An upgrade under way forbids it: nothing is closed for nothing
+    then. Not known: as if it may, and the action itself says."""
+    if action == "logout":
+        return True
+    try:
+        can = subprocess.run(["busctl", "call", "org.freedesktop.login1", "/org/freedesktop/login1",
+                              "org.freedesktop.login1.Manager",
+                              {"poweroff": "CanPowerOff", "reboot": "CanReboot"}[action]],
+                             capture_output=True, text=True, timeout=2).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return can in ("", 's "yes"')
 
 
 def process_name(pid):
@@ -955,16 +1054,23 @@ def welcome():
 
 def goodbye(action):
     glyph, label, doing, cmd = ACTIONS[action]
+    xmonad = session_programs()[0]
+    quitting, programs, still_open = set(), [], False
+    if xmonad and allowed(action):
+        quitting, programs, still_open = close_windows(X(), f"{glyph}  {doing}")
     try:   # the screen as it is, before GTK loads (and before this window shows)
         shot = subprocess.Popen(["xm-lock-image"], stdout=subprocess.PIPE, text=True)
     except OSError:
         shot = None
     splash, GLib, Gtk = splash_window(load_image(screen_background(shot) if shot else None),
                                       (glyph, doing))
-    proc = None
+    proc, puffs_off = None, False
 
     def failed(why):
         splash.x.root_background(None)
+        if puffs_off:
+            subprocess.Popen(["xm-loading"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
         notify(f"{glyph}  {label} didn't happen", why)
         splash.fade(0.0, FADE_IN_S, Gtk.main_quit)
 
@@ -975,58 +1081,77 @@ def goodbye(action):
             err = (proc.stderr.read() or "").strip().splitlines()
             failed(err[-1] if err else f"{cmd[0]} failed ({proc.returncode})")
         else:   # going: the session ends and takes this window with it
-            under_way()
+            GLib.timeout_add_seconds(STUCK_S, stuck)
         return False
 
-    def under_way():
+    def undraw(done=None):
         splash.x.root_background(splash.bare)
-        splash.sketch_logo(0.0, LOGO_OUT_S)
-        GLib.timeout_add_seconds(STUCK_S, stuck)
+        splash.sketch_logo(0.0, LOGO_OUT_S, done)
 
-    def log_out(xmonad, programs):
-        """Programs first, under this screen; then xmonad, which ends the
-        session as GDM expects. xm-loading before the others: their puffs
-        would come over this screen."""
-        under_way()
-        send([p for p in programs if process_name(p) == "xm-loading"], signal.SIGTERM)
-        GLib.timeout_add(50, lambda: send(programs, signal.SIGTERM))
-        asked, start = None, time.monotonic()
+    def close_programs(done):
+        """What is left of the programs, under this screen: the ones quitting
+        first get time to, then all are told to. xm-loading before them, if
+        one may still close a window: its puff would come over this screen."""
+        nonlocal puffs_off
+        told, start = None, time.monotonic()
+        if still_open or action == "logout":
+            puffs_off = True
+            send([p for p in session_programs()[1] if process_name(p) == "xm-loading"], signal.SIGTERM)
 
         def step():
-            nonlocal asked
+            nonlocal told
             now = time.monotonic()
-            if asked is None:
-                left = [p for p in programs if alive(p)]
-                if (left and now - start < CLOSE_S) or now - start < LOGO_OUT_S:
+            if told is None:
+                if any(map(alive, quitting)) and now - start < SAVE_S:
                     return True
+                if action == "logout":   # all of the session's; else its helpers stay: it may be refused
+                    programs.extend(set(session_programs()[1]) - set(programs))
+                send(programs, signal.SIGTERM)
+                told = now
+                return True
+            left = [p for p in programs if alive(p)]
+            if left and now - told < CLOSE_S:
+                return True
+            if action == "logout":   # else systemd ends them
                 send(left, signal.SIGKILL)
-                splash.x.ask_xmonad_to_exit()
-                asked = now
-            elif not alive(xmonad):
-                return False
-            elif now - asked > QUIT_S:   # an xmonad from before it knew the message
+            done()
+            return False
+        GLib.timeout_add(50, step)
+
+    def leave_xmonad():
+        """xmonad's exit ends the session as GDM expects."""
+        splash.x.ask_xmonad(b"_XM_LOGOUT", splash.x.root)
+        GLib.timeout_add_seconds(STUCK_S, stuck)
+
+        def insist():   # an xmonad from before it knew the message
+            if alive(xmonad):
                 send([xmonad], signal.SIGTERM)
-                return False
-            return True
-        GLib.timeout_add(100, step)
+            return False
+        GLib.timeout_add(int(QUIT_S * 1000), insist)
+        return False
 
     def stuck():
         failed(f"The session is still running after {STUCK_S} s")
         return False
 
     def act():
+        if xmonad and (programs or action == "logout"):
+            close_programs(lambda: undraw(undrawn))
+        else:
+            undraw(undrawn)
+
+    def undrawn():   # returns nothing: GLib calls an idle again while it returns true
+        GLib.timeout_add(int(LAST_FRAME_S * 1000), leave_xmonad if xmonad and action == "logout" else run)
+
+    def run():
         nonlocal proc
-        if action == "logout":
-            xmonad, programs = session_programs()
-            if xmonad:
-                log_out(xmonad, programs)
-                return
         try:
             proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
         except OSError as e:
             failed(str(e))
-            return
+            return False
         GLib.timeout_add(50, wait)
+        return False
 
     splash.show(0.0)
     splash.fade(1.0, FADE_IN_S, act)

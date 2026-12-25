@@ -8,6 +8,7 @@ import unittest
 
 from pathlib import Path
 
+from test_workspace_zoom import ThroughPicom
 from xmtest import BIN, LOG_STUB, SCREEN, TESTS, Sandbox, Window, Xmonad, Xvfb, wait_for
 
 # a program that stays up under its own name (a script's process is named after it)
@@ -250,28 +251,33 @@ class Splash(SplashCase):
         shot.parent.mkdir(exist_ok=True)
         Image.new("RGB", SCREEN, GREEN).save(shot)
         self.sb.stub("xm-lock-image", LOG_STUB + f"echo {shot}\n")
-        for name in ("systemctl", "loginctl"):   # the logo seen before the action is under way
-            self.sb.stub(name, LOG_STUB + "sleep 1\n")
         self.sb.env["XDG_SESSION_ID"] = "7"
         mod = load_splash()
         glyph, _, doing, cmd = mod.ACTIONS[action]
         cmd = cmd[:-1] + ["7"] if action == "logout" else cmd
         self.start("xm-splash", "goodbye", action)
-        wait_for(self.splash_window, 10, what="the goodbye screen")
-        at = logo_point((glyph, doing))
-        wait_for(lambda: self.x.pixel(*at) == LOGO_PURPLE, 3, what="the logo shown")
+        at = logo_point((glyph, doing))   # the logo over the picture: neither X's black nor green
+        wait_for(lambda: self.x.pixel(*at) not in ((0, 0, 0), GREEN), 10, what="the logo shown")
+        self.assertNotIn(" ".join(cmd), self.sb.calls(), "it ran before the logo was undrawn")
         wait_for(lambda: " ".join(cmd) in self.sb.calls(), 5, what=" ".join(cmd))
         return at
 
-    def test_goodbye_undraws_the_logo(self):
+    def test_goodbye_undraws_the_logo_before_the_action(self):
+        """X stops ~25 ms into a power off and the panel keeps the last
+        frame: undrawn once it was under way, the logo stood there whole
+        until the power went."""
         for action in ("logout", "reboot", "poweroff"):
             with self.subTest(action=action):
                 self.stop_all()
                 self.procs.clear()
+                self.sb.clear_calls()
                 wait_for(lambda: self.splash_window() is None, 5, what="the last one gone")
+                self.x._run("xsetroot", "-solid", "black")   # the last one's picture
                 at = self.goodbye_on_green(action)
-                wait_for(lambda: self.x.pixel(*at) == GREEN, 3, what="the logo undrawn")
+                self.assertEqual(self.x.pixel(*at), GREEN, "the logo is still there as the action runs")
                 self.assertTrue(self.splash_window(), "the screen itself stays")
+                ran = [c for c in self.sb.calls() if c.startswith(("systemctl", "loginctl"))]
+                self.assertEqual(len(ran), 1, ran[:5])
 
     def test_goodbye_each_action(self):
         for action, call in [("reboot", "systemctl reboot"), ("logout", "loginctl terminate-session 7")]:
@@ -395,6 +401,104 @@ class Splash(SplashCase):
                 r = self.sb.run("xm-session")
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual(self.sb.calls(), [call])
+
+
+class ClosesWindows(ThroughPicom):
+    """Before the goodbye screen every window closes as with Alt+Shift+C,
+    puff and all, and its program gets to quit: X stops ~25 ms into a power
+    off, and they all ended there and then."""
+    real = ("xm-splash", "xm-loading")
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("busctl", "#!/bin/sh\necho 's \"yes\"'\n")
+        self.sb.clear_calls()
+
+    def goodbye(self, action="poweroff"):
+        p = self.sb.popen("xm-splash", "goodbye", action, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(p.stderr.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        return p
+
+    def shown(self, cls):
+        return self.x._run("xdotool", "search", "--onlyvisible", "--classname", f"^{cls}$").stdout.split()
+
+    def happened(self, *what, timeout=15):
+        """The calls in order, once the last of what is among them."""
+        wait_for(lambda: what[-1] in self.sb.calls(), timeout, what=what[-1])
+        calls = [c for c in self.sb.calls() if c in what]
+        self.assertEqual(calls, list(what))
+
+    def test_every_window_puffs_then_the_screen_then_the_power_off(self):
+        for ws, cls in (("Right", "Hidden"), ("Left", "One"), (None, "Two")):
+            self.window(cls=cls, closes_after=0)
+            if ws:
+                self.x.key(f"ctrl+alt+{ws}")
+                time.sleep(0.3)
+        wait_for(lambda: not self.shown("xm-puff"), what="no puff before")
+        self.goodbye()
+        puffs, end = 0, time.monotonic() + 10
+        while not self.shown("xm-splash") and time.monotonic() < end:
+            puffs = max(puffs, len(self.shown("xm-puff")))
+        self.assertEqual(puffs, 2, "one for each window on this workspace")
+        self.assertEqual(self.shown("xm-puff"), [], "the screen came over a puff")
+        calls = self.sb.calls()
+        for cls in ("Hidden", "One", "Two"):
+            self.assertIn(f"{cls} window closed", calls)
+            self.assertIn(f"{cls} quit", calls)
+        self.assertIn("xm-lock-image", calls)
+        wait_for(lambda: "systemctl poweroff" in self.sb.calls(), what="the power off")
+        self.assertIsNone(self.xm.proc.poll(), "xmonad was closed too")
+
+    def test_a_heavy_program_gets_its_time(self):
+        """2 s for its window, 2 s more to save: both waited for, the user
+        told why, and it is never cut off."""
+        self.window(cls="Heavy", closes_after=2000, quits_after=2000)
+        self.goodbye()
+        wait_for(lambda: any(c.startswith("xm-notify") for c in self.sb.calls()), 3, what="the pop-up")
+        self.assertRegex([c for c in self.sb.calls() if c.startswith("xm-notify")][0],
+                         r"Shutting down Waiting for python3 to close$")
+        self.assertEqual(self.shown("xm-splash"), [], "the screen hid the window still closing")
+        self.happened("Heavy window closed", "Heavy quit", "systemctl poweroff")
+
+    def test_one_that_stays_in_the_tray_is_told_to_quit(self):
+        self.window(cls="Tray", closes_after=0, to_tray=True)
+        start = time.monotonic()
+        self.goodbye()
+        self.happened("Tray window closed", "Tray told to quit", "systemctl poweroff")
+        self.assertLess(time.monotonic() - start, 5, "waited for it to quit by itself")
+
+    def test_one_that_never_closes_does_not_stop_it(self):
+        """Hung, or asking about unsaved work nobody answers."""
+        self.window(cls="Stuck", closes_after=-1)
+        start = time.monotonic()
+        self.goodbye()
+        self.happened("Stuck told to quit", "systemctl poweroff", timeout=20)
+        self.assertGreater(time.monotonic() - start, load_splash().WINDOWS_S, "no time to answer")
+
+    def test_a_refused_power_off_closes_nothing(self):
+        self.sb.stub("busctl", "#!/bin/sh\necho 's \"no\"'\n")
+        self.sb.stub("systemctl", LOG_STUB + "echo 'Operation inhibited' >&2\nexit 1\n")
+        w = self.window(cls="Kept", closes_after=0)
+        self.assertEqual(self.goodbye().wait(15), 0)
+        self.assertTrue(w.mapped())
+        self.assertNotIn("Kept window closed", self.sb.calls())
+
+    def test_a_place_holder_is_not_closed(self):
+        """xmonad's stand-in for a window just closed: closing it ended xmonad."""
+        self.window(cls="Stays", closes_after=0)
+        w = self.window(cls="Goes", closes_after=0)
+        w.close(hide_first=True)
+        self.goodbye()   # within its puff
+        wait_for(lambda: "systemctl poweroff" in self.sb.calls(), 15, what="the power off")
+        self.assertIsNone(self.xm.proc.poll(), "xmonad was closed")
+
+    def test_log_out_closes_them_too(self):
+        self.window(cls="One", closes_after=0, quits_after=1000)
+        self.goodbye("logout")
+        self.assertEqual(self.xm.proc.wait(15), 0)
+        self.happened("One window closed", "One quit")
 
 
 class SplashTiming(SplashCase):

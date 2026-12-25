@@ -3,6 +3,7 @@ Nothing here touches your own session."""
 import os
 import re
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -17,6 +18,20 @@ from xmtest import BIN, BRIGHTNESS_SYSFS, LOG_STUB, SCREEN, TESTS, Sandbox, Wind
 FOCUSED, UNFOCUSED = (0xC6, 0x78, 0xDD), (0x3B, 0x3B, 0x3B)
 # xmonad.hs starts these 2 s after login ("sleep 2; ..."): they can land in any test
 LATE_STARTUP = {"xm-tray raise", "copyq"}
+
+
+CLAUDE_APP = "/usr/lib/claude-desktop/claude-desktop"
+
+# asks xmonad to close every window named, all in one go, as xm-splash does
+ASK_ALL = f"""
+import importlib.machinery, importlib.util, sys
+loader = importlib.machinery.SourceFileLoader("xm_splash", {str(BIN / "xm-splash")!r})
+mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_splash", loader))
+loader.exec_module(mod)
+x = mod.X()
+for w in sys.argv[1:]:
+    x.ask_xmonad(b"_NET_CLOSE_WINDOW", int(w))
+"""
 
 
 class XmonadCase(unittest.TestCase):
@@ -845,15 +860,37 @@ class FrostedPlaceholder(XmonadCase):
         wait_for(lambda: self.marks(w) == (None, None), 4, what="the cap")
         self.assertGreater(time.monotonic() - start, 1.8)
 
-    def test_hidden_before_its_paint_comes_back_unfrosted(self):
+    def test_hidden_before_its_paint_comes_back_frosted(self):
+        """Another workspace while it opens: it came back bare, half drawn."""
         self.start_watcher()
-        w = self.window(cls="Slow", paint_delay=5000)
+        w = self.window(cls="Slow", paint_delay=400)
         self.assertEqual(self.marks(w), ("3", COVER))
         self.x.key("ctrl+alt+Right")
-        wait_for(lambda: self.marks(w) == (None, None), 2, what="the mark cleared when hidden")
+        wait_for(lambda: not w.mapped(), what="hidden")
+        time.sleep(0.3)
+        self.x.key("ctrl+alt+Left")
+        wait_for(lambda: w.mapped(), what="back")
+        self.assertEqual(self.marks(w), ("3", COVER))
+        wait_for(lambda: self.marks(w) == (None, None), 2.5, what="the frost to go")
+
+    def test_hidden_for_long_comes_back_as_it_is(self):
+        """It has long opened by then: a workspace switch shows no frost."""
+        self.start_watcher()
+        w = self.window(cls="Slow", paint_delay=5000)
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: not w.mapped(), what="hidden")
+        self.assertEqual(self.marks(w)[0], "3")
+        wait_for(lambda: self.marks(w) == (None, None), 3, what="the mark gone as its time was up")
         self.x.key("ctrl+alt+Left")
         wait_for(lambda: w.mapped(), what="back")
         self.assertEqual(self.marks(w), (None, None))
+
+    def test_closed_while_frosted_and_shown_again(self):
+        """To the tray before it had drawn: no mark waits on it there."""
+        self.start_watcher()
+        w = self.window(cls="Tray", paint_delay=5000)
+        w.hide()
+        wait_for(lambda: self.marks(w) == (None, None), 1, what="the mark cleared")
 
     def test_shown_again_by_the_program_it_frosts_again(self):
         """Claude closes to the tray (hides its window, a puff) and Super+C
@@ -1087,14 +1124,15 @@ class ClaudeOpens(XmonadCase):
         line = wait_for(self.log, 5, what="the log's line")[0]
         self.assertRegex(line, r"com\.anthropic\.Claude .* page \d+, drawn \d+; detail \d+ then \d+$")
 
-    def test_without_a_page_it_unfrosts_after_10s(self):
+    def test_without_a_page_it_unfrosts_in_the_end(self):
+        self.sb.env["XM_LOADING_PAGE_CAP"] = "4"   # 60 s
         self.start_watcher()
         start = time.monotonic()
-        w = self.window(cls=self.CLAUDE, paint_delay=0, keep_painting=12000)
-        time.sleep(8.5)
+        w = self.window(cls=self.CLAUDE, paint_delay=0, keep_painting=6000)
+        time.sleep(3)
         self.assertEqual(self.marks(w), ("5", COVER))
-        wait_for(lambda: self.marks(w) == (None, None), 4, what="the frost to go")
-        self.assertGreater(time.monotonic() - start, 9.9)
+        wait_for(lambda: self.marks(w) == (None, None), 3, what="the frost to go")
+        self.assertGreater(time.monotonic() - start, 3.9)
 
     def test_its_dialogs_open_as_any_window(self):
         self.start_watcher()
@@ -1108,6 +1146,101 @@ class ClaudeOpens(XmonadCase):
         self.window(cls="Slowpage", page_after=1200)
         line = wait_for(self.log, 6, what="the log's line")[0]
         self.assertRegex(line, r"up \d+ min, Slowpage .*; detail 0 then \d+ EARLY$")
+
+
+class FirstStarts(XmonadCase):
+    """Right after a boot: LibreWolf and Claude started together, everything
+    slow, the Wi-Fi just up. Of 141 starts in Claude's own log, 30 took over
+    10 s to load the page (the slowest 71), and the frost went at 10."""
+    CLAUDE = "com.anthropic.Claude"
+    marks, start_watcher = FrostedPlaceholder.marks, FrostedPlaceholder.start_watcher
+
+    def setUp(self):
+        super().setUp()
+        self.start_watcher()
+
+    def browser(self):   # its first start: a corner at first, all of it 0.9 s in, more after
+        return self.window(cls="librewolf", paint_delay=130, first_paint="600x400", whole_after=900, keep_painting=1200)
+
+    def gone(self, w):
+        return self.marks(w) == (None, None)
+
+    def test_both_at_once_each_in_its_own_time(self):
+        start = time.monotonic()
+        claude = self.window(cls=self.CLAUDE, page_after=4000)
+        browser = self.browser()   # Claude's window gets half the size meanwhile
+        self.assertEqual((self.marks(claude), self.marks(browser)), (("5", COVER), ("3", COVER)))
+        wait_for(lambda: self.gone(browser), 4, what="LibreWolf's frost to go")
+        self.assertEqual(self.marks(claude), ("5", COVER), "went with the other one's")
+        while time.monotonic() - start < 3.8:
+            self.assertEqual(self.marks(claude), ("5", COVER), "over a page not there yet")
+            time.sleep(0.1)
+        wait_for(lambda: self.gone(claude), 3, what="Claude's frost to go")
+
+    def test_a_weak_connection(self):
+        """Longer than the 10 s it used to get."""
+        start = time.monotonic()
+        claude = self.window(cls=self.CLAUDE, page_after=12000)
+        while time.monotonic() - start < 11.8:
+            self.assertEqual(self.marks(claude), ("5", COVER), f"bare after {time.monotonic() - start:.1f} s")
+            time.sleep(0.2)
+        wait_for(lambda: self.gone(claude), 3, what="the frost to go")
+
+    def test_to_another_workspace_and_back_while_both_load(self):
+        """As on 2026-12-25 15:06: LibreWolf left after 0.7 s, Claude opened
+        on the next workspace and left after 6 s, its page not there."""
+        browser = self.browser()
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: not browser.mapped(), what="LibreWolf hidden")
+        claude = self.window(cls=self.CLAUDE, page_after=4000)
+        start = time.monotonic()
+        time.sleep(1)
+        self.x.key("ctrl+alt+Left")
+        wait_for(lambda: browser.mapped() and not claude.mapped(), what="back on LibreWolf's")
+        wait_for(lambda: self.gone(browser), 3, what="LibreWolf's frost to go")
+        self.assertEqual(self.marks(claude), ("5", COVER), "given up on while hidden")
+        self.x.key("ctrl+alt+Right")
+        wait_for(lambda: claude.mapped(), what="back on Claude's")
+        while time.monotonic() - start < 3.8:
+            self.assertEqual(self.marks(claude), ("5", COVER), "came back bare, its page not there")
+            time.sleep(0.1)
+        wait_for(lambda: self.gone(claude), 3, what="Claude's frost to go")
+
+
+@unittest.skipUnless(os.access(CLAUDE_APP, os.X_OK), "Claude isn't installed")
+class RealClaude(XmonadCase):
+    """The real one, a profile of its own, its connection only a socket here:
+    what it draws without its page is up to its version."""
+    marks, start_watcher = FrostedPlaceholder.marks, FrostedPlaceholder.start_watcher
+
+    def claude(self, port):
+        self.start_watcher()
+        p = self.sb.popen(CLAUDE_APP, f"--proxy-server=http://127.0.0.1:{port}", "--disable-gpu",
+                          f"--user-data-dir={self.sb.home}/claude", start_new_session=True,
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(p.wait, 5)
+        self.addCleanup(lambda: os.killpg(p.pid, signal.SIGKILL))
+        find = lambda: self.x._run("xdotool", "search", "--onlyvisible", "--class", "com.anthropic.Claude").stdout.split()
+        w = wait_for(find, 30, 0.02, what="its window")[0]
+        wait_for(lambda: self.x.prop(w, "_XM_LOADING") == "5", 2, 0.02, what="its frost")
+        return w
+
+    def setUp(self):
+        super().setUp()
+        self.socket = socket.create_server(("127.0.0.1", 0))   # takes connections, never answers
+        self.addCleanup(self.socket.close)
+
+    def test_offline_its_error_shows(self):
+        port = self.socket.getsockname()[1]
+        self.socket.close()   # refused at once
+        w = self.claude(port)
+        wait_for(lambda: self.x.prop(w, "_XM_LOADING") is None, 12, what="the frost to go off its error page")
+
+    def test_a_connection_that_hangs_stays_frosted(self):
+        """Its window is all white then: bare after 10 s."""
+        w = self.claude(self.socket.getsockname()[1])
+        time.sleep(11.5)
+        self.assertEqual(self.x.prop(w, "_NET_WM_WINDOW_OPACITY"), COVER)
 
 
 class ClosePuff(XmonadCase):
@@ -1148,6 +1281,33 @@ class ClosePuff(XmonadCase):
         self.assertEqual((p["x"], p["y"], p["width"], p["height"]),
                          (i["x"], i["y"], i["width"] + 2 * b, i["height"] + 2 * b), "not where it was")
         wait_for(lambda: not self.puffs(), 1, what="the puff to fade and go")
+
+    def two_closing_at_once(self, **kw):
+        """Most puffs seen together, for each of six pairs. As xmonad takes in
+        the first one's closing it shows again every window it still has, the
+        other one too, already hidden by its program."""
+        most = []
+        for n in range(6):
+            pair = [self.window(cls=f"Pair{i}", closes_after=0, **kw) for i in (1, 2)]
+            wait_for(lambda: all(self.x.prop(w.id, "_XM_LOADING") is None for w in pair) and not self.puffs(),
+                     4, what="both open")
+            self.sb.run("python3", "-c", ASK_ALL, *[str(w.id) for w in pair], check=True)
+            seen, end = 0, time.monotonic() + 0.5
+            while time.monotonic() < end:
+                seen = max(seen, len(self.puffs()))
+            most.append(seen)
+            for w in pair:
+                w.close()
+        return most
+
+    def test_two_closing_at_once_both_puff(self):
+        """At a shut down every window closes at once: the second one's puff
+        was missing about every fifth time."""
+        self.assertEqual(self.two_closing_at_once(), [2] * 6)
+
+    def test_two_hiding_at_once_both_puff(self):
+        """The same, the windows not destroyed yet: heavy programs, the tray's."""
+        self.assertEqual(self.two_closing_at_once(to_tray=True), [2] * 6)
 
     def test_destroyed_while_shown_puffs_too(self):
         w = self.window(cls="Closing")

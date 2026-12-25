@@ -45,11 +45,21 @@ Options:
     --popup                 a pop-up like dunst's: xmonad leaves it alone
     --clipboard             own the CLIPBOARD selection, like a program you
                             copied from (for xm-xwatch's restore)
+    --closes-after MS       answer a request to close (WM_DELETE_WINDOW, what
+                            Alt+Shift+C sends): the window goes MS after it;
+                            -1: never. Without this the window has no such
+                            answer and xmonad cuts the program off
+    --quits-after MS        ...and the program goes on MS longer, as a browser
+                            saving its session; -1: until told to (SIGTERM)
+    --to-tray               ...or it only hides its window and stays
+With --closes-after, what happens goes to XM_TEST_LOG: "NAME window closed",
+"NAME quit", "NAME told to quit" (SIGTERM).
 """
 import argparse
 import ctypes
 import os
 import select
+import signal
 import sys
 import time
 
@@ -171,6 +181,9 @@ def main():
     ap.add_argument("--popup", action="store_true")
     ap.add_argument("--map-raised", action="store_true")
     ap.add_argument("--clipboard", action="store_true")
+    ap.add_argument("--closes-after", type=float, default=None)
+    ap.add_argument("--quits-after", type=float, default=0)
+    ap.add_argument("--to-tray", action="store_true")
     a = ap.parse_args()
 
     dpy = x.XOpenDisplay(None)
@@ -236,6 +249,20 @@ def main():
         x.XSendEvent(dpy, root, 0, SUBSTRUCTURE_NOTIFY | SUBSTRUCTURE_REDIRECT, ctypes.byref(ev))
         x.XSync(dpy, 0)
 
+    def log(what):
+        with open(os.environ["XM_TEST_LOG"], "a") as f:
+            f.write(f"{a.cls} {what}\n")
+
+    if a.closes_after is not None:
+        set_atoms("WM_PROTOCOLS", ["WM_DELETE_WINDOW"])
+        x.XChangeProperty(dpy, win, atom("_NET_WM_PID"), XA_CARDINAL, 32, PROP_REPLACE,
+                          ctypes.cast((L * 1)(os.getpid()), P), 1)
+
+        def told(*_):
+            log("told to quit")
+            os._exit(0)
+        signal.signal(signal.SIGTERM, told)
+
     if a.fullscreen_before_map:
         set_atoms("_NET_WM_STATE", ["_NET_WM_STATE_FULLSCREEN"])
     (x.XMapRaised if a.map_raised else x.XMapWindow)(dpy, win)
@@ -263,6 +290,19 @@ def main():
         ready, _, _ = select.select([0, xfd], [], [], wait)
         while x.XPending(dpy):
             x.XNextEvent(dpy, ctypes.byref(ev))
+            if (ev.xclient.type == CLIENT_MESSAGE and ev.xclient.l[0] == atom("WM_DELETE_WINDOW")
+                    and a.closes_after is not None and a.closes_after >= 0):
+                time.sleep(a.closes_after / 1000)
+                x.XUnmapWindow(dpy, win)
+                x.XSync(dpy, 0)
+                log("window closed")
+                if a.to_tray:
+                    continue
+                x.XDestroyWindow(dpy, win)
+                x.XSync(dpy, 0)
+                time.sleep(a.quits_after / 1000 if a.quits_after >= 0 else 60)
+                log("quit")
+                return
             if ev.xclient.type == EXPOSE and paint_at is None:
                 paint_at = time.monotonic() + a.paint_delay / 1000
                 keep_until = time.monotonic() + a.keep_painting / 1000
