@@ -6,6 +6,18 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.8.1 — 2026-12-25
+
+- The night light panel disappeared twice, with a blink: it faded out, then a
+  frost puff came in its place. The `xm-loading` running since login didn't
+  know the new panel, and Alt+Q left it running. Now Alt+Q after an install
+  replaces it.
+- The net panel closed about a second after it opened came back at full
+  strength for a frame in its fade out: its first numbers widened it just
+  then. It no longer changes while it closes.
+- Tests: every glass window appears once and disappears once, whichever way it
+  is closed, through a real picom (`test_glass.py`).
+
 ## 1.8.0 — 2026-12-25
 
 - Alt+Ctrl+Z: a night light panel. Pick a profile (Soft 4000 K, Warm 3400 K,

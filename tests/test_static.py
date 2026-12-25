@@ -571,7 +571,10 @@ class NetPanel(unittest.TestCase):
     def test_all_four_windows_are_glass(self):
         conf = text("config/picom/picom.conf")
         exclude = re.search(r'\{ match = "(.*?)"; blur-background = false; \}', conf).group(1)
-        for script in ("xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-overview"):
+        scripts = [p.name for p in sorted((REPO / "xmonad/bin").glob("xm-*"))
+                   if "\ndef glass(win):" in p.read_text(errors="replace")]   # a new one too
+        self.assertEqual(scripts, ["xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-overview"])
+        for script in scripts:
             with self.subTest(script=script):
                 src = text(f"xmonad/bin/{script}")
                 name = re.search(r'^NAME = "([^"]+)"', src, re.M).group(1)

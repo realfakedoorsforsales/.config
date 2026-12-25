@@ -570,7 +570,7 @@ class Panel:
         outer.pack_start(self.status, False, False, 0)
         win.add(outer)
         win.connect("destroy", lambda _w: self.stop())
-        Toggle(win)
+        self.toggle = Toggle(win)
         self.start()
         win.show_all()
         self.render()
@@ -612,7 +612,9 @@ class Panel:
     # drawing, once a second
     def render(self):
         n = self.net
-        if self.win.get_window() is None:
+        # closing: a refresh that resizes the window made picom show it at full
+        # strength for a frame, half faded out (its animation for a new size)
+        if self.win.get_window() is None or self.toggle.closing:
             return False
 
         def prog(r):

@@ -1004,6 +1004,55 @@ class FrostedPlaceholder(XmonadCase):
                 self.assertLess(max(seen), 0.895 * 0xffffffff, "into frost.glsl's band: frosted")
                 w.close()
 
+    def older_watcher(self, *changes):
+        """One that runs since before an install: other code than the repo's."""
+        code = (BIN / "xm-loading").read_text() + "# as it was\n"
+        for old, new in changes:
+            self.assertIn(old, code)
+            code = code.replace(old, new)
+        path = self.sb.root / "older" / "xm-loading"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(code)
+        path.chmod(0o755)
+        proc = self.sb.popen(str(path), stderr=subprocess.DEVNULL)   # "X connection broken" as it ends
+        self.addCleanup(proc.wait, 5)
+        self.addCleanup(lambda: proc.poll() is None and proc.terminate())
+        time.sleep(0.5)
+        return proc
+
+    def test_a_second_copy_leaves_the_first_alone(self):
+        first = self.start_watcher()
+        second = self.sb.popen(str(BIN / "xm-loading"))
+        self.assertEqual(second.wait(5), 0)
+        self.assertIsNone(first.poll())
+
+    def test_a_newer_copy_takes_over(self):
+        """Alt+Q after an install: the old one stayed till the next login and
+        puffed where the new night light panel had already faded out. One
+        from before copies said which code they run counts as older too."""
+        glass = ('b"xm-nightlight-panel", ', "")
+        for name, changes in (("older", [glass]), ("oldest", [glass, ("_XM_LOADING_CODE", "_XM_NOT_SAID")])):
+            with self.subTest(which=name):
+                old = self.older_watcher(*changes)
+                slow = self.window(cls="Slow", paint_delay=20000)
+                self.assertEqual(self.marks(slow)[0], "3")
+                new = self.start_watcher()
+                self.assertIsNotNone(old.poll(), "both run: two puffs for each window")
+                self.assertIsNone(new.poll())
+                self.assertEqual(self.marks(slow), (None, None), "left frosted by the old one")
+                slow.close()
+                time.sleep(0.5)
+                w = self.window(cls="xm-nightlight-panel")
+                self.assertEqual(self.marks(w)[0], "2", "nobody watches")
+                wait_for(lambda: self.marks(w) == (None, None), 3, what="the fade in")
+                w.close(hide_first=True)
+                end = time.monotonic() + 0.4
+                while time.monotonic() < end:
+                    self.assertEqual(self.x._run("xdotool", "search", "--class", "^xm-puff$").stdout, "",
+                                     "the old one still puffs")
+                new.terminate()
+                new.wait(5)
+
     def test_marks_left_by_a_crashed_watcher_are_cleared(self):
         proc = self.start_watcher()
         w = self.window(cls="Slow", paint_delay=20000)

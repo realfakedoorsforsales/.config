@@ -6,7 +6,10 @@ the program has drawn all of it, this lets it show blurred under the frost
 (0.896 -> 0.90 over COVER_FADE seconds), and once the program is done drawing
 this fades the frost away (opacity 0.90 -> 0.99 over FADE seconds,
 easing out) and clears the mark. xmonad starts it on every start and
-restart (Alt+Q); a second copy sees the first and exits.
+restart (Alt+Q); a second copy sees the first and exits, unless the first
+runs other code than is installed now: then it takes over. (The first stayed
+till the next login: it didn't know the night light panel yet, and puffed
+where that had already faded out, a second disappearance.)
 
 "Drawn" is: at least MIN frosted, and X's Damage extension has reported
 the program drawing inside the window and then QUIET without drawing.
@@ -110,6 +113,7 @@ import os
 import select
 import sys
 import time
+import zlib
 
 FULL, NONE = 0.90, 0.99   # the opacity band frost.glsl draws as frost
 FADE = 0.25   # seconds the frost takes to fade away
@@ -232,6 +236,7 @@ for lib, name, res, args in [
     (x11, "XCreateSimpleWindow", L, [P, L, I, I, U, U, U, L, L]),
     (x11, "XSetSelectionOwner", I, [P, L, L, L]),
     (x11, "XGetSelectionOwner", L, [P, L]),
+    (x11, "XKillClient", I, [P, L]),
     (x11, "XGetWindowProperty", I, [P, L, L, ctypes.c_long, ctypes.c_long, I, L,
                                     ctypes.POINTER(L), ctypes.POINTER(I), ctypes.POINTER(L),
                                     ctypes.POINTER(L), ctypes.POINTER(P)]),
@@ -380,13 +385,33 @@ class Watcher:
         self.damage_event = base.value   # + XDamageNotify (0)
 
     def own_selection(self):
-        """xmonad marks windows only while someone owns this."""
+        """xmonad marks windows only while someone owns this. The owner's
+        window says which code it runs; one from before an install is closed."""
         sel = x11.XInternAtom(self.dpy, b"_XM_LOADING_WATCHER", 0)
-        if x11.XGetSelectionOwner(self.dpy, sel):
-            return False   # another copy runs
+        code_of = x11.XInternAtom(self.dpy, b"_XM_LOADING_CODE", 0)
+        with open(__file__, "rb") as f:
+            code = zlib.crc32(f.read())
+        other = x11.XGetSelectionOwner(self.dpy, sel)
+        if other:
+            if self.number(other, code_of) == code:
+                return False   # another copy runs
+            log("another copy runs older code: taking over")
+            x11.XKillClient(self.dpy, other)   # its puffs go with it; clear_stale does its marks
+            x11.XSync(self.dpy, 0)
         win = x11.XCreateSimpleWindow(self.dpy, self.root, -10, -10, 1, 1, 0, 0, 0)
+        x11.XChangeProperty(self.dpy, win, code_of, XA_CARDINAL, 32, 0, (ctypes.c_long * 1)(code), 1)
         x11.XSetSelectionOwner(self.dpy, sel, win, 0)
         return x11.XGetSelectionOwner(self.dpy, sel) == win
+
+    def number(self, w, atom):
+        """A property's first number, None without one."""
+        typ, fmt, n, after, data = L(), I(), L(), L(), P()
+        ok = x11.XGetWindowProperty(self.dpy, w, atom, 0, 1, 0, XA_CARDINAL, ctypes.byref(typ), ctypes.byref(fmt),
+                                    ctypes.byref(n), ctypes.byref(after), ctypes.byref(data))
+        value = ctypes.cast(data, ctypes.POINTER(L))[0] & 0xffffffff if ok == 0 and data and n.value else None
+        if data:
+            x11.XFree(data)
+        return value
 
     def marked(self, w):
         """_XM_LOADING: 1 bar or tray (a pane, then fades in), 2 glass (fades in), 3 plain frost first,

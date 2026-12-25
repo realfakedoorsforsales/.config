@@ -630,7 +630,8 @@ myStartupHook = do
   spawnOnce "xm-kbd numlock"   -- Num Lock on at login; Alt+Q leaves it as you set it
   spawnOnce "xm-gestures"   -- three-finger swipe: previous / next workspace
   -- frosted new windows: on every start and restart (Alt+Q), not once, so a
-  -- watcher that died comes back; a second copy sees the first and exits
+  -- watcher that died comes back; a second copy sees the first and exits, or
+  -- takes over from one that runs older code (after an install)
   spawn "xm-loading"
   spawn "xm-overview watch"   -- the pictures of hidden windows, for Super's overview; the same
   spawnOnce "rm -f \"${XDG_RUNTIME_DIR:-/tmp}/xm-awake\""   -- keep awake (Alt+Shift+A) ends with the session

@@ -4,7 +4,7 @@
 # desktop (lock, pop-ups, the bar, apps, pkill) is a stub that only logs.
 #   tests/run                 everything (~70 s: the test classes run side by side;
 #                             the first run also builds xmonad.hs, ~1 min)
-#   tests/run xmonad          one file: static, xmonad, overview, wallpaper, lock, scripts, hardware, wireless, perf
+#   tests/run xmonad          one file: static, xmonad, overview, glass, wallpaper, lock, scripts, hardware, wireless, perf
 #   tests/run -k Fullscreen   only tests whose name contains this
 #   XM_TEST_JOBS=4 tests/run  at most 4 at once (default: half the cores)
 #   tests/run -v              list every test (each class's list once it's done)
@@ -155,8 +155,9 @@ fi
 # frames when other fades' worker pools share the CPU, the picom flash check
 # and the workspace zoom and fullscreen grow need 20+ screen grabs in their
 # window (the zoom got 12 under load, and picom fewer frames), and the bar
-# scripts' CPU budget (5% of a core) came out at 5.1% under load.
-QUIET="test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_workspace_zoom.ZoomThroughPicom test_workspace_zoom.GrowIntoFullscreen test_workspace_zoom.OverFullscreen test_perf.BarScripts test_splash.SplashTiming"
+# scripts' CPU budget (5% of a core) came out at 5.1% under load. The glass
+# windows' fades (test_glass) are watched frame by frame too.
+QUIET="test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_workspace_zoom.ZoomThroughPicom test_workspace_zoom.GrowIntoFullscreen test_workspace_zoom.OverFullscreen test_perf.BarScripts test_splash.SplashTiming test_glass.Help test_glass.NetPanel test_glass.NightLight test_glass.Workspaces"
 times=$(dirname "$log")/unit-times
 jobs=${XM_TEST_JOBS:-$(( $(nproc) / 2 > 2 ? $(nproc) / 2 : 2 ))}
 mapfile -t units < <(for u in "${units[@]}"; do
