@@ -43,6 +43,8 @@ Options:
     --role NAME             WM_WINDOW_ROLE
     --map-raised            raise itself as it is shown, as some programs do
     --popup                 a pop-up like dunst's: xmonad leaves it alone
+    --takes-focus           take the keyboard focus itself, without asking the
+                            window manager: Flameshot, with --popup
     --clipboard             own the CLIPBOARD selection, like a program you
                             copied from (for xm-xwatch's restore)
     --closes-after MS       answer a request to close (WM_DELETE_WINDOW, what
@@ -91,6 +93,7 @@ for name, res, args in [
     ("XChangeProperty", I, [P, L, L, L, I, I, P, I]),
     ("XMapWindow", I, [P, L]),
     ("XMapRaised", I, [P, L]),
+    ("XSetInputFocus", I, [P, L, I, L]),
     ("XSendEvent", I, [P, L, I, ctypes.c_long, ctypes.POINTER(XEvent)]),
     ("XSync", I, [P, I]),
     ("XDestroyWindow", I, [P, L]),
@@ -155,6 +158,7 @@ XA_STRING = 31
 PROP_REPLACE = 0
 SUBSTRUCTURE_NOTIFY, SUBSTRUCTURE_REDIRECT = 1 << 19, 1 << 20
 CLIENT_MESSAGE = 33
+REVERT_TO_PARENT = 2
 EXPOSE = 12
 EXPOSURE_MASK = 1 << 15
 
@@ -179,6 +183,7 @@ def main():
     ap.add_argument("--page-after", type=float, default=None)
     ap.add_argument("--role", default=None)
     ap.add_argument("--popup", action="store_true")
+    ap.add_argument("--takes-focus", action="store_true")
     ap.add_argument("--map-raised", action="store_true")
     ap.add_argument("--clipboard", action="store_true")
     ap.add_argument("--closes-after", type=float, default=None)
@@ -267,6 +272,9 @@ def main():
         set_atoms("_NET_WM_STATE", ["_NET_WM_STATE_FULLSCREEN"])
     (x.XMapRaised if a.map_raised else x.XMapWindow)(dpy, win)
     x.XSync(dpy, 0)
+    if a.takes_focus:   # as Qt does: once it is gone the focus is the root's
+        x.XSetInputFocus(dpy, win, REVERT_TO_PARENT, 0)
+        x.XSync(dpy, 0)
     if a.fullscreen_at_map:
         ask_fullscreen(True)
     if a.clipboard:

@@ -6,6 +6,12 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.13.1 — 2026-12-26
+
+- After a screenshot with Flameshot the keys go to the focused window again.
+  They went to whatever lay under the mouse: the workspaces (Super) didn't
+  close on Escape after a picture of them, unless the mouse was over them.
+
 ## 1.13.0 — 2026-12-26
 
 - One bash history for every terminal: each command is kept as soon as it's done

@@ -244,6 +244,21 @@ keepOverview CrossingEvent { ev_window = w, ev_event_type = t } | t == enterNoti
     _               -> pure (All True)
 keepOverview _ = pure (All True)
 
+-- Flameshot takes the keyboard itself, past xmonad (override-redirect). As it
+-- closes X gives the focus to the root, and the keys went to whatever lay
+-- under the mouse: Escape no longer closed the overview after a screenshot of
+-- it. When such a window goes and leaves the focus with nobody (0: none,
+-- 1: PointerRoot), the focused window has it back.
+focusBack :: Event -> X All
+focusBack UnmapEvent { ev_window = w } = do
+  ws <- gets windowset
+  unless (W.member w ws) $ whenJust (W.peek ws) $ \f -> do
+    root <- asks theRoot
+    (holder, _) <- withDisplay (io . getInputFocus)
+    when (holder `elem` [root, 0, 1]) $ setFocusX f
+  pure (All True)
+focusBack _ = pure (All True)
+
 -- Writes the cheat sheet to a file and opens it with the given viewer.
 showSheet :: String -> [((KeyMask, KeySym), NamedAction)] -> X ()
 showSheet viewer ks = do
@@ -869,7 +884,7 @@ myConfig = markFirst . zoomJumps . noDesktopRequests . ewmhFullscreen . setEwmhF
          , focusedBorderColor = cFocus
          , layoutHook         = myLayout
          , manageHook         = myManageHook <> manageHook def
-         , handleEventHook    = closingSlot <> superTap <> keepOverFullscreen <> keepOverview <> logout <> trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
+         , handleEventHook    = closingSlot <> superTap <> keepOverFullscreen <> keepOverview <> focusBack <> logout <> trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
          , startupHook        = myStartupHook
          , logHook            = overFullscreen <> fullscreenBar
          }

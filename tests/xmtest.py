@@ -235,6 +235,11 @@ class Screen:
             self._run("xdotool", "key", "--clearmodifiers", k)
             time.sleep(0.05)
 
+    def keyboard(self):
+        """The window X sends the keys to; _NET_ACTIVE_WINDOW is only the one
+        xmonad thinks has them."""
+        return int(self._run("xdotool", "getwindowfocus", "-f").stdout or 0)
+
     def pixel(self, x, y):
         from PIL import ImageGrab
         return ImageGrab.grab(bbox=(x, y, x + 1, y + 1), xdisplay=self.display).getpixel((0, 0))[:3]
@@ -276,7 +281,7 @@ class Window:
                  size="400x300", colour="808080", paint_delay=None, argb=False, keep_painting=0,
                  window_type=None, strut_bottom=0, first_paint=None, whole_after=None,
                  program_after=None, program_size=None, role=None, popup=False, map_raised=False, page_after=None,
-                 closes_after=None, quits_after=None, to_tray=False):
+                 closes_after=None, quits_after=None, to_tray=False, takes_focus=False):
         args = ["python3", str(TESTS / "xclient.py"), "--class", cls, "--size", size,
                 "--colour", colour]
         if dialog:
@@ -308,6 +313,8 @@ class Window:
             args.append("--to-tray")
         if popup:
             args.append("--popup")
+        if takes_focus:
+            args.append("--takes-focus")
         if map_raised:
             args.append("--map-raised")
         self.x = x

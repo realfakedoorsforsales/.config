@@ -248,6 +248,38 @@ class PopUpsStayOnTop(XmonadCase):
         self.assertLess(order.index(popup.id), order.index(puff), "it blurred the pop-up")
 
 
+class FocusComesBack(XmonadCase):
+    """Flameshot takes the keyboard itself, past xmonad. As it closes X gives
+    the focus to the root: the keys went to whatever lay under the mouse."""
+
+    def screenshot(self):
+        w = Window(self.x, cls="flameshot", popup=True, takes_focus=True, size="%dx%d" % SCREEN)
+        self.addCleanup(w.close)
+        wait_for(lambda: self.x.keyboard() == w.id, what="the keyboard on it")
+        return w
+
+    def test_to_the_focused_window_wherever_the_mouse_is(self):
+        self.window(cls="Under")
+        focused = self.window(cls="Focused")
+        self.x._run("xdotool", "mousemove", "5", "5")   # in the gap: over no window
+        wait_for(lambda: self.x.keyboard() == focused.id, what="the focus")
+        for hide_first in (False, True):
+            with self.subTest(hide_first=hide_first):
+                self.screenshot().close(hide_first=hide_first)
+                wait_for(lambda: self.x.keyboard() == focused.id, 2, what="the keyboard back")
+                self.assertEqual(self.x.window_id_prop("_NET_ACTIVE_WINDOW"), focused.id)
+
+    def test_not_from_another_one_that_has_it(self):
+        """A pop-up closing under Flameshot: it keeps the keyboard."""
+        self.window(cls="Focused")
+        popup = Window(self.x, cls="Dunst", size="300x100", popup=True, window_type="notification")
+        self.addCleanup(popup.close)
+        shot = self.screenshot()
+        popup.close()
+        time.sleep(0.3)
+        self.assertEqual(self.x.keyboard(), shot.id)
+
+
 class Fullscreen(XmonadCase):
     """Video in a browser: fullscreen covers the screen, hides the bar, and the
     windows tiled behind it are hidden (the flash of the normal LibreWolf

@@ -11,7 +11,7 @@ import unittest.mock
 from PIL import ImageGrab
 
 from test_xmonad import XmonadCase
-from xmtest import BIN, SCREEN, wait_for
+from xmtest import BIN, SCREEN, Window, wait_for
 
 RED, GREEN, BLUE = (0xAA, 0x33, 0x33), (0x33, 0xAA, 0x33), (0x33, 0x33, 0xAA)
 FOCUS = (199, 120, 222)   # the picked one's frame, as cairo rounds it
@@ -308,6 +308,23 @@ class Overview(XmonadCase):
         self.x._run("xdotool", "click", "1")   # a click there closes it
         self.closed()
         self.assertEqual(self.x.current_ws(), 1)
+
+    def test_after_a_screenshot_of_it_the_keys_still_work(self):
+        """Flameshot takes the keyboard past xmonad, and X gave it to nobody as
+        it closed: with the mouse beside the overview Escape did nothing."""
+        for key, ws in (("Escape", 1), ("Return", 0)):
+            with self.subTest(key=key):
+                w = self.open()
+                shot = Window(self.x, cls="flameshot", popup=True, takes_focus=True, size="%dx%d" % SCREEN)
+                self.addCleanup(shot.close)
+                self.x._run("xdotool", "mousemove", "20", "500")   # where the selection ended
+                time.sleep(0.2)
+                self.assertEqual(self.find(), [str(w)], "it closed under Flameshot")
+                shot.close()
+                time.sleep(0.2)
+                self.x.key("Left", key)
+                self.closed()
+                wait_for(lambda: self.x.current_ws() == ws, 2, what=f"workspace {ws + 1}")
 
     def test_without_the_watcher_it_names_the_program(self):
         """Its pictures went with it (X frees them): no error, a plain tile."""
