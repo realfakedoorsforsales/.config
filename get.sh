@@ -36,7 +36,11 @@ main() {
     stop "$dir is there already and isn't this repository: set FROSTMONAD_DIR to another folder"
   else
     echo ":: getting $tag into $dir"
-    git -c advice.detachedHead=false clone -q --depth 1 --branch "$tag" "$repo" "$dir"
+    # not clone --branch: for an annotated tag git warns that it "is not a commit!"
+    git init -q -b main "$dir"
+    git -C "$dir" remote add origin "$repo"
+    git -C "$dir" fetch -q --depth 1 origin "refs/tags/$tag:refs/tags/$tag"
+    git -C "$dir" -c advice.detachedHead=false checkout -q "$tag"
   fi
   cd "$dir"
   # sh reads this script from the pipe: the installer's questions need the terminal

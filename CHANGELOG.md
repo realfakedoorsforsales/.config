@@ -6,6 +6,12 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.16.1 — 2026-12-26
+
+- `get.sh` no longer shows git's warning that the release's tag "is not a commit!"; a
+  download cut off halfway goes on when you run it again.
+- GitHub's workflows use `actions/checkout@v7`: v4 needs a Node.js that GitHub is dropping.
+
 ## 1.16.0 — 2026-12-26
 
 The setup has a name, **frostmonad**, and one command that installs it:

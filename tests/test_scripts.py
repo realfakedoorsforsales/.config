@@ -2382,9 +2382,19 @@ class GetScript(InstallBase):
         r = self.get("--font")
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("installer 1.10.0 --font", r.stdout)
+        self.assertEqual(r.stderr, "", "a warning that would worry a newcomer")
         self.release("1.11.0")
         r = self.get()
         self.assertIn("installer 1.11.0", r.stdout, r.stderr)
+        self.assertEqual(r.stderr, "")
+
+    def test_a_download_cut_off_goes_on_the_next_time(self):
+        """The folder is there already then, with nothing in it."""
+        cut = self.sb.home / "frostmonad"
+        subprocess.run(["git", "init", "-q", cut], check=True)
+        r = self.get()
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn("installer 1.10.0", r.stdout)
 
     def test_work_of_yours_there_is_left_alone(self):
         self.get()
