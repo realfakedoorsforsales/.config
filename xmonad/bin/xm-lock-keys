@@ -25,7 +25,7 @@ FONT = "JetBrainsMono Nerd Font"
 SIZE = 17
 PAD_X, PAD_Y, GAP = 12, 9, 6
 BLACK, WHITE, GREY = (0, 0, 0), (255, 255, 255), (0x77, 0x77, 0x77)
-PURPLE, FRAME, RED = (0x8F, 0x4E, 0x8B), (0x5E, 0x50, 0x86), (0xFF, 0x7B, 0x72)
+PURPLE, FRAME, RED = "#8f4e8b", "#5e5086", "#ff7b72"   # written so for install.sh's THEME
 HINT = "Super+Space"
 CAPS_MASK, NUM_LOCK = 0x02, 0xFF7F
 

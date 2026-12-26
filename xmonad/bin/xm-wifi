@@ -1,6 +1,7 @@
 #!/bin/bash
 # Wi-Fi through NetworkManager (nmcli).
 #   xm-wifi bar      print the xmobar segment (icon + network name)
+#   xm-wifi icon     only the icon (a small screen's bar)
 #   xm-wifi menu     pick a network in dmenu        (left click)
 #   xm-wifi toggle   turn the Wi-Fi radio on or off (right click)
 #   xm-wifi refresh  work the bar segment out again (xm-events, on a change)
@@ -69,6 +70,7 @@ refresh() { # work it out, cache it, print it
 
 case ${1:-bar} in
   bar) cached || refresh ;;
+  icon) line=$(cached || refresh); echo "${line%%</fn>*}</fn>" ;;
   refresh) refresh >/dev/null ;;
 
   toggle)
@@ -117,5 +119,5 @@ case ${1:-bar} in
       exec terminator -x nmtui-connect "$ssid"
     fi ;;
 
-  *) echo "usage: xm-wifi bar|menu|toggle|refresh" >&2; exit 2 ;;
+  *) echo "usage: xm-wifi bar|icon|menu|toggle|refresh" >&2; exit 2 ;;
 esac

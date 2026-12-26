@@ -34,7 +34,7 @@ import Data.Char (toLower, toUpper)
 import Data.List (find, isPrefixOf, isSuffixOf)
 import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Monoid (All (..))
-import System.Directory (renameFile)
+import System.Directory (doesFileExist, removeFile, renameFile)
 import System.Environment (lookupEnv)
 import System.Exit (exitSuccess)
 
@@ -110,6 +110,7 @@ myKeys c = keymap
         , ("M-S-d", run "Display layout"           "xm-display")
         , ("M-S-z", run "Night light on/off"       "xm-nightlight toggle")
         , ("M-C-z", addName "Night light: warmth and hours" (toggleWindow "xm-nightlight-panel" (spawn "xm-nightlight-panel --key")))
+        , ("M-C-t", addName "Theme: the desktop's colours" (toggleWindow "xm-theme-panel" (spawn "xm-theme-panel --key")))
         , ("M-S-p", run "Next power profile"       "xm-power cycle")
         , ("M-S-n", run "Do not disturb on/off"    "xm-dnd toggle")
         , ("M-S-a", run "Keep awake on/off"        "xm-dim awake")
@@ -183,7 +184,7 @@ cheatSheet ks = addName "These shortcuts" $
   toggleWindow "xm-keys" (showSheet "xm-keys-hold --key" ks)
 
 -- A window one key opens and the same key closes (the help window, the net
--- panel, the night light). Not open: run start. Open here: mark it _XM_TOGGLE and it closes
+-- panel, the night light, the theme). Not open: run start. Open here: mark it _XM_TOGGLE and it closes
 -- itself, but only on a new press: holding the keys repeats the press ~25
 -- times a second, and the window ignores repeats of the press that opened
 -- it. Marking instead of starting the program again keeps repeats cheap
@@ -280,6 +281,18 @@ showSheet viewer ks = do
     keyName ('S':'-':r)     = "Shift+" ++ keyName r
     keyName ('C':'-':r)     = "Ctrl+"  ++ keyName r
     keyName k               = k
+
+-- The first login after install.sh's questions: the help window opens by
+-- itself, once (they leave the file it looks for).
+firstLogin :: X ()
+firstLogin = do
+  home <- io $ fromMaybe "" <$> lookupEnv "HOME"
+  let mark = home ++ "/.local/state/xm-first-login"
+  first <- io $ doesFileExist mark
+  when first $ do
+    io $ removeFile mark
+    c <- asks config
+    showSheet (afterWelcome ++ "sleep 1; exec xm-keys-hold") (myKeys c)
 
 -- The cheat sheet's lines: the keys (showKm), and after the workspace keys
 -- the touchpad's three-finger swipe (xm-gestures), which isn't a key: its
@@ -488,7 +501,7 @@ role = stringProperty "WM_WINDOW_ROLE"
 -- They are nearly black, and the light frost over that was grey. Only as they open,
 -- but not when fullscreen video gives them back: those are the same windows,
 -- already marked _XM_SHOWN, and come back sharp like the windows xmonad hid
--- behind the video. The help window, the net panel and the night light are glass
+-- behind the video. The help window, the net panel, the night light and the theme are glass
 -- (see-through, blurred behind): frost is opaque and light, so they are
 -- marked 2 and hidden instead (opacity 0), and xm-loading fades them in once
 -- GTK has drawn them: no empty bordered frame while they start.
@@ -497,7 +510,7 @@ markLoading = do
   w <- ask
   dock <- checkDock
   glass <- resource =? "xm-keys" <||> resource =? "xm-netwatch" <||> resource =? "xm-overview"
-           <||> resource =? "xm-nightlight-panel"
+           <||> resource =? "xm-nightlight-panel" <||> resource =? "xm-theme-panel"
   shown <- liftX (alreadyShown w)
   program <- role =? "btop"
   page <- className =? "com.anthropic.Claude" <&&> not <$> (isDialog <||> skipsTaskbar)
@@ -578,6 +591,7 @@ myManageHook = composeAll
   , resource  =? "xm-keys"   --> doCenterFloat   -- help window (Alt+/)
   , resource  =? "xm-netwatch" --> doCenterFloat -- net panel (Alt+Ctrl+/)
   , resource  =? "xm-nightlight-panel" --> doCenterFloat -- night light (Alt+Ctrl+Z)
+  , resource  =? "xm-theme-panel" --> doCenterFloat -- theme (Alt+Ctrl+T)
   , resource  =? "xm-overview" --> doCenterFloat -- all workspaces (Super)
   , className =? "Nsxiv"     --> doCenterFloat
   , className =? "flameshot" --> doFullFloat
@@ -742,11 +756,14 @@ programNames = M.fromList
   , ("xm-keys",              "Help")        -- Alt+/
   , ("xm-netwatch",          "Net panel")   -- Alt+Ctrl+/
   , ("xm-nightlight-panel",  "Night light") -- Alt+Ctrl+Z
+  , ("xm-theme-panel",       "Theme")       -- Alt+Ctrl+T
   , ("xm-overview",          "Workspaces")  -- Super
   ]
 
 -- the scratchpad's hidden workspace stays out of the bar
-mySB = statusBarProp (afterWelcome ++ "exec xmobar ~/.config/xmobar/xmobarrc")
+-- xmonad knows the bar it is to stop by this very command: after an update that
+-- changed it, Alt+Q left the old bar running under the new one. Hence the pkill
+mySB = statusBarProp (afterWelcome ++ "pkill -x xmobar; rc=$(xm-bar config); exec xmobar \"${rc:-$HOME/.config/xmobar/xmobarrc}\"")   -- a shorter one on a small screen
          (clickablePP (filterOutWsPP [scratchpadWorkspaceTag] myPP))
 
 ------------------------------------------------------------------------
@@ -889,6 +906,6 @@ myConfig = markFirst . zoomJumps . noDesktopRequests . ewmhFullscreen . setEwmhF
          , layoutHook         = myLayout
          , manageHook         = myManageHook <> manageHook def
          , handleEventHook    = closingSlot <> superTap <> keepOverFullscreen <> keepOverview <> focusBack <> logout <> trayerAboveXmobarEventHook <> trayerPaddingXmobarEventHook <> handleEventHook def
-         , startupHook        = myStartupHook
+         , startupHook        = myStartupHook >> firstLogin
          , logHook            = overFullscreen <> fullscreenBar
          }

@@ -1,0 +1,211 @@
+#!/usr/bin/python3
+"""The desktop's colours: borders, bar, pop-ups, terminal and our windows.
+
+    xm-theme              which theme it has now
+    xm-theme set THEME    another one: purple, blue, green, red, or four colours
+                          of your own, "#453a62 #5e5086 #8f4e8b #c678dd"
+                          (separators, frames, headings, the focused border)
+
+Alt+Ctrl+T has a panel for it (xm-theme-panel). `set` paints the installed
+files, builds xmonad with them, restarts it as Alt+Q does (~3 s, windows stay)
+and keeps the choice as THEME in the repo's config/settings, so that the next
+./install.sh keeps it too. If xmonad doesn't build, the old colours come back.
+
+install.sh paints with this too (colours, install). The files in the repo are
+purple; it leaves an unpainted copy of each one that has colours in
+~/.local/share/xm-theme: painting always starts from those, so any theme can
+follow any other.
+"""
+import fcntl
+import math
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+# From the darkest. No "#" here: painting must not reach these.
+THEMES = {"purple": "453a62 5e5086 8f4e8b c678dd", "blue": "284365 375c8a 0171a7 0fa9e9",
+          "green": "1b4d35 246949 2a7d43 3cb863", "red": "613236 84454b a44a46 f16c71"}
+# Shades of the second colour: how far to black (below 0) or to white
+SHADES = {"3d3354": -0.35, "2e2645": -0.5, "221c31": -0.64, "7a6aa8": 0.2, "8f7fc0": 0.33}
+# Lightness and strength (OKLCH) of the four purples: a hue with these looks
+# as light and as strong as they do
+TONES = [(0.378, 0.068), (0.469, 0.087), (0.523, 0.119), (0.694, 0.164)]
+
+HOME = Path.home()
+PLAIN = HOME / ".local/share/xm-theme"   # the unpainted files, laid out as in your home; "repo": where it is
+OWN = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state") / "xm-theme"   # your last own colours
+
+
+def colours(theme):
+    """A theme's four colours, "#rrggbb"; ValueError if it isn't one."""
+    found = theme.lower().split()
+    if len(found) == 1 and found[0] in THEMES:
+        return ["#" + c for c in THEMES[found[0]].split()]
+    if len(found) != 4 or not all(re.fullmatch("#[0-9a-f]{6}", c) for c in found):
+        raise ValueError(f"{theme} isn't purple, blue, green, red or four colours like #453a62")
+    return found
+
+
+def name_of(four):
+    """Its name, or None for colours of your own."""
+    return next((n for n in THEMES if colours(n) == list(four)), None)
+
+
+def rgb(colour):
+    return [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
+
+
+def shade(colour, by):
+    return "#%02x%02x%02x" % tuple(round(c * (1 + by) if by < 0 else c + (255 - c) * by) for c in rgb(colour))
+
+
+def paint(text, four):
+    """The purples in text, and their shades, become this theme's."""
+    if name_of(four) == "purple":
+        return text
+    new = dict(zip(THEMES["purple"].split(), four))
+    new.update((old, shade(four[1], by)) for old, by in SHADES.items())
+    # all at once, so that a new colour isn't taken for an old one
+    return re.sub(r"#([0-9a-fA-F]{6})\b", lambda m: new.get(m[1].lower(), m[0]), text)
+
+
+def of_hue(hue):
+    """Four colours of one hue (0-359), as light and as strong as the purples."""
+    return [oklch(light, strong, hue) for light, strong in TONES]
+
+
+def oklch(light, strong, hue):
+    """As "#rrggbb"; weaker where a screen can't show it that strong."""
+    while True:
+        a, b = strong * math.cos(math.radians(hue)), strong * math.sin(math.radians(hue))
+        lms = [(light + x * a + y * b) ** 3 for x, y in
+               ((0.3963377774, 0.2158037573), (-0.1055613458, -0.0638541728), (-0.0894841775, -1.2914855480))]
+        out = [sum(k * v for k, v in zip(row, lms)) for row in
+               ((4.0767416621, -3.3077115913, 0.2309699292), (-1.2684380046, 2.6097574011, -0.3413193965),
+                (-0.0041960863, -0.7034186147, 1.7076147010))]
+        if strong <= 0 or all(-0.0005 <= c <= 1.0005 for c in out):
+            break
+        strong -= 0.004
+    out = [min(max(c, 0), 1) for c in out]
+    return "#%02x%02x%02x" % tuple(round(255 * (12.92 * c if c <= 0.0031308 else 1.055 * c ** (1 / 2.4) - 0.055))
+                                   for c in out)
+
+
+def hue_of(colour):
+    """0-359: the other way round, for the panel's slider."""
+    r, g, b = [c / 255 / 12.92 if c <= 10 else ((c / 255 + 0.055) / 1.055) ** 2.4 for c in rgb(colour)]
+    long = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
+    middle = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
+    short = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
+    return round(math.degrees(math.atan2(0.0259040371 * long + 0.7827717662 * middle - 0.8086757660 * short,
+                                         1.9779984951 * long - 2.4285922050 * middle + 0.4505937099 * short))) % 360
+
+
+def now():
+    """The four colours the desktop has: those in the installed xmonad.hs."""
+    try:
+        text = (HOME / ".config/xmonad/xmonad.hs").read_text()
+        return [re.search(rf'^{c}\s*= "(#[0-9a-f]{{6}})"', text, re.M)[1]
+                for c in ("cPurpleDark", "cPurple", "cPurpleLight", "cFocus")]
+    except (OSError, TypeError):
+        return colours("purple")
+
+
+def own():
+    """The colours of your own you had last, or None."""
+    try:
+        return colours(OWN.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def write(path, text, like=None):
+    """At once, never half a file; the mode of `like`."""
+    path = Path(os.path.realpath(path))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, new = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.chmod(new, (like or path).stat().st_mode & 0o777 if (like or path).exists() else 0o644)
+    os.replace(new, path)
+
+
+def paint_all(four):
+    """Every installed file that has colours; says which changed."""
+    changed = []
+    for plain in sorted(p for p in PLAIN.rglob("*") if p.is_file() and p != PLAIN / "repo"):
+        to, text = HOME / plain.relative_to(PLAIN), paint(plain.read_text(), four)
+        if not to.exists() or to.read_text() != text:
+            write(to, text, like=plain)
+            changed.append(to)
+    return changed
+
+
+def keep(four):
+    """THEME in the repo's config/settings: install.sh paints by it."""
+    theme = name_of(four) or '"%s"' % " ".join(four)
+    if theme.startswith('"'):
+        write(OWN, " ".join(four) + "\n")
+    try:
+        settings = Path((PLAIN / "repo").read_text().rstrip("\n")) / "config/settings"
+        text = settings.read_text()
+        new, found = re.subn(r"""^THEME=("[^"\n]*"|'[^'\n]*'|\S*)""", lambda _m: "THEME=" + theme, text, flags=re.M)
+        write(settings, new if found else text.rstrip("\n") + f"\nTHEME={theme}\n")
+    except OSError as e:   # the repo was moved or deleted
+        print(f"xm-theme: not kept for the next ./install.sh: {e}", file=sys.stderr)
+
+
+def notify(*args):
+    subprocess.run(["xm-notify", *args], check=False)
+
+
+def change(theme):
+    four = colours(theme)
+    if not (PLAIN / ".config/xmonad/xmonad.hs").exists():
+        notify("-u", "critical", "theme", "\U000F03D8  No theme set", "Run ./install.sh --no-apt first")
+        return 1
+    run = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp"))
+    with open(run / "xm-theme.lock", "w") as lock:   # one after the other
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        before = now()
+        if paint_all(four):
+            if subprocess.run(["xmonad", "--recompile"], check=False).returncode:
+                paint_all(before)
+                notify("-u", "critical", "theme", "\U000F03D8  Theme not changed",
+                       "xmonad didn't build: run xmonad --recompile in a terminal")
+                return 1
+            subprocess.run(["dunstctl", "reload"], stdout=subprocess.DEVNULL, check=False)
+            subprocess.run(["xmonad", "--restart"], check=False)
+        keep(four)
+        notify("theme", "\U000F03D8  Theme", (name_of(four) or "your own colours").capitalize())
+    return 0
+
+
+def main(args):
+    if not args:
+        print(name_of(now()) or " ".join(now()))
+    elif args[0] == "set" and len(args) > 1:
+        return change(" ".join(args[1:]))
+    elif args[0] == "colours" and len(args) == 2:      # for install.sh
+        print(*colours(args[1]))
+    elif args[0] == "install" and len(args) == 3:      # ... THEME DIR, its files and where they go on stdin
+        for path, place in (line.rstrip("\n").split("\t") for line in sys.stdin):
+            text = Path(path).read_text()
+            if paint(text, ["#000000"] * 4) != text:   # it has colours: the copy to paint from
+                write(Path(args[2]) / place, text, like=Path(path))
+                painted = paint(text, colours(args[1]))
+                if painted != text:
+                    write(Path(path), painted)
+    else:
+        sys.exit("usage: xm-theme [set purple|blue|green|red|'#rrggbb #rrggbb #rrggbb #rrggbb']")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except ValueError as err:
+        sys.exit(f"xm-theme: {err}")

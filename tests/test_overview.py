@@ -14,7 +14,7 @@ from test_xmonad import XmonadCase
 from xmtest import BIN, SCREEN, Window, wait_for
 
 RED, GREEN, BLUE = (0xAA, 0x33, 0x33), (0x33, 0xAA, 0x33), (0x33, 0x33, 0xAA)
-FOCUS = (199, 120, 222)   # the picked one's frame, as cairo rounds it
+FOCUS = (198, 120, 221)   # the picked one's frame: #c678dd
 
 
 def script():

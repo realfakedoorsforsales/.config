@@ -1,0 +1,420 @@
+#!/usr/bin/python3
+"""The theme's panel: which colours the desktop has, in a centred see-through
+window like the night light's. Alt+Ctrl+T opens it.
+
+    1-5, up / down   pick a theme; 5 is your own colour
+    left / right     your own colour; the mouse works too (drag, click, wheel)
+    Enter            use it: xmonad restarts with it (~3 s, windows stay)
+    Escape           leave it as it was; so does Alt+Ctrl+T again
+
+The panel itself shows each choice at once; the desktop changes with Enter.
+xm-theme has the themes and does the work; this only draws and asks.
+"""
+import ctypes
+import fcntl
+import importlib.machinery
+import importlib.util
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+NAME = "xm-theme-panel"                                   # lock and WM_CLASS
+HELD = [("t",), ("Alt_L", "Alt_R"), ("Control_L", "Control_R")]   # Alt+Ctrl+T
+
+# --- toggle: the same in xm-keys-hold, xm-netwatch, xm-nightlight-panel and xm-theme-panel (test_static checks) ---
+# A window that one press opens and the next press closes. xmonad starts it
+# with --key while it isn't open; while it is, xmonad marks it _XM_TOGGLE
+# instead of starting it again. X repeats a held key ~25 times a second, so
+# a press while the keys are still down from the one that opened it is a
+# repeat and changes nothing. The press that closes it takes the window away
+# at once, but the process stays until the keys come up, and LINGER_MS
+# after: its repeats find the lock taken and can't open it again. (Gone as
+# the keys came up, a repeat from just before, still starting, found the
+# lock free and opened a new window.) A start while one is open (a click
+# on the bar, or a key repeat before the window showed) passes its press on
+# through the lock and quits before GTK loads.
+POLL_MS = 40
+LINGER_MS = 400    # closed: the lock is kept this long after the keys come up
+FADE_MS = 200      # closing: the window fades out (picom fades the blur behind with it)
+FADE_TOP = 0.89    # from here: 0.90-0.99 is frost.glsl's frost band
+KEY = "--key" in sys.argv[1:]   # started by xmonad's key, not by a click
+# Until Toggle's handlers exist (GTK takes ~0.2 s to load), a press passed on
+# by a later start is a repeat of the one starting this one: ignored. By
+# default the signal killed the window still loading.
+signal.signal(signal.SIGUSR1, signal.SIG_IGN)
+signal.signal(signal.SIGUSR2, signal.SIG_IGN)
+
+
+def take_lock():
+    """One window of NAME at a time; a later start passes its press to it
+    (SIGUSR2 for a key press, SIGUSR1 for anything else) and quits."""
+    lock = open(os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), NAME + ".lock"), "a+")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.seek(0)
+        try:
+            os.kill(int(lock.read()), signal.SIGUSR2 if KEY else signal.SIGUSR1)
+        except (ValueError, OSError):
+            pass
+        sys.exit(0)
+    lock.truncate(0)
+    lock.write(str(os.getpid()))
+    lock.flush()
+    return lock
+
+
+# physical key state through libX11: no GTK needed
+x11 = ctypes.cdll.LoadLibrary("libX11.so.6")
+x11.XOpenDisplay.restype = ctypes.c_void_p
+x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+x11.XKeysymToKeycode.restype = ctypes.c_ubyte
+x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+keymap = ctypes.create_string_buffer(32)
+KEYSYMS = {"slash": 0x2F, "t": 0x74, "z": 0x7A, "Alt_L": 0xFFE9, "Alt_R": 0xFFEA,   # Right Alt is a plain Alt here
+           "Control_L": 0xFFE3, "Control_R": 0xFFE4}
+dpy = code = None
+
+
+def still_held():
+    """Every group of HELD has a key down."""
+    global dpy, code
+    if dpy is None:
+        dpy = x11.XOpenDisplay(None)
+        if not dpy:
+            sys.exit(f"{NAME}: cannot open the X display")
+        code = {name: x11.XKeysymToKeycode(dpy, sym) for name, sym in KEYSYMS.items()}
+    x11.XQueryKeymap(dpy, keymap)
+    down = lambda n: code[n] and keymap.raw[code[n] // 8] & (1 << (code[n] % 8))
+    return all(any(down(n) for n in group) for group in HELD)
+
+
+class Toggle:
+    """Closes win on Escape, on a press passed on by a later start, or on
+    xmonad's _XM_TOGGLE mark; then Gtk.main() returns."""
+
+    def __init__(self, win):
+        self.win, self.armed, self.closing, self.quitting = win, not KEY, False, False
+        win.add_events(Gdk.EventMask.PROPERTY_CHANGE_MASK)
+        win.connect("property-notify-event", self.marked)
+        win.connect("key-press-event", lambda _w, e: e.keyval == Gdk.KEY_Escape and self.quit())
+        win.connect("destroy", lambda _w: self.closing or self.quit())
+        win.connect("delete-event", lambda *_: self.quit() or True)   # Alt+Shift+C: fades out too
+        try:                          # GLib.unix_signal_add before GLib 2.88
+            gi.require_version("GLibUnix", "2.0")
+            from gi.repository import GLibUnix
+            on_signal = GLibUnix.signal_add
+        except (ImportError, ValueError):
+            on_signal = GLib.unix_signal_add
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR1, self.passed, False)
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGUSR2, self.passed, True)
+        on_signal(GLib.PRIORITY_DEFAULT, signal.SIGTERM, self.quit)
+        if KEY:
+            GLib.timeout_add(POLL_MS, self.poll)   # until the opening keys come up
+
+    def marked(self, _w, e):
+        if e.atom.name() == "_XM_TOGGLE":
+            self.press(True)
+        elif e.atom.name() == "_XM_BROUGHT":   # brought from another workspace
+            self.disarm()
+        return False
+
+    def disarm(self):
+        """The keys that brought it are held: their repeats aren't a new press
+        (the first one closed it again) until they come up."""
+        if not self.closing:
+            self.armed = False
+            GLib.timeout_add(POLL_MS, self.poll)
+
+    def passed(self, key):
+        self.press(key)
+        return True
+
+    def press(self, key):
+        if self.closing:
+            return
+        if not key:
+            self.quit()
+        elif self.armed:              # a new press, not a repeat: close
+            self.closing = True
+            self.fade_out(self.gone)
+
+    def gone(self):
+        self.win.destroy()
+        GLib.timeout_add(POLL_MS, self.poll)   # then wait for the keys to come up
+
+    def fade_out(self, then):
+        """Glass out, the way xm-loading fades it in: opacity from FADE_TOP to
+        0 in even steps, then `then`. (A puff after it went showed the
+        desktop sharp for a frame between two dark panes: a blink.)"""
+        start = time.monotonic()
+
+        def step():
+            t = (time.monotonic() - start) * 1000 / FADE_MS
+            if t >= 1:
+                then()
+                return False
+            self.win.get_window().set_opacity(FADE_TOP * (1 - t))
+            return True
+        self.win.get_window().set_opacity(FADE_TOP)   # the X window: GTK's own sets no property
+        GLib.timeout_add(16, step)
+
+    def poll(self):
+        if still_held():
+            return True
+        if self.closing:   # a repeat from just before may still be starting
+            GLib.timeout_add(LINGER_MS, self.quit)
+        self.armed = True
+        return False
+
+    def quit(self, *_):
+        if not self.quitting:
+            self.quitting = self.closing = True
+            if self.win.get_window() is not None and self.win.get_visible():
+                self.fade_out(Gtk.main_quit)
+            else:
+                Gtk.main_quit()
+        return False
+
+
+def glass(win):
+    """A see-through window: its CSS background is translucent, and picom
+    blurs what lies behind it (picom.conf: blur-background-exclude)."""
+    visual = win.get_screen().get_rgba_visual()
+    if visual:
+        win.set_visual(visual)
+# --- end of toggle -----------------------------------------------------------
+
+
+def load_theme():
+    """xm-theme, the script next to this one, as a module."""
+    sys.dont_write_bytecode = True   # no __pycache__ among your scripts
+    loader = importlib.machinery.SourceFileLoader("xm_theme", str(Path(__file__).resolve().parent / "xm-theme"))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("xm_theme", loader))
+    loader.exec_module(mod)
+    return mod
+
+
+# --- the choice (no GTK) -----------------------------------------------------
+HUE_STEP = 5   # degrees
+
+
+class Choice:
+    """The theme the panel shows: a ready-made one, or your own four colours."""
+
+    def __init__(self, themes, now, own):
+        self.themes = themes
+        self.names = [*themes.THEMES, "own"]
+        self.own = own or themes.of_hue(180)   # none yet: one no theme has
+        self.name = themes.name_of(now)
+        if self.name is None:
+            self.name, self.own = "own", now
+
+    def colours(self, name=None):
+        name = name or self.name
+        return self.own if name == "own" else self.themes.colours(name)
+
+    def hue(self):
+        """The focused border's: the colour one sees most."""
+        return self.themes.hue_of(self.colours()[3])
+
+    def pick(self, name):
+        self.name = name
+
+    def step(self, n):
+        self.pick(self.names[max(0, min(self.names.index(self.name) + n, len(self.names) - 1))])
+
+    def set_hue(self, hue):
+        self.name, self.own = "own", self.themes.of_hue(hue % 360)
+# --- end of the choice -------------------------------------------------------
+
+
+if __name__ == "__main__":
+    lock = take_lock()
+
+import gi  # noqa: E402  (after the lock: GTK takes ~0.2 s to load)
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk, Gdk  # noqa: E402
+
+GLib.set_prgname(NAME)   # WM_CLASS: xmonad centres and floats it, picom blurs behind it
+
+# The colours are names here, not the purples: the panel shows any theme.
+CSS = """
+window  { background: rgba(0, 0, 0, 0.65); border: 2px solid @frame; }   /* glass: picom blurs behind */
+label   { font-family: "JetBrainsMono Nerd Font"; }
+.title  { color: @heading; font-size: 11pt; font-weight: bold; }
+.desc   { color: #cccccc; font-size: 11pt; }
+.or     { color: @hint; font-size: 9pt; }
+.pick.chosen { background: rgba(255, 255, 255, 0.15); }   /* no theme's colour: its samples stay visible */
+.pick.chosen label { color: #ffffff; }
+.pick.chosen .cap  { border-color: @light; }
+.cap {
+  color: #ffffff; font-size: 10pt; font-weight: bold;
+  min-width: 16px; padding: 2px 7px;
+  background-image: linear-gradient(to bottom, @top, @bottom);
+  border: 1px solid @frame; border-bottom: 3px solid @edge;
+  border-radius: 5px;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.6), inset 0 1px rgba(255, 255, 255, 0.15);
+}
+scale { padding: 6px 8px; min-height: 14px; }
+scale trough { min-height: 6px; background-image: linear-gradient(to right, RAINBOW); border: none; border-radius: 3px; }
+scale highlight { background: none; border: none; }
+scale slider {
+  min-width: 14px; min-height: 14px; margin: -5px; border-radius: 8px;
+  background: #ffffff; border: none; box-shadow: none;
+}
+"""
+
+
+def css(themes, four):
+    names = {"frame": four[1], "heading": four[2]}
+    for name, purple in (("top", "3d3354"), ("edge", "2e2645"), ("bottom", "221c31"), ("hint", "7a6aa8"),
+                         ("light", "8f7fc0")):
+        names[name] = themes.paint("#" + purple, four)
+    rainbow = ", ".join(themes.of_hue(h)[3] for h in range(0, 361, 30))
+    return ("".join(f"@define-color {n} {c};\n" for n, c in names.items()) + CSS.replace("RAINBOW", rainbow)).encode()
+
+
+def label(text, cls, chars=0, xalign=0.0):
+    """chars: a fixed width, so nothing moves as its text changes."""
+    w = Gtk.Label(label=text, xalign=xalign)
+    w.get_style_context().add_class(cls)
+    if chars:
+        w.set_width_chars(chars)
+        w.set_max_width_chars(chars)
+    w.set_valign(Gtk.Align.CENTER)
+    return w
+
+
+def clickable(child, *classes, click):
+    box = Gtk.EventBox()
+    for c in classes:
+        box.get_style_context().add_class(c)
+    if classes:   # an EventBox has no padding of its own
+        child.set_margin_start(8)
+        child.set_margin_end(8)
+        child.set_margin_top(4)
+        child.set_margin_bottom(4)
+    box.add(child)
+    box.connect("button-press-event", lambda _w, e: e.type == Gdk.EventType.BUTTON_PRESS
+                and e.button == 1 and (click() or True))
+    return box
+
+
+class Panel:
+    def __init__(self):
+        self.themes = load_theme()
+        self.now = self.themes.now()
+        self.choice = Choice(self.themes, self.now, self.themes.own())
+        self.kept = self.choice.name
+        self.css = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), self.css,
+                                                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        win = Gtk.Window(title="Theme")
+        glass(win)
+        win.set_decorated(False)
+        win.set_resizable(False)
+        win.set_keep_above(True)
+        win.set_position(Gtk.WindowPosition.CENTER)
+        win.add(self.build())
+        self.render()
+        self.toggle = Toggle(win)
+        win.connect("key-press-event", self.key)
+        win.show_all()
+
+    # what it looks like
+    def build(self):
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        for side in ("top", "bottom"):
+            getattr(outer, f"set_margin_{side}")(20)
+        for side in ("start", "end"):
+            getattr(outer, f"set_margin_{side}")(26)
+        title = label("Theme", "title")
+        title.set_margin_start(8)
+        outer.pack_start(title, False, False, 4)
+
+        self.picks, self.swatches = {}, {}
+        themes = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        for i, name in enumerate(self.choice.names, 1):
+            line = Gtk.Box(spacing=14)
+            line.pack_start(label(str(i), "cap", xalign=0.5), False, False, 0)
+            line.pack_start(label("Your own" if name == "own" else name.capitalize(), "desc", 9), False, False, 0)
+            self.swatches[name] = label("", "desc")
+            line.pack_start(self.swatches[name], False, False, 0)
+            line.pack_end(label("now" if name == self.kept else "", "or", 4, 1.0), False, False, 0)
+            self.picks[name] = clickable(line, "pick", click=lambda n=name: self.do(self.choice.pick, n))
+            themes.pack_start(self.picks[name], False, False, 0)
+        outer.pack_start(themes, False, False, 0)
+
+        self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 360 - HUE_STEP, HUE_STEP)
+        self.scale.set_draw_value(False)
+        self.scale.set_can_focus(False)   # the arrow keys are the panel's (key)
+        self.scale.set_margin_top(6)
+        # a drag gives any value: to the nearest step; the wheel, a step a notch
+        self.scale.connect("change-value", lambda _s, _how, v: self.do(
+            self.choice.set_hue, max(0, min(round(v / HUE_STEP) * HUE_STEP, 360 - HUE_STEP))) or True)
+        outer.pack_start(self.scale, False, False, 0)
+
+        foot = Gtk.Box(spacing=16)
+        for cap, text, click in (("Enter", "use it", self.use), ("Esc", "leave it", self.leave)):
+            line = Gtk.Box(spacing=8)
+            line.pack_start(label(cap, "cap"), False, False, 0)
+            line.pack_start(label(text, "desc"), False, False, 0)
+            foot.pack_start(clickable(line, click=click), False, False, 0)
+        foot.pack_end(label("\u2190 \u2192  your own", "or"), False, False, 0)
+        foot.set_margin_top(12)
+        foot.set_margin_start(8)
+        foot.set_margin_end(8)
+        outer.pack_start(foot, False, False, 0)
+        return outer
+
+    def render(self):
+        self.css.load_from_data(css(self.themes, self.choice.colours()))
+        for name, w in self.picks.items():
+            ctx = w.get_style_context()
+            (ctx.add_class if name == self.choice.name else ctx.remove_class)("chosen")
+            self.swatches[name].set_markup("".join(f'<span foreground="{c}">\u2588\u2588\u2588</span>'
+                                                   for c in self.choice.colours(name)))
+        self.scale.set_value(self.choice.hue())
+
+    # what it does
+    def do(self, change, *args):
+        change(*args)
+        self.render()
+
+    def use(self):
+        if self.toggle.closing:
+            return
+        if self.choice.colours() != self.now:   # on its own: this window goes meanwhile
+            subprocess.Popen(["xm-theme", "set", *self.choice.colours()], stdin=subprocess.DEVNULL,
+                             start_new_session=True)
+        self.toggle.quit()
+
+    def leave(self):
+        self.toggle.quit()
+
+    def key(self, _w, e):
+        if self.toggle.closing or e.state & (Gdk.ModifierType.CONTROL_MASK | Gdk.ModifierType.MOD1_MASK
+                                             | Gdk.ModifierType.MOD4_MASK):
+            return False
+        name = (Gdk.keyval_name(e.keyval) or "").removeprefix("KP_")
+        if name in ("Return", "Enter"):
+            self.use()
+        elif name in ("1", "2", "3", "4", "5"):
+            self.do(self.choice.pick, self.choice.names[int(name) - 1])
+        elif name in ("Up", "Down"):
+            self.do(self.choice.step, 1 if name == "Down" else -1)
+        elif name in ("Left", "Right"):   # from the nearest step of the colour shown
+            at = round(self.choice.hue() / HUE_STEP) * HUE_STEP
+            self.do(self.choice.set_hue, at + (HUE_STEP if name == "Right" else -HUE_STEP))
+        else:
+            return False
+        return True
+
+
+if __name__ == "__main__":
+    panel = Panel()
+    Gtk.main()

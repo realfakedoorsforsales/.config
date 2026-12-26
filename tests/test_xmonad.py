@@ -42,10 +42,14 @@ class XmonadCase(unittest.TestCase):
         self.addCleanup(self.sb.cleanup)
         self.x = Xvfb(self.sb)
         self.addCleanup(self.x.stop)
+        self.before_xmonad()
         self.xm = Xmonad(self.x)
         self.addCleanup(self.xm.stop)
         self.addCleanup(self.no_x_errors)
         self.wait_startup()
+
+    def before_xmonad(self):
+        """For what must be in the home when it starts."""
 
     # X errors xmonad logs that are known and do nothing: xmonad-contrib's ewmh
     # at every start (a plain config too), and the border colour xmonad gives
@@ -90,6 +94,24 @@ class XmonadCase(unittest.TestCase):
     def is_fullscreen(self, w):
         i = w.info()
         return i and (i["x"], i["y"], i["width"], i["height"], i["border"]) == (0, 0, *SCREEN, 0)
+
+
+class FirstLogin(XmonadCase):
+    """install.sh's questions leave a mark: the help window opens by itself, once."""
+
+    def before_xmonad(self):
+        mark = self.sb.home / ".local/state/xm-first-login"
+        mark.parent.mkdir(parents=True)
+        mark.touch()
+
+    def test_help_opens_once(self):
+        opened = lambda: [c for c in self.sb.calls() if c.startswith("xm-keys-hold")]
+        wait_for(opened, 6, what="the help window")
+        self.assertRegex(opened()[0], r"^xm-keys-hold \S+/xmonad-keys\.txt$")
+        self.assertFalse((self.sb.home / ".local/state/xm-first-login").exists())
+        self.xm.restart()
+        time.sleep(1.5)
+        self.assertEqual(len(opened()), 1, "again after Alt+Q")
 
 
 class Tiling(XmonadCase):
@@ -615,11 +637,12 @@ def toggled_stub(cls):
 
 
 class ToggledWindows(XmonadCase):
-    """Alt+/ (help window), Alt+Ctrl+/ (net panel) and Alt+Ctrl+Z (night
-    light): one press opens, the next closes. The window closes itself when xmonad marks it _XM_TOGGLE;
+    """Alt+/ (help window), Alt+Ctrl+/ (net panel), Alt+Ctrl+Z (night
+    light) and Alt+Ctrl+T (theme): one press opens, the next closes. The window closes itself when xmonad marks it _XM_TOGGLE;
     test_perf.ToggledWindows runs the real ones."""
     KEYS = [("alt+slash", "xm-keys-hold", "xm-keys"), ("ctrl+alt+slash", "xm-netwatch", "xm-netwatch"),
-            ("ctrl+alt+z", "xm-nightlight-panel", "xm-nightlight-panel")]
+            ("ctrl+alt+z", "xm-nightlight-panel", "xm-nightlight-panel"),
+            ("ctrl+alt+t", "xm-theme-panel", "xm-theme-panel")]
 
     def open(self, xkey, prog, cls):
         self.sb.stub(prog, toggled_stub(cls))
@@ -1051,7 +1074,7 @@ class FrostedPlaceholder(XmonadCase):
         """The help window and the net panel are see-through: no light frost,
         but no empty bordered frame either while GTK starts."""
         self.start_watcher()
-        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel"):
+        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel"):
             with self.subTest(cls=cls):
                 start = time.monotonic()
                 w = self.window(cls=cls, paint_delay=800)
@@ -1388,7 +1411,7 @@ class ClosePuff(XmonadCase):
     def test_the_help_window_and_net_panel_do_not_puff(self):
         """They fade themselves out (their toggle part): a dark window, a
         frame of sharp desktop, then a puff was a blink."""
-        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel"):
+        for cls in ("xm-keys", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel"):
             with self.subTest(cls=cls):
                 w = self.window(cls=cls)
                 self.assertFalse(self.saw_puff(lambda: w.close(hide_first=True)))

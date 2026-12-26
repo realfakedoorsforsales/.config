@@ -1,21 +1,29 @@
-# Light xmonad + xmobar setup
+# frostmonad
+
+**A light, frosted-glass XMonad desktop for Ubuntu.**
 
 ![The empty desktop: a photo of a red tree under a grey sky, the bar along the bottom](docs/first-screen.jpg)
 
 A tiling desktop that stays out of the way: xmonad arranges the windows, xmobar is
 the bar, dunst shows a pop-up for every change, and a handful of small `xm-*`
-scripts do the rest.
+scripts do the rest. New windows open through frosted glass.
 
-It is one person's setup, made for one laptop and shared as it is: use it whole, or
-borrow what you like ([BSD-3-Clause](LICENSE)).
+![A short film: the Haskell logo drawn at login, three terminals tiling, the workspaces in small, the help window](docs/tour.gif)
+
+<sub>Filmed on a virtual screen, which can't draw the frost and the blur.</sub>
+
+It began as one person's setup for one laptop: use it whole, or borrow what you like
+([BSD-3-Clause](LICENSE)).
 
 | | |
 |---|---|
 | **Runs on** | Ubuntu 26.04 Desktop, X11 (the installer stops on another release; it counts on what Ubuntu's desktop brings: GDM, NetworkManager, BlueZ, PipeWire) |
-| **Screen** | 1920×1080 or larger: on a smaller one the help window and the right end of the bar (the clock) are cut off |
+| **Screen** | from 1280×800; below 1850 px wide the bar leaves out the address, the Wi-Fi's name and more, and the help window shrinks to fit |
 | **Used daily on** | Asus Zenbook UM535QE, AMD + NVIDIA graphics (PRIME on-demand) |
 | **Installed, used and removed again on** | a clean Ubuntu 26.04 in QEMU (no frost or blur in a virtual machine) |
 | **Not tried on real hardware** | Intel or NVIDIA alone, desktop computers, other laptops' Fn keys |
+| **Keyboard** | the shortcuts are laid out for US and UK keyboards: where ``[ ] ; ' / ` `` need Shift or AltGr (German, French…) some are awkward; they are all in `xmonad.hs` |
+| **Not Wayland** | xmonad needs X11. Ubuntu's own session no longer uses it, but still packages it; should Ubuntu drop X11, this ends there |
 
 [Install](#install) · [Keys](#keys) · [Bar](#bar) · [Windows](#windows) ·
 [Bash history](#bash-history) · [Scripts](#scripts) · [Tests](#tests) · [First session](#first-session-checks)
@@ -25,38 +33,55 @@ changed is in [`CHANGELOG.md`](CHANGELOG.md).
 
 ## Install
 
+Paste this into a terminal:
+
 ```bash
-git clone https://github.com/realfakedoorsforsales/.config.git ~/xmonad-setup
+wget -qO- https://raw.githubusercontent.com/realfakedoorsforsales/frostmonad/main/get.sh | sh
+```
+
+It gets the latest release into `~/frostmonad` and asks a few questions: keyboard layouts,
+where you are, browser, colours, optional parts, the icon font, and whether to log in to this
+desktop from now on. Each has its answer ready, so Enter is enough. Then it lists what it
+will do and asks once more; until then nothing is changed but `git` (if it was missing) and that
+folder. At the end, log out and in again:
+the help window opens by itself the first time.
+
+<details>
+<summary><b>The same by hand</b>, without running a script from the internet</summary>
+
+```bash
+sudo apt install git
 ```
 
 ```bash
-cd ~/xmonad-setup && cp config/settings.example config/settings
+git clone https://github.com/realfakedoorsforsales/frostmonad.git ~/frostmonad
 ```
-
-Put your own choices in `config/settings` (keyboard layouts, where you are, which programs
-Super+letter starts); left as it is, layouts and place come from your system. Then:
 
 ```bash
-./install.sh
+~/frostmonad/install.sh
 ```
 
-It installs the packages, copies everything into place and builds xmonad; it asks for your
-password for the packages and a few files in `/etc`. Log out, click the gear on the login
-screen, pick **XMonad**. Ubuntu's own session stays there beside it.
+</details>
+
+Ubuntu's own session stays beside it, behind the gear on the login screen.
 
 - **Your own files are kept.** Whatever it replaces is moved to `NAME.bak-DATE` first.
-- **The font is yours to get:** the icons need *JetBrainsMono Nerd Font*. The installer says
-  so if it's missing, and where to find it.
+- **Your answers** are in `config/settings`, a short file with comments. Change it and run
+  `./install.sh` again, or have the questions again with `./install.sh --setup`. Colours are
+  easier to pick with Alt+Ctrl+T.
+- **The icon font** (*JetBrainsMono Nerd Font*, 6 MB) comes from its own GitHub releases and is
+  checked against a known checksum. Later: `./install.sh --font`.
 - **Five photos** by [Wolfgang Hasselmann](https://unsplash.com/@wolfgang_hasselmann) go into
   `~/Pictures/Wallpapers`; Super+S picks one, Super+] shows the next. Put your own beside them;
   one you delete stays deleted.
 - **It adds** you to the group `video` (brightness keys without sudo) and one line to `~/.bashrc`
   ([bash history](#bash-history)).
+- **To update,** paste the first command again.
 
 ### Optional parts
 
-These change the system beyond this desktop, so a plain install leaves them out. Name them in
-`EXTRAS` in `config/settings`, or add the option once:
+These change the system beyond this desktop. The questions offer the ones your computer has a
+use for, and Enter leaves them out. They are `EXTRAS` in `config/settings`, or an option:
 
 | Option | Does |
 |---|---|
@@ -124,10 +149,11 @@ config/                    other programs' settings (-> ~/.config, ~)
     sbin/  sudoers.d/      optional: the net panel's root half (-> /usr/local/sbin), allowed without a password
     dracut/                optional: amdgpu from boot on; the keyboard light on at the disk password
     gdm/                   optional: the login screen: blurred wallpaper, ink-splash Ubuntu logo, the desktop's accent, 24 h clock
-tests/                     tests/run, and shoot_help.py and shoot_desktop.py (draw the pictures in docs/)
+tests/                     tests/run, and shoot_*.py (draw the pictures and the film in docs/)
 hooks/pre-push             runs the tests before every push
-.github/                   a tag vX.Y.Z pushed becomes a GitHub release
-install.sh                 apt packages + copy + recompile; --check, --uninstall
+.github/                   on GitHub: tests for every push and pull request; a tag vX.Y.Z becomes a release
+get.sh                     the one command: gets the latest release, starts install.sh
+install.sh                 the questions, apt packages + copy + recompile; --check, --uninstall
 ```
 
 </details>
@@ -157,6 +183,11 @@ DNS lookups as they happen, and the ports open to the outside.
   ← → change it, or use the mouse. The hours are sunset to sunrise, all day, or set
   times. The screen shows each colour at once, also by day; Enter keeps it (and turns
   night light on), Escape puts back what was there. Alt+Shift+Z turns it on or off.
+- **Alt+Ctrl+T** opens the theme panel: 1-4 pick purple, blue, green or red, 5 or ← → a
+  colour of your own. The panel shows each one at once; Enter gives it to the borders, bar,
+  pop-ups, our windows and newly opened terminals (xmonad restarts, ~3 s, your windows stay),
+  Escape leaves it. It is kept as `THEME` in `config/settings`, where you can also write four
+  colours by hand.
 - **Alt+Shift+A** keeps the screen awake: no dimming or locking until you press it again
   or the session ends (Alt+L still locks).
 - **Alt+L** locks the screen. When xss-lock is running it asks logind to lock and
@@ -241,6 +272,9 @@ python3 tests/shoot_help.py
   A headset that reports its battery warns at 15% and 5% too.
 - **Monitors:** plug one in and it goes right of the laptop's screen, pull it out and the
   laptop's comes back, unless a saved profile (Alt+Shift+D) says otherwise.
+- **On a small screen** it leaves out, so that the clock stays in view: below 1850 px the IP
+  address and the Wi-Fi's name (the icon stays), below 1550 px also the graphics card,
+  temperature, a headset's battery and the month, below 1450 px the network speeds.
 - Every field keeps its width (the IP, Wi-Fi name and headset battery are padded),
   so nothing shifts when a value changes.
 
@@ -271,7 +305,7 @@ python3 tests/shoot_help.py
   from its log: a new one opens empty once, and is held from then on. A browser's private window
   (LibreWolf, Firefox) is empty and stays so: the usual short frost, no logo, and nothing in the log.
   Experimental, off: the logo over every program as it starts (`SIGN_ALL` in `xm-loading`).
-  The help window, the net panel, the night light and the workspaces are glass (see-through, blurred behind), so no frost:
+  The help window, the net panel, the night light, the theme and the workspaces are glass (see-through, blurred behind), so no frost:
   they stay hidden until GTK has drawn them, then fade in (0.2 s), blur and all.
 - Menus and tooltips that draw their own rounded shadow (the Claude app's) get none from
   picom, which drew a second, square border around them; opaque menus keep it.
@@ -279,7 +313,7 @@ python3 tests/shoot_help.py
 - Closing a window: a frost puff where it was, blurring what is there and fading out
   (0.25 s); then the other windows move in. The bar and tray (Alt+B) close with
   a puff the same way, and open with that puff played backwards (0.25 s), once they
-  have drawn, then fade in over it (0.3 s). The help window, the net panel and the night light fade
+  have drawn, then fade in over it (0.3 s). The help window, the net panel, the night light and the theme fade
   out instead (0.2 s), blur and all. Switching workspaces has no frost or puff: the
   windows of the workspace you come to grow from 96% to full size (0.15 s).
   Changing or resetting the layout (Alt+Space, Alt+Shift+Space) zooms the same way:
@@ -356,6 +390,7 @@ soon as it's done, with its time, and nothing is ever cut.
 | `xm-power` | power profile icon in the bar; click switches; plugging the charger in picks balanced, out power saver, also when that happened while the laptop was off (one pop-up; Alt+Shift+P overrides until the next plug change) |
 | `xm-gpu` | AMD load, NVIDIA state; never opens the NVIDIA card (polling `nvidia-smi` kept it awake all session) |
 | `xm-nightlight`, `xm-nightlight-panel` | gammastep: 2700 K from sunset to sunrise (where `LOCATION` in `config/settings` says) until a profile is kept in the panel (Alt+Ctrl+Z; same look and toggle as the help window); the profile and on/off survive logins (`~/.local/state/xm-nightlight*`) |
+| `xm-theme`, `xm-theme-panel` | the colours: `xm-theme set blue` or the panel (Alt+Ctrl+T) paints the installed files from the unpainted copies in `~/.local/share/xm-theme`, builds and restarts xmonad, and keeps `THEME` in `config/settings`; `install.sh` paints with it too |
 | `xm-charge` | battery charge limit 80% / 100%; restored at login |
 | `xm-temp` | CPU temperature (yellow from 70 °C, red from 85 °C) |
 | `xm-display` | monitor layouts via xrandr, profiles via autorandr; `xm-display plugged` (run by `xm-xwatch` when X reports a monitor): extends to a new one, back to the laptop's screen without it; nothing when the same ones are there |
@@ -389,6 +424,10 @@ replaced by a stub that only records what would have run.
   tests the commit being pushed in a temporary checkout and stops the push if a
   test fails. Skip it once with `git push --no-verify`.
 
+- On GitHub every push to `main` and every pull request runs them on a bare Ubuntu 26.04
+  (`.github/workflows/tests.yml`), without the ones that time things
+  (`XM_TEST_TIMING=0 tests/run`): its machines are slow and shared.
+
 <details>
 <summary><b>What each file checks</b></summary>
 
@@ -397,13 +436,13 @@ replaced by a stub that only records what would have run.
 | `test_static.py` | shellcheck and pyflakes, every key xmonad really grabs (no leftover built-in keys like Alt+H), no key bound twice or doing the same as another, every key's program installed, the removed keys staying removed, the README's help-window picture showing the keys `xmonad.hs` has now, the help window drawing every key as keycaps (pairs on one line, balanced columns), the net panel (what the root half streams turned into its rows, the same toggle code in both windows, both on glass, the root half installed root-owned and allowed alone, refusing arguments), the login screen's GDM file and its folder, settings you chose (picom, bar/tray match, the layout next to the clock, Terminator light and every colour readable on it, Claude pop-ups 30 s, a click on a pop-up doing its action, volume / mic / bell / power profile on the bar from root window properties, not timers) |
 | `test_xmonad.py` | your `xmonad.hs` in Xvfb: gaps and borders, layouts, resize and workspace keys (never onto the drop-down terminal's hidden workspace), a program asking for fullscreen before it opens, the help window brought over by a held key staying (the real one) or from the other monitor staying visible, Alt+Tab through the windows, Alt+A to the latest pop-up's program (on another workspace, newest first, by class or desktop entry, started again when closed to the tray, a pop-up when there is none), Alt+/ and Alt+Ctrl+/ starting one window however long they're held, the next press marking it to close, one on another workspace brought here (fading in again), both floating in the middle, idle dim (dims with tiled Claude and with music, not during video), every key runs its command, fullscreen hides the bar and the windows behind it (also after Alt+Q and switching workspaces), Alt+Tab shows one over the video and goes back (pop-ups stay above, the mouse alone doesn't swap them), the keyboard back on the focused window once Flameshot closes, and through a real picom the window behind a fullscreen video never flashes, Terminator/Claude tile when they ask for fullscreen, dialogs float, the frosted placeholder (0.3 s at least, until drawn and quiet, also while a program keeps drawing, 2 s at most, then a stepped fade; btop's terminal until btop draws, with the real Terminator too; Claude until its page is there, the real one offline and on a connection that hangs too; LibreWolf and Claude started together, on a weak connection, left for another workspace while they load; a puff where a program closes a window, none on a workspace switch, behind fullscreen or for the help window and net panel (they fade out); programs can't move themselves to a workspace, see-through menus without picom's shadow (opaque ones with it), when hidden, after a crashed watcher; nothing frosted without the watcher; the help window and net panel hidden until drawn, then faded in) |
 | `test_overview.py` | the workspaces overview (the real one): a tap of Super opens it, Super+letter or Super held long doesn't, also with Num Lock on; every workspace pictured as it last looked, hidden ones too; two in the middle, one see-through at each side; arrows, the wheel, Enter, clicks, Escape and Super; the mouse beside it not taking the arrow keys away; the keys still working after a screenshot of it; no pictures without the watcher |
-| `test_glass.py` | the help window, net panel, night light and workspaces, the real ones through a real picom: each appears once and disappears once (no puff after its fade, no frame of it coming back), closed by Escape, Enter or its own key; the net panel also as its first numbers come |
+| `test_glass.py` | the help window, net panel, night light, theme and workspaces, the real ones through a real picom: each appears once and disappears once (no puff after its fade, no frame of it coming back), closed by Escape, Enter or its own key; the net panel also as its first numbers come |
 | `test_sign.py` | the Haskell logo with its GHCi prompt: as wide as the prompt at every size, nothing drawn outside its area, no jump as it loops, lit in turn or drawn, programs' names; through a real picom, over a slow start only, or every program with the experiment on (a dialog only if slow), one each, in the window's middle, finishing its stroke once the frost goes, gone at once with the window or its workspace, under dialogs and pop-ups, clicks passing through, none on a small window or without picom; programs that look loaded before they are: learned from their first start, held till their window shows something or 8 s, a terminal (empty, and stays so) not, nor a browser's private window (the real LibreWolf's too) |
 | `test_wireless.py` | the Wi-Fi and Bluetooth menus (saved, new, open and locked networks, a ":" in a name, failures saying so), the headset's battery warnings, the Wi-Fi password agent on a private D-Bus (asks, cancelled, taken back, enterprise logins refused, NetworkManager restarting) |
 | `test_wallpaper.py` | next / prev order and wrap-round, quick presses, names with quotes, a pop-up for a change (none at login), a deleted wallpaper at login falling back to the first, the crossfade really blends, old wallpapers are freed, a see-through xmobar survives fades (one used to kill it), the lock-screen image (the screen blurred, the wallpaper without one), the login screen's image (made only for a new wallpaper, readable by GDM, after changes and at login) |
 | `test_splash.py` | a process name cut mid-character not stopping the welcome screen's checks, the welcome screen covering the screen, override-redirect, gone after 15 s at most, what it waits for (only what is set up: wallpaper, night light; only programs on its own display); the logo drawn outline first, then filled, with no jump at either end (not on the root picture at login, the prompt typed with it; undrawn, the prompt staying, before log out, reboot or shut down runs); every window closed with its puff before the goodbye screen, slow, stuck and tray programs waited for or told to quit before the power off, nothing closed when it would be refused, xmonad's place-holder left alone; two goodbye screens at once both getting to their action; the goodbye screen reading the screen first, then running the action, staying, a failed action leaving with one pop-up, the screenshot removed; log out closing only this session's programs, then xmonad exiting; its picture staying on the root as the window goes; a window shown later covered at once; the session menu going through it for log out, reboot, shut down only |
 | `test_lock.py` | Alt+L with and without xss-lock, the screenshot taken first and removed after unlocking, pop-ups paused (and do-not-disturb kept after unlocking), screen off 30 s after locking, starting in gb with Caps Lock off, Super+Space and the strip that shows the layout and locks, the sleep lock released before suspend |
-| `test_scripts.py` | `tests/run` itself (a broken test file fails the run), `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script (its skip, and no skip after it changed or when the binary can't start), a pop-up for every key and click that changes something, the night light (what gammastep gets for each profile and hours, the real one reading every set time; the panel, the real one: keys, mouse, preview, every way of closing but Enter putting the old colour back), Alt+Z pressed twice during its fade, the help window and net panel surviving a second start while loading, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the Wi-Fi and Bluetooth caches, volume, mic, bell and power profile put on the bar after every change (and nothing breaking without X), each pop-up's program noted (not our own, the last 20), power profile on charger changes, do not disturb, media pop-ups (the title as dunst escapes it), the Caps Lock pop-up (on and off, none at start), the clipboard put back the moment the program holding it quits (not while another one holds it; a few tries, then none until the next copy), the keyboard layout stack (taps, Super held, a layout set elsewhere), `xm-gestures` (which swipes switch and which way, the swipe grab held in Xvfb, one copy, a pop-up when another program holds it, gone with the X session), `install.sh` into an empty home (every file in place, scripts gone from the repo removed), your settings put into the files (and a mistake in them installing nothing), its sudo half on a fake `/` (the optional parts only when asked for), another system refused, uninstalling leaving the home as it was |
+| `test_scripts.py` | `tests/run` itself (a broken test file fails the run), `xm-ip`, `xm-nvrun` (NVIDIA EGL, no AMD video settings), `xm-claude`, `xm-notify`, the build script (its skip, and no skip after it changed or when the binary can't start), a pop-up for every key and click that changes something, the night light (what gammastep gets for each profile and hours, the real one reading every set time; the panel, the real one: keys, mouse, preview, every way of closing but Enter putting the old colour back), Alt+Z pressed twice during its fade, the help window and net panel surviving a second start while loading, the bar hiding during fullscreen (also when its runs finish out of order), bar fields keeping their width in every state, the Wi-Fi and Bluetooth caches, volume, mic, bell and power profile put on the bar after every change (and nothing breaking without X), each pop-up's program noted (not our own, the last 20), power profile on charger changes, do not disturb, media pop-ups (the title as dunst escapes it), the Caps Lock pop-up (on and off, none at start), the clipboard put back the moment the program holding it quits (not while another one holds it; a few tries, then none until the next copy), the keyboard layout stack (taps, Super held, a layout set elsewhere), `xm-gestures` (which swipes switch and which way, the swipe grab held in Xvfb, one copy, a pop-up when another program holds it, gone with the X session), `install.sh` into an empty home (every file in place, scripts gone from the repo removed), your settings put into the files (and a mistake in them installing nothing), its sudo half on a fake `/` (the optional parts only when asked for), another system refused, uninstalling leaving the home as it was, the questions of a first install (answered on a terminal, "no" at the end changing nothing), the icon font (a wrong checksum refused), every colour following the theme, changing it (any after any other, a failed build leaving the old one) and its panel (keys, mouse), `get.sh` getting the newest release and updating, the bar and help window on small screens |
 | `test_hardware.py` | the scripts that read the hardware, with their programs stubbed and a fake `/sys`: `xm-events` on a fake `/sys` (charger, low and critical battery once each, brightness, keyboard light, Bluetooth devices (asked only when BlueZ signals a connection change) and on/off, the bell following dunst's pause level and restart, the bar's fields put up at start, its D-Bus listeners stopping with it, power profile, CPU heat, the NVIDIA card awake on battery, microphone and volume changed elsewhere, no NVIDIA card, its lock free once stopped), the battery pop-up (on battery, charging, held at the charge limit, no battery, full health), brightness (5% steps, never below 1%), the keyboard light's four positions, the bar's GPU, temperature (yellow from 70 °C, red from 85 °C) and charge-limit fields in every state and one width, the charge limit's toggle (saved, set again at login, a pop-up when it can't), the display menu (each layout's `xrandr`, profiles, a bad profile name, Mirror running postswitch once) and the pop-up after every layout change, screenshots, the USB menu (only USB drives, no icon for an empty card reader, open, mount, eject, a drive still in use), the calendar (weeks from Monday, red weekends, scrolling past the year's end) |
 | `test_workspace_zoom.py` | through a real picom in Xvfb: coming back to a workspace zooms its windows in, a new window doesn't; changing and resetting the layout zoom too, and the mark that asks for it goes after; a fullscreen video grows out of its tile and shrinks back, frosted meanwhile (never see-through, sharp again after), a tile changing size jumps at once, sharp, and any window resized keeps its opacity (hidden or frosted); Alt+Tab's window grows over a fullscreen video and shrinks away, never in the frost band |
 | `test_perf.py` | CPU budgets: the help window and net panel, the real ones (key repeats cheap and ignored, the next press closes without a flash, closing (key, Escape, click) fades them out in even steps below the frost band, a bar click closes the net panel and stops the root half, the open net panel under 4% with a busy fake feed), `xm-events` and `xm-xwatch` under 1% of a core (`xm-xwatch` not waking at all while nothing changes), `xm-loading` idle, the bar scripts' own cost, nothing on the bar polling the NVIDIA card |

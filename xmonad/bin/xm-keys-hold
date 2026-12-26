@@ -10,6 +10,7 @@ loads, so key repeats that start it again cost little.
 import ctypes
 import fcntl
 import os
+import re
 import signal
 import sys
 import time
@@ -17,7 +18,7 @@ import time
 NAME = "xm-keys"                                 # lock and WM_CLASS
 HELD = [("slash",), ("Alt_L", "Alt_R")]          # Alt+/
 
-# --- toggle: the same in xm-keys-hold, xm-netwatch and xm-nightlight-panel (test_static checks) ---
+# --- toggle: the same in xm-keys-hold, xm-netwatch, xm-nightlight-panel and xm-theme-panel (test_static checks) ---
 # A window that one press opens and the next press closes. xmonad starts it
 # with --key while it isn't open; while it is, xmonad marks it _XM_TOGGLE
 # instead of starting it again. X repeats a held key ~25 times a second, so
@@ -67,7 +68,7 @@ x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
 x11.XKeysymToKeycode.restype = ctypes.c_ubyte
 x11.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
 keymap = ctypes.create_string_buffer(32)
-KEYSYMS = {"slash": 0x2F, "z": 0x7A, "Alt_L": 0xFFE9, "Alt_R": 0xFFEA,   # Right Alt is a plain Alt here
+KEYSYMS = {"slash": 0x2F, "t": 0x74, "z": 0x7A, "Alt_L": 0xFFE9, "Alt_R": 0xFFEA,   # Right Alt is a plain Alt here
            "Control_L": 0xFFE3, "Control_R": 0xFFE4}
 dpy = code = None
 
@@ -280,6 +281,18 @@ label   { font-family: "JetBrainsMono Nerd Font"; }
 """
 
 
+SCALE = 1.0   # below 1 on a screen too small for it (fitted)
+
+
+def px(n):
+    return max(1, round(n * SCALE))
+
+
+def scaled_css():
+    """CSS with every size in it by SCALE; the borders stay."""
+    return re.sub(rb"\b(\d+)(pt|px)(?! solid)", lambda m: b"%.1f%s" % (int(m[1]) * SCALE, m[2]), CSS)
+
+
 def label(text, cls):
     w = Gtk.Label(label=text, xalign=0)
     w.get_style_context().add_class(cls)
@@ -295,7 +308,7 @@ def cap(text):
 
 
 def keys_box(alts):
-    box = Gtk.Box(spacing=4)
+    box = Gtk.Box(spacing=px(4))
     common, rest = shared(alts)
     for c in common:
         box.pack_start(cap(c), False, False, 0)
@@ -305,18 +318,18 @@ def keys_box(alts):
         for c in alt:
             box.pack_start(cap(c), False, False, 0)
     box.set_valign(Gtk.Align.CENTER)
-    box.set_size_request(-1, ROW_PX)   # icon keys are taller: every row the same
+    box.set_size_request(-1, px(ROW_PX))   # icon keys are taller: every row the same
     return box
 
 
 def column(secs):
     """One grid per column: keys left, descriptions all starting at one line."""
-    grid = Gtk.Grid(column_spacing=18, row_spacing=7)
+    grid = Gtk.Grid(column_spacing=px(18), row_spacing=px(7))
     grid.set_valign(Gtk.Align.START)
     row = 0
     for title, rows in secs:
         if row:
-            grid.attach(Gtk.Box(height_request=8), 0, row, 2, 1)
+            grid.attach(Gtk.Box(height_request=px(8)), 0, row, 2, 1)
             row += 1
         grid.attach(label(title, "title"), 0, row, 2, 1)
         row += 1
@@ -327,10 +340,41 @@ def column(secs):
     return grid
 
 
+def content(text):
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=px(48))
+    box.set_margin_top(px(22)); box.set_margin_bottom(px(22))
+    box.set_margin_start(px(28)); box.set_margin_end(px(28))
+    for col in columns(sections(text)):
+        box.pack_start(column(col), False, False, 0)
+    box.show_all()
+    return box
+
+
+def fitted(win, css, text):
+    """Fills win, smaller where the monitor the mouse is on is too small for
+    it (it was cut off below 1600 x 850)."""
+    global SCALE
+    display = Gdk.Display.get_default()
+    _screen, x, y = display.get_default_seat().get_pointer().get_position()
+    room = display.get_monitor_at_point(x, y).get_geometry()
+    for _ in range(4):   # sizes are rounded: the first guess can be a little off
+        css.load_from_data(scaled_css())
+        box = content(text)
+        win.add(box)
+        size = win.get_preferred_size()[1]
+        fit = min((room.width - 16) / size.width, (room.height - 16) / size.height)
+        if fit >= 1 or SCALE < 0.5:
+            return
+        win.remove(box)
+        SCALE *= fit * 0.99
+    css.load_from_data(scaled_css())
+    win.add(content(text))
+
+
 def main():
     args = [a for a in sys.argv[1:] if a != "--key"]
     text = open(args[0]).read() if args else ">> No cheat sheet"
-    css = Gtk.CssProvider(); css.load_from_data(CSS)
+    css = Gtk.CssProvider()
     Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), css,
                                              Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
     win = Gtk.Window(title="xmonad keys")
@@ -338,12 +382,7 @@ def main():
     win.set_decorated(False)
     win.set_keep_above(True)
     win.set_position(Gtk.WindowPosition.CENTER)
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=48)
-    box.set_margin_top(22); box.set_margin_bottom(22)
-    box.set_margin_start(28); box.set_margin_end(28)
-    for col in columns(sections(text)):
-        box.pack_start(column(col), False, False, 0)
-    win.add(box)
+    fitted(win, css, text)
     Toggle(win)
     win.show_all()
     Gtk.main()

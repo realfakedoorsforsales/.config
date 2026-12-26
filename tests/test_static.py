@@ -13,7 +13,7 @@ from xmtest import Sandbox, BIN, MODS, REPO, bindings, cheat_sheet, key_dump, xm
 
 SHELL_SCRIPTS = sorted(
     p for p in [*BIN.glob("xm-*"), REPO / "xmonad/build", REPO / "config/autorandr/postswitch",
-                REPO / "install.sh", REPO / "config/x11/xsessionrc", REPO / "tests/run",
+                REPO / "install.sh", REPO / "get.sh", REPO / "config/x11/xsessionrc", REPO / "tests/run",
                 REPO / "hooks/pre-push", REPO / "config/bash/history.bash", REPO / "config/system/sbin/xm-netwatch-feed",
                 REPO / "config/settings.example"]
     if re.match(r"#!.*\b(ba)?sh\b", p.read_text().split("\n", 1)[0]) or p.name in ("xsessionrc", "history.bash", "settings.example"))
@@ -78,7 +78,7 @@ class Scripts(unittest.TestCase):
     def test_a_licence_and_no_settings_of_yours_in_git(self):
         self.assertIn("BSD 3-Clause License", text("LICENSE"))
         self.assertIn("/config/settings\n", text(".gitignore"))
-        for name in ("LAYOUTS", "LAYOUT_VARIANTS", "XKB_OPTIONS", "LOCATION", "PROGRAMS", "EXTRAS"):
+        for name in ("LAYOUTS", "LAYOUT_VARIANTS", "XKB_OPTIONS", "LOCATION", "THEME", "PROGRAMS", "EXTRAS"):
             self.assertRegex(text("config/settings.example"), rf"(?m)^{name}=")
         self.assertRegex(text("config/settings.example"), r"(?m)^EXTRAS=\(\)$", "a plain install adds a risky part")
 
@@ -416,7 +416,7 @@ class ChosenSettings(unittest.TestCase):
         hs = text("xmonad/xmonad.hs")
         for source in (hs, text("xmonad/bin/xm-tray"), text("xmonad/bin/xm-splash")):
             self.assertIn("xm-splash.lock", source)
-        self.assertIn('statusBarProp (afterWelcome ++ "exec xmobar ', hs)
+        self.assertIn('statusBarProp (afterWelcome ++ "pkill -x xmobar; rc=$(xm-bar config); exec xmobar ', hs)
 
     def test_xmonad_and_the_goodbye_screen_agree_on_the_logout(self):
         self.assertIn('getAtom "_XM_LOGOUT"', text("xmonad/xmonad.hs"))
@@ -592,15 +592,15 @@ class NetPanel(unittest.TestCase):
         self.assertIn("round % 15 == 0", feed, "no full snapshot every 30 s")
 
     def test_toggle_code_is_the_same_in_every_window(self):
-        for other in ("xm-netwatch", "xm-nightlight-panel"):
+        for other in ("xm-netwatch", "xm-nightlight-panel", "xm-theme-panel"):
             self.assertEqual(toggle_part("xm-keys-hold"), toggle_part(other), other)
 
-    def test_all_four_windows_are_glass(self):
+    def test_every_window_of_ours_is_glass(self):
         conf = text("config/picom/picom.conf")
         exclude = re.search(r'\{ match = "(.*?)"; blur-background = false; \}', conf).group(1)
         scripts = [p.name for p in sorted((REPO / "xmonad/bin").glob("xm-*"))
                    if "\ndef glass(win):" in p.read_text(errors="replace")]   # a new one too
-        self.assertEqual(scripts, ["xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-overview"])
+        self.assertEqual(scripts, ["xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-overview", "xm-theme-panel"])
         for script in scripts:
             with self.subTest(script=script):
                 src = text(f"xmonad/bin/{script}")

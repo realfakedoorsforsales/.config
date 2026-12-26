@@ -1,6 +1,7 @@
 """Small scripts, with their outside programs stubbed."""
 import configparser
 import fcntl
+import hashlib
 import importlib.machinery
 import importlib.util
 import os
@@ -19,7 +20,7 @@ from pathlib import Path
 
 from PIL import ImageGrab
 
-from xmtest import BIN, BRIGHTNESS_SYSFS, LOG_STUB, REPO, Sandbox, Window, XkbState, Xvfb, wait_for
+from xmtest import BIN, BRIGHTNESS_SYSFS, LOG_STUB, REPO, Sandbox, Window, XkbState, Xvfb, cheat_sheet, wait_for
 
 IP_ONLINE = LOG_STUB + 'echo "1.1.1.1 via 192.168.1.1 dev wlp3s0 src 192.168.1.23 uid 1000 \\    cache"\n'
 IP_OFFLINE = LOG_STUB + 'echo "RTNETLINK answers: Network is unreachable" >&2; exit 2\n'
@@ -1254,7 +1255,7 @@ class ToggleWhileLoading(ScriptCase):
     """The help window and net panel: a second start while the first is
     still loading GTK (a key repeat on a slow start) passes its press on by
     a signal. Before the handlers were set, that signal killed the first."""
-    real = ("xm-keys-hold", "xm-netwatch", "xm-nightlight-panel")
+    real = ("xm-keys-hold", "xm-netwatch", "xm-nightlight-panel", "xm-theme-panel", "xm-theme")
 
     def test_the_loading_window_survives(self):
         x = Xvfb(self.sb)
@@ -1262,7 +1263,8 @@ class ToggleWhileLoading(ScriptCase):
         sheet = self.sb.root / "keys.txt"
         sheet.write_text(">> Help\nAlt+/                   These shortcuts\n")
         for cmd, cls in ((["xm-keys-hold", "--key", sheet], "xm-keys"), (["xm-netwatch", "--key"], "xm-netwatch"),
-                         (["xm-nightlight-panel", "--key"], "xm-nightlight-panel")):
+                         (["xm-nightlight-panel", "--key"], "xm-nightlight-panel"),
+                         (["xm-theme-panel", "--key"], "xm-theme-panel")):
             with self.subTest(cls=cls):
                 first = self.sb.popen(*cmd, start_new_session=True)
                 self.addCleanup(lambda p=first: (p.poll() is None and p.kill(), p.wait()))
@@ -1581,6 +1583,71 @@ class NumLock(ScriptCase):
         self.assertIn('spawnOnce "xm-kbd numlock"', (REPO / "xmonad/xmonad.hs").read_text())
 
 
+class SmallScreen(ScriptCase):
+    """The bar's file for a screen too narrow for the whole of it, and the help
+    window on one too small for it."""
+    real = ("xm-bar", "xm-wifi", "xm-bt", "xm-keys-hold")
+
+    def fields(self, *monitors):
+        lines = "".join(f" {i}: +{m} {m.strip('*')}\\n" for i, m in enumerate(monitors))
+        self.sb.stub("xrandr", LOG_STUB + f"printf 'Monitors: {len(monitors)}\\n{lines}'\n")
+        rc = self.sb.home / ".config/xmobar/xmobarrc"
+        rc.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(REPO / "xmonad/xmobar/xmobarrc", rc)
+        r = self.sb.run("xm-bar", "config")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        path = Path(r.stdout.strip())
+        text = path.read_text()
+        self.assertEqual(rc.read_text(), (REPO / "xmonad/xmobar/xmobarrc").read_text())
+        return path == rc, text, set(re.findall(r"%(\w+)%", text[text.index("template"):]))
+
+    def test_narrower_shows_less_and_keeps_the_clock(self):
+        whole, _, every = self.fields("*eDP-1 1920/344x1080/194+0+0")
+        self.assertTrue(whole)
+        for width, gone in ((1600, {"ip"}), (1440, {"ip", "gpu", "temp", "net"}), (1500, {"ip", "gpu", "temp"}),
+                            (1280, {"ip", "gpu", "temp", "net"})):
+            with self.subTest(width=width):
+                whole, text, shown = self.fields(f"*eDP-1 {width}/300x800/190+0+0")
+                self.assertFalse(whole)
+                self.assertEqual(every - shown, gone)
+                for f in gone:   # nor asked for behind the scenes
+                    self.assertNotRegex(text, rf'Run Com "xm-{f}"')
+                self.assertIn('"xm-wifi"   ["icon"]', text)
+
+    def test_the_main_monitor_counts(self):
+        self.assertTrue(self.fields("HDMI-1 1280/300x800/190+1920+0", "*eDP-1 1920/344x1080/194+0+0")[0])
+        self.assertFalse(self.fields("HDMI-1 1920/300x1080/190+1280+0", "*eDP-1 1280/344x800/194+0+0")[0])
+
+    def test_no_answer_from_x_is_the_whole_bar(self):
+        self.assertTrue(self.fields()[0])
+
+    def test_icons_alone(self):
+        self.sb.stub("nmcli", LOG_STUB + "echo 'yes:80:My home'\n")
+        (self.sb.root / "sys/class/bluetooth").rmdir()
+        for prog in ("xm-wifi", "xm-bt"):
+            out = self.sb.run(prog, "icon").stdout
+            self.assertRegex(out, r"^<fn=1><fc=#\w+>.</fc></fn>\n$", prog)
+
+    def test_the_help_window_fits(self):
+        sheet = self.sb.root / "sheet.txt"
+        sheet.write_text(cheat_sheet())
+        for size in ((1280, 800), (1366, 768), (1920, 1080)):
+            with self.subTest(size=size):
+                x = Xvfb(self.sb, size)
+                p = self.sb.popen("xm-keys-hold", sheet)
+                try:
+                    wid = wait_for(lambda: x._run("xdotool", "search", "--onlyvisible", "--class", "xm-keys").stdout.split(),
+                                   10, what="the help window")[0]
+                    i = x.info(int(wid))
+                    self.assertLessEqual(i["width"], size[0])
+                    self.assertLessEqual(i["height"], size[1])
+                    self.assertGreater(i["width"], size[0] * 0.7, "smaller than it need be")
+                finally:
+                    p.terminate()
+                    p.wait(5)
+                    x.stop()
+
+
 class InstallBase(ScriptCase):
     """install.sh on a copy of the repo, into a throwaway home."""
 
@@ -1599,7 +1666,7 @@ class InstallBase(ScriptCase):
     def settings(self, **changed):
         """config/settings: what the repo's own files say, but for what is given."""
         lines = {"LAYOUTS": "gb,by,ru", "LAYOUT_VARIANTS": "", "XKB_OPTIONS": "grp_led:scroll,lv3:ralt_alt",
-                 "LOCATION": "51.5:0.0", "EXTRAS": "()",
+                 "LOCATION": "51.5:0.0", "THEME": "purple", "EXTRAS": "()",
                  "PROGRAMS": '("t | Telegram | telegram-desktop" "c | Claude | xm-claude" '
                              '"w | LibreWolf | librewolf" "f | Files | nautilus")', **changed}
         (self.repo / "config/settings").write_text("".join(f"{k}={v}\n" for k, v in lines.items()))
@@ -1768,7 +1835,7 @@ class InstallFont(InstallBase):
     def test_the_font_is_missed_only_when_it_is_missing(self):
         """Found early in a long list, it was called missing: grep -q left at
         the first match, and fc-list, cut off, failed the pipe."""
-        warning = 'The font "JetBrainsMono Nerd Font" isn\'t installed'
+        warning = 'The font "JetBrainsMono Nerd Font" is missing'
         for there in (True, False):
             with self.subTest(there=there):
                 first = "echo '/f/a.ttf: JetBrainsMono Nerd Font:style=Bold'\n" if there else ""
@@ -1845,7 +1912,7 @@ class InstallSettings(InstallBase):
         self.assertEqual(hs.stat().st_mtime_ns, first)
 
 
-class InstallSystem(InstallBase):
+class SystemBase(InstallBase):
     """install.sh with sudo, on a fake / ($XM_ROOT): sudo is a stub that does
     only what touches files there, and logs the rest."""
 
@@ -1876,6 +1943,10 @@ exit 0
 
     def there(self, paths):
         return [p for p in paths if os.path.lexists(self.fake / p)]
+
+
+class InstallSystem(SystemBase):
+    """What goes into /etc, and what only when asked for."""
 
     def test_a_plain_install_leaves_the_risky_parts_out(self):
         out = self.install("--force")
@@ -1967,6 +2038,369 @@ exit 0
         self.assertEqual(self.script("--uninstall").returncode, 0)
         self.assertEqual(mine.read_text(), "# Written by systemd-localed(8)\n")
         self.assertEqual(list(mine.parent.glob("*.bak-*")), [])
+
+
+# Firefox comes first in the list, then LibreWolf where it is really installed
+REAL_LIBREWOLF = os.access("/usr/bin/librewolf", os.X_OK)
+
+
+class InstallQuestions(SystemBase):
+    """The first install in a terminal: the questions, answered on a pty."""
+
+    # AccountsService: the session, in a file
+    BUSCTL = LOG_STUB + """f=$XM_TEST_LOG.session
+case "$*" in
+  *get-property*Session) echo "s \\"$(cat "$f" 2>/dev/null || echo ubuntu)\\"" ;;
+  *SetSession*) for a; do :; done; echo "$a" >"$f" ;;
+esac
+"""
+
+    def setUp(self):
+        super().setUp()
+        (self.repo / "config/settings").unlink()
+        self.sb.stub("busctl", self.BUSCTL)
+        self.sb.stub("fc-list", LOG_STUB + 'ls "$HOME/.local/share/fonts" 2>/dev/null | sed "s/.*/JetBrainsMono Nerd Font/"\n')
+        self.sb.stub("fc-cache")
+        (self.fake / "etc/default").mkdir()
+        (self.fake / "etc/default/keyboard").write_text('XKBLAYOUT="us"\nXKBVARIANT=""\n')
+        (self.fake / "etc/localtime").symlink_to("/usr/share/zoneinfo/Europe/Berlin")
+        # the font: an archive of four files, and a "curl" that hands it over
+        font = self.sb.root / "font"
+        font.mkdir()
+        names = [f"JetBrainsMonoNerdFont-{k}.ttf" for k in ("Regular", "Bold", "Italic", "BoldItalic")]
+        for n in [*names, "OFL.txt", "JetBrainsMonoNerdFont-Thin.ttf"]:
+            (font / n).write_text(n)
+        archive = self.sb.root / "font.tar.xz"
+        subprocess.run(["tar", "-cJf", archive, "-C", font, *os.listdir(font)], check=True)
+        self.sb.stub("curl", LOG_STUB + f'while [ "$1" != -o ]; do shift; done; cp "{archive}" "$2"\n')
+        self.sb.env["XM_FONT_SUM"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    def answer(self, answers=(), args=()):
+        """install.sh on a terminal. answers: (words in the question, what to
+        type), used up in order; Enter for any other question."""
+        master, slave = pty.openpty()
+        p = self.sb.popen("bash", self.repo / "install.sh", *args, stdin=slave, stdout=slave, stderr=slave, start_new_session=True)
+        os.close(slave)
+        out, left, end, self.asked = "", list(answers), time.monotonic() + 60, 0
+        while time.monotonic() < end:
+            if select.select([master], [], [], 0.2)[0]:
+                try:
+                    data = os.read(master, 65536)
+                except OSError:   # it has gone
+                    break
+                if not data:
+                    break
+                out += data.decode(errors="replace")
+            elif re.search(r"\] $", out) and p.poll() is None:   # waiting for us
+                question = out[out.rindex("\r\n\r\n") if "\r\n\r\n" in out[-900:] else -900:]
+                hit = next((a for a in left if a[0] in question), None)
+                if hit:
+                    left.remove(hit)
+                self.asked += 1
+                self.assertLess(self.asked, 40, "it goes on asking: " + question)
+                out += "\r\n\r\n"
+                os.write(master, ((hit[1] if hit else "") + "\n").encode())
+        os.close(master)
+        self.assertEqual(left, [], out[-1500:])
+        return p.wait(10), out
+
+    def test_enter_all_the_way_installs_the_plain_setup(self):
+        rc, out = self.answer()
+        self.assertEqual(rc, 0, out[-2000:])
+        settings = (self.repo / "config/settings").read_text()
+        for line in ("LAYOUTS=", "LOCATION=", "THEME=purple", "EXTRAS=()", "XKB_OPTIONS=grp_led:scroll"):
+            self.assertIn(f"\n{line}\n", settings)
+        self.assertRegex(self.installed(".config/gammastep/config.ini"), r"(?m)^lat=52\.5\nlon=13\.4$")
+        self.assertEqual(self.there([f for fs in self.EXTRA.values() for f in fs]), [])
+        self.assertTrue((self.sb.home / ".local/state/xm-first-login").exists())
+        fonts = self.sb.home / ".local/share/fonts/JetBrainsMonoNerdFont"
+        self.assertEqual(len(list(fonts.iterdir())), 5, "four faces and the licence")
+        self.assertIn("SetSession s xmonad", "\n".join(self.sb.calls()))
+        self.assertIn("Log out and in again", out)
+        # and out again: the session as before, the font gone, no first login pending
+        self.assertEqual(self.script("--uninstall").returncode, 0)
+        self.assertFalse(fonts.exists())
+        self.assertFalse((self.sb.home / ".local/state/xm-first-login").exists())
+        self.assertIn("SetSession s ubuntu", self.sb.calls()[-1] + "\n".join(self.sb.calls()))
+
+    def test_answers_go_into_the_settings_and_the_files(self):
+        self.sb.stub("firefox")
+        self.sb.stub("chromium")
+        self.sb.unstub("librewolf")
+        rc, out = self.answer([("1. Keyboard", "us,xx"), ("Keyboard", "gb,de(nodeadkeys)"), ("Right Alt", "y"),
+                               ("2. Where", "somewhere"), ("Where", "48.1:11.6"), ("Chromium", "2" if not REAL_LIBREWOLF else "3"),
+                               ("4. Colours", "pink"), ("  [purple]", "blue"), ("net panel", "y"),
+                               ("icon font", "n"), ("Log in to this", "n")])
+        self.assertEqual(rc, 0, out[-2000:])
+        self.assertIn("no layout called xx", out)
+        settings = (self.repo / "config/settings").read_text()
+        for line in ("LAYOUTS=gb,de", "LAYOUT_VARIANTS=,nodeadkeys", "XKB_OPTIONS=grp_led:scroll,lv3:ralt_alt",
+                     "LOCATION=48.1:11.6", "THEME=blue", "EXTRAS=(net-panel)", '  "w | Chromium | chromium"'):
+            self.assertIn(f"\n{line}\n", settings)
+        self.assertIn("# Where you are, for the night light's", settings, "its comments are gone")
+        self.assertEqual(self.there(self.EXTRA["net-panel"]), self.EXTRA["net-panel"])
+        self.assertIn('cPurple      = "#375c8a"', self.installed(".config/xmonad/xmonad.hs"))
+        self.assertNotIn("SetSession", "\n".join(self.sb.calls()))
+        # a second run asks nothing
+        rc, again = self.answer()
+        self.assertEqual((rc, self.asked), (0, 0), again[-2000:])
+
+    def test_no_at_the_end_changes_nothing(self):
+        rc, out = self.answer([("Go on?", "n")])
+        self.assertEqual(rc, 1)
+        self.assertIn("nothing was changed", out)
+        self.assertFalse((self.repo / "config/settings").exists())
+        self.assertEqual(list(self.sb.home.iterdir()), [])
+        self.assertNotIn("sudo", "\n".join(self.sb.calls()))
+
+    def test_another_font_file_is_refused(self):
+        self.sb.env["XM_FONT_SUM"] = "0" * 64
+        out = self.install("--force", "--font")
+        self.assertIn("its checksum differs", out)
+        self.assertFalse((self.sb.home / ".local/share/fonts/JetBrainsMonoNerdFont").exists())
+
+    def test_nobody_to_answer_no_questions(self):
+        out = self.install("--force")   # no terminal
+        self.assertNotIn("1. Keyboard", out)
+        self.assertIn("config/settings made", out)
+
+
+class Theme(InstallBase):
+    def colours(self, folder):
+        return {c.lower() for f in folder.rglob("*") if f.is_file() and f.suffix not in (".xpm", ".py")
+                for c in re.findall(r"#[0-9a-fA-F]{6}\b", f.read_text(errors="replace"))}
+
+    def test_every_purple_becomes_the_theme_s(self):
+        old = {"#453a62", "#5e5086", "#8f4e8b", "#c678dd", "#3d3354", "#221c31", "#2e2645"}
+        for theme, mine in (("green", {"#1b4d35", "#246949", "#2a7d43", "#3cb863"}),
+                            ("'#8f4e8b #112233 #445566 #778899'", {"#112233", "#445566", "#778899"})):
+            with self.subTest(theme=theme):
+                self.settings(THEME=theme)
+                self.install()
+                places = [self.sb.home / d for d in (".config/xmonad", ".config/xmobar", ".config/dunst",
+                                                     ".config/terminator", ".local/bin")]
+                got = set().union(*map(self.colours, places))
+                self.assertLessEqual(mine, got)
+                self.assertEqual((got & old) - set(re.findall("#[0-9a-f]{6}", theme)), set())
+        for script in (self.sb.home / ".local/bin").glob("xm-*"):
+            self.assertTrue(os.access(script, os.X_OK), script.name)
+
+    def test_the_scripts_draw_in_hex_colours(self):
+        """A colour written another way (0x8F, 0.37) would stay purple."""
+        for name in ("xm-overview", "xm-lock-keys"):
+            self.assertRegex((REPO / "xmonad/bin" / name).read_text(), r'PURPLE.*= .*"#(5e5086|8f4e8b)"')
+
+    def test_a_wrong_theme_installs_nothing(self):
+        for theme in ("pink", "'#123456'", "'#12345 #123456 #123456 #123456'"):
+            with self.subTest(theme=theme):
+                self.settings(THEME=theme)
+                r = self.script("--no-apt")
+                self.assertEqual(r.returncode, 1)
+                self.assertIn("THEME=", r.stderr)
+
+
+    def test_the_first_theme_again_is_built_again(self):
+        """Its file was as old as the repo's, older than the program built with
+        the other theme: the build was skipped and the old colours stayed."""
+        built = self.sb.root / "built"
+        hs = self.sb.home / ".config/xmonad/xmonad.hs"
+        for theme in ("purple", "blue", "purple"):
+            self.settings(THEME=theme)
+            time.sleep(0.02)
+            self.install()
+            if built.exists():
+                self.assertGreater(hs.stat().st_mtime_ns, built.stat().st_mtime_ns, theme)
+            time.sleep(0.02)
+            built.touch()
+
+    def test_setup_keeps_your_own_colours(self):
+        """The question's Enter; written without quotes they were a comment."""
+        text = (REPO / "install.sh").read_text()
+        save = text[text.index("save_settings() {"):]
+        save = save[:save.index("\n}\n") + 3]
+        mine = "#111111 #222222 #333333 #444444"
+        self.settings(THEME=f'"{mine}"')
+        r = self.sb.run("bash", "-c", f'cfg={self.repo}/config; . $cfg/settings; {save}\nsave_settings; '
+                                      'THEME=; . $cfg/settings; echo "$THEME"')
+        self.assertEqual(r.stdout.strip(), mine, r.stderr)
+
+
+class ChangeTheme(InstallBase):
+    """xm-theme set: the installed files repainted, xmonad built and restarted."""
+
+    def setUp(self):
+        super().setUp()
+        self.install()
+        self.sb.env["PATH"] = f"{self.sb.stubs}:{self.sb.home}/.local/bin:/usr/bin:/bin"
+        self.sb.stub("dunstctl")
+        self.sb.clear_calls()
+
+    def theme(self, *args):
+        return self.sb.run("python3", self.sb.home / ".local/bin/xm-theme", *args)
+
+    def test_it_paints_builds_restarts_and_keeps_it(self):
+        self.assertEqual(self.theme().stdout, "purple\n")
+        r = self.theme("set", "blue")
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual([c for c in self.sb.calls() if not c.startswith("xm-notify")],
+                         ["xmonad --recompile", "dunstctl reload", "xmonad --restart"])
+        self.assertRegex(self.sb.calls()[-1], "^xm-notify theme .*Theme Blue$")
+        self.assertEqual(self.theme().stdout, "blue\n")
+        self.assertIn("\nTHEME=blue\n", (self.repo / "config/settings").read_text())
+        self.assertIn("#375c8a", self.installed(".config/dunst/dunstrc"))
+        self.assertTrue(os.access(self.sb.home / ".local/bin/xm-keys-hold", os.X_OK))
+        check = self.sb.run("bash", self.repo / "install.sh", "--check", timeout=60).stdout
+        self.assertNotIn("differs", check, "not what install.sh makes of the same theme")
+
+    def test_any_theme_can_follow_any_other(self):
+        """Also one whose colours are white, as the text is."""
+        places = [self.sb.home / d for d in (".config/xmonad", ".config/xmobar", ".config/dunst",
+                                             ".config/terminator", ".local/bin")]
+        files = [f for d in places for f in d.rglob("*") if f.is_file()]
+        before = {f: f.read_bytes() for f in files}
+        for theme in ("#ffffff #ffffff #ffffff #ffffff", "red", "purple"):
+            self.assertEqual(self.theme("set", theme).returncode, 0)
+        self.assertEqual([f for f in files if f.read_bytes() != before[f]], [])
+        self.assertEqual((self.sb.home / ".local/state/xm-theme").read_text(), "#ffffff #ffffff #ffffff #ffffff\n")
+
+    def test_the_same_theme_again_restarts_nothing(self):
+        self.theme("set", "purple")
+        self.assertEqual([c.split()[0] for c in self.sb.calls()], ["xm-notify"])
+
+    def test_a_failed_build_leaves_the_old_colours(self):
+        self.sb.stub("xmonad", LOG_STUB + "exit 1\n")
+        self.assertEqual(self.theme("set", "red").returncode, 1)
+        self.assertEqual(self.theme().stdout, "purple\n")
+        self.assertIn("\nTHEME=purple\n", (self.repo / "config/settings").read_text())
+        self.assertNotIn("xmonad --restart", self.sb.calls())
+        self.assertIn("Theme not changed", self.sb.calls()[-1])
+
+    def test_the_repo_gone_changes_it_all_the_same(self):
+        shutil.rmtree(self.repo)
+        r = self.theme("set", "green")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("not kept", r.stderr)
+        self.assertEqual(self.theme().stdout, "green\n")
+
+    def test_not_a_theme(self):
+        for wrong in ("pink", "#12 #34 #56 #78", ""):
+            r = self.theme("set", wrong)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("isn't purple", r.stderr)
+        self.assertEqual(self.sb.calls(), [])
+
+
+class ThemePanel(ScriptCase):
+    """The panel (Alt+Ctrl+T), the real one; what it runs is logged."""
+    real = ("xm-theme-panel", "xm-theme")
+
+    def setUp(self):
+        super().setUp()
+        self.x = Xvfb(self.sb)
+        self.addCleanup(self.x.stop)
+        self.sb.stub("xm-theme")   # what it starts; it reads the real one beside itself
+        self.hs = self.sb.home / ".config/xmonad/xmonad.hs"
+        self.hs.parent.mkdir(parents=True)
+        shutil.copy(REPO / "xmonad/xmonad.hs", self.hs)
+
+    def after(self, *keys):
+        """What it ran, once these keys were pressed and it has closed."""
+        self.sb.clear_calls()
+        proc = self.sb.popen("xm-theme-panel", start_new_session=True)
+        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait()))
+        w = wait_for(lambda: self.x._run("xdotool", "search", "--onlyvisible", "--classname",
+                                         "^xm-theme-panel$").stdout.split(), 10, what="the panel")[0]
+        time.sleep(0.3)
+        self.x._run("xdotool", "windowfocus", "--sync", w)
+        for k in keys:
+            if callable(k):
+                k(self.x.info(int(w)))
+            else:
+                self.x._run("xdotool", "key", k)
+            time.sleep(0.05)
+        proc.wait(3)
+        time.sleep(0.2)
+        return self.sb.calls()
+
+    def test_keys(self):
+        blue, red = "#284365 #375c8a #0171a7 #0fa9e9", "#613236 #84454b #a44a46 #f16c71"
+        for keys, ran in ((("2", "Return"), [blue]), (("Down", "Down", "Down", "Return"), [red]),
+                          (("4", "Escape"), []), (("Return",), []), (("2", "1", "Return"), [])):
+            with self.subTest(keys=keys):
+                self.assertEqual(self.after(*keys), [f"xm-theme set {c}" for c in ran])
+
+    def test_your_own_colour(self):
+        """Left and right turn it; the last one is remembered beside the others."""
+        (ran,) = self.after("Right", "Right", "Return")   # from purple's 318
+        four = ran.split()[2:]
+        self.assertEqual(len(four), 4)
+        self.assertEqual(four[3], "#d473cc")   # hue 330
+        own = self.sb.home / ".local/state/xm-theme"
+        own.parent.mkdir(parents=True)
+        own.write_text("#111111 #222222 #333333 #444444\n")
+        self.assertEqual(self.after("5", "Return"), ["xm-theme set #111111 #222222 #333333 #444444"])
+
+    def test_the_mouse(self):
+        def at(x, y):
+            def click(g):
+                self.x._run("xdotool", "mousemove", str(g["x"] + x), str(g["y"] + (y if y > 0 else g["height"] + y)),
+                            "click", "1")
+            return click
+        self.assertEqual(self.after(at(120, 140), at(60, -34)), ["xm-theme set #1b4d35 #246949 #2a7d43 #3cb863"])
+
+
+class GetScript(InstallBase):
+    """get.sh: the newest release into ~/frostmonad, then its installer."""
+
+    def setUp(self):
+        super().setUp()
+        self.sb.unstub("git")
+        self.origin = self.sb.root / "origin"
+        self.origin.mkdir()
+        (self.origin / "install.sh").write_text('#!/bin/sh\necho "installer $(cat VERSION) $*"\n')
+        (self.origin / "install.sh").chmod(0o755)
+        self.git("init", "-q", "-b", "main")
+        for version in ("1.9.0", "1.10.0"):
+            self.release(version)
+        self.sb.env.update(FROSTMONAD_REPO=f"file://{self.origin}", XM_NO_TTY="1")
+
+    def git(self, *args):
+        subprocess.run(["git", "-C", self.origin, "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True,
+                       capture_output=True)
+
+    def release(self, version):
+        (self.origin / "VERSION").write_text(version)
+        self.git("add", "-A")
+        self.git("commit", "-qm", version)
+        self.git("tag", "-a", f"v{version}", "-m", version)
+
+    def get(self, *args):
+        """As the README has it: through a pipe."""
+        return self.sb.run("sh", "-c", f'cat "{REPO / "get.sh"}" | sh -s -- "$@"', "sh", *args)
+
+    def test_gets_the_newest_then_updates(self):
+        r = self.get("--font")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("installer 1.10.0 --font", r.stdout)
+        self.release("1.11.0")
+        r = self.get()
+        self.assertIn("installer 1.11.0", r.stdout, r.stderr)
+
+    def test_work_of_yours_there_is_left_alone(self):
+        self.get()
+        mine = self.sb.home / "frostmonad/VERSION"
+        mine.write_text("mine")
+        r = self.get()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("changes of your own", r.stderr)
+        self.assertEqual(mine.read_text(), "mine")
+
+    def test_another_system_is_refused(self):
+        (self.fake / "etc/os-release").write_text("ID=debian\nVERSION_ID=13\n")
+        r = self.get()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("this is debian 13", r.stderr)
+        self.assertFalse((self.sb.home / "frostmonad").exists())
 
 
 class InstallGuards(InstallBase):

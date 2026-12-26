@@ -14,6 +14,7 @@
 #   config/xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
 #   config/wallpapers/*.jpg                -> ~/Pictures/Wallpapers/ (only new ones: yours, and what you
 #                                             deleted, stay as they are)
+#   (unpainted copies of what has colours  -> ~/.local/share/xm-theme/, for the theme panel)
 #   config/system/xorg.conf.d/*            -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
 #   config/system/udev/*                   -> /etc/udev/rules.d/ (keyboard light, charge limit; sudo)
 #   hooks/                                 this repo's git hooks: tests before every push
@@ -30,7 +31,11 @@
 # made from config/settings.example the first time.
 # An existing, different file or folder is moved to NAME.bak-DATE first.
 # Edit here, in the repo, then run again to update the copies.
-#   ./install.sh              packages + copy + recompile
+#   ./install.sh              packages + copy + recompile; the first time, in a terminal,
+#                             it asks a few questions (config/settings) and says what it will do
+#   ./install.sh --setup      ask them again
+#   ./install.sh --font       also get the icon font, if it is missing
+#   ./install.sh --session    also make XMonad the session you log in to
 #   ./install.sh --no-apt     copy + recompile only (no sudo)
 #   ./install.sh --check      only say which installed files differ from this folder
 #                             and which of the session's programs aren't running
@@ -39,6 +44,7 @@
 #   --force                   on another system than Ubuntu 26.04, or uninstalling from
 #                             inside the session: try anyway
 set -euo pipefail
+export PERL_BADLANG=0   # a language that isn't installed: perl needn't say so, over and over
 
 src=$(cd "$(dirname "$0")" && pwd)
 cfg=$src/config
@@ -48,19 +54,22 @@ sysfs=${XM_SYS:-/sys}    # and their fake /sys
 manifest=~/.config/.xm-installed   # paths this script installed: replaced without a backup
 
 usage() {
-  echo "usage: ./install.sh [--no-apt] [--amd] [--kbd-light] [--login-screen] [--net-panel] [--battery-off] [--force]
+  echo "usage: ./install.sh [--setup] [--font] [--session] [--no-apt] [--amd] [--kbd-light] [--login-screen] [--net-panel] [--battery-off] [--force]
        ./install.sh --check
        ./install.sh --uninstall [--no-apt] [--force]"
 }
 stop() { echo "!! $1" >&2; exit "${2:-1}"; }
 
-mode=install apt=1 force=0 asked=()
+mode=install apt=1 force=0 asked=() setup=0 font=0 session=0
 for arg; do
   case $arg in
     --no-apt) apt=0 ;;
     --check) mode=check ;;
     --uninstall) mode=uninstall ;;
     --amd|--kbd-light|--login-screen|--net-panel|--battery-off) asked+=("${arg#--}") ;;
+    --setup) setup=1 ;;
+    --font) font=1 ;;
+    --session) session=1 ;;
     --force) force=1 ;;
     -h|--help) usage; exit ;;
     *) usage >&2; exit 2 ;;
@@ -91,20 +100,16 @@ packages=(
 
 # --- what is yours: config/settings -----------------------------------------
 
-LAYOUTS='' LAYOUT_VARIANTS='' XKB_OPTIONS='' LOCATION='' PROGRAMS=() EXTRAS=()
+LAYOUTS='' LAYOUT_VARIANTS='' XKB_OPTIONS='' LOCATION='' THEME=purple PROGRAMS=() EXTRAS=()
+
+theme=()   # its four colours
 
 bad() { stop "config/settings: $1"; }
 
+place_like='^-?[0-9]{1,2}(\.[0-9]+)?:-?[0-9]{1,3}(\.[0-9]+)?$'
 settings() {
   local file=$cfg/settings e
-  if [[ ! -e $file ]]; then
-    if [[ $mode == install ]]; then
-      cp "$cfg/settings.example" "$file"
-      echo ":: config/settings made from config/settings.example: your layouts, place, programs"
-    else
-      file=$cfg/settings.example
-    fi
-  fi
+  [[ -e $file ]] || file=$cfg/settings.example
   # shellcheck source=config/settings.example
   . "$file"
 
@@ -116,10 +121,19 @@ settings() {
   [[ $LAYOUT_VARIANTS =~ ^[A-Za-z0-9_,-]*$ ]] || bad "LAYOUT_VARIANTS=$LAYOUT_VARIANTS isn't like ,nodeadkeys"
   [[ $XKB_OPTIONS =~ ^[A-Za-z0-9_:,-]*$ ]] || bad "XKB_OPTIONS=$XKB_OPTIONS isn't like grp_led:scroll,lv3:ralt_alt"
   [[ -n $LOCATION ]] || LOCATION=$(timezone_place)
-  [[ $LOCATION =~ ^-?[0-9]{1,2}(\.[0-9]+)?:-?[0-9]{1,3}(\.[0-9]+)?$ ]] || bad "LOCATION=$LOCATION isn't like 52.2:21.0"
+  [[ $LOCATION =~ $place_like ]] || bad "LOCATION=$LOCATION isn't like 52.2:21.0"
+  read_theme
   for e in "${EXTRAS[@]}"; do
     [[ $e =~ ^(amd|kbd-light|login-screen|net-panel|battery-off)$ ]] || bad "EXTRAS has no part called $e"
   done
+}
+
+xm_theme() { python3 "$src/xmonad/bin/xm-theme" "$@"; }   # the themes, and the painting
+read_theme() {   # THEME -> theme
+  local four
+  four=$(xm_theme colours "$THEME" 2>/dev/null) ||
+    bad "THEME=$THEME isn't purple, blue, green, red or four colours like #453a62"
+  read -ra theme <<<"$four"
 }
 
 # A value from /etc/default/keyboard; nothing where there is no such file.
@@ -208,6 +222,8 @@ make_yours() {
     /^ *-- programs: install.sh/ { printf "%s", ENVIRON["ROWS"]; skip = 1 }' \
     "$src/xmonad/xmonad.hs" >"$made/xmonad/xmonad.hs"
 
+  paint
+
   # The repo's time where nothing changed, else the newer of the two: xmonad
   # rebuilds when its source is newer than the program.
   while IFS= read -r f; do
@@ -216,9 +232,251 @@ make_yours() {
     else
       touch -r "$src/$f" "$made/$f"
     fi
-  done < <(cd "$made" && find . -type f -printf '%P\n')
+  done < <(cd "$made" && find . -path ./plain -prune -o -type f -printf '%P\n')
 }
 missing_programs=()
+
+# The theme's colours in every file that has the purples. Unpainted copies of
+# those go to ~/.local/share/xm-theme: with them xm-theme (its panel is
+# Alt+Ctrl+T) changes the colours later, without this folder.
+paint() {
+  local f
+  mkdir -p "$made/xmonad/bin" "$made"/config/{dunst,terminator} "$made/plain"
+  cp -p "$src"/xmonad/bin/xm-* "$made/xmonad/bin/"
+  cp -p "$cfg"/dunst/* "$made/config/dunst/"
+  cp -p "$cfg/terminator/config" "$made/config/terminator/"
+  {
+    printf '%s\t%s\n' "$made/xmonad/xmonad.hs" .config/xmonad/xmonad.hs \
+      "$made/xmonad/xmobar/xmobarrc" .config/xmobar/xmobarrc \
+      "$made/config/dunst/dunstrc" .config/dunst/dunstrc \
+      "$made/config/terminator/config" .config/terminator/config
+    for f in "$made"/xmonad/bin/xm-*; do printf '%s\t%s\n' "$f" ".local/bin/${f##*/}"; done
+  } | xm_theme install "${theme[*]}" "$made/plain"
+  echo "$src" >"$made/plain/repo"
+}
+
+# --- the questions of a first install ----------------------------------------
+
+ask() { # question, what Enter means -> REPLY
+  local a
+  read -r -p "$1 [$2] " a || stop "no answer; nothing was changed"
+  REPLY=${a:-$2}
+}
+yes_to() { # question, y or n (what Enter means)
+  while :; do
+    ask "$1" "$([[ $2 == y ]] && echo Y/n || echo y/N)"
+    case ${REPLY,,} in
+      y|yes) return 0 ;;
+      n|no) return 1 ;;
+      y/n) if [[ $2 == y ]]; then return 0; else return 1; fi ;;
+    esac
+  done
+}
+
+# "us,de(nodeadkeys)" <-> LAYOUTS=us,de LAYOUT_VARIANTS=,nodeadkeys
+layouts_shown() {
+  local -a names kinds
+  local i out=
+  IFS=, read -ra names <<<"$LAYOUTS"; IFS=, read -ra kinds <<<"$LAYOUT_VARIANTS"
+  for i in "${!names[@]}"; do out+=,${names[i]}${kinds[i]:+(${kinds[i]})}; done
+  echo "${out#,}"
+}
+layouts_read() { # fails, saying why, on one X doesn't have
+  local one name kind all='' some='' known=/usr/share/X11/xkb/rules/base.lst
+  local -a parts
+  IFS=, read -ra parts <<<"${1// /}"
+  for one in "${parts[@]}"; do
+    [[ $one =~ ^([a-z]+)(\(([A-Za-z0-9_-]+)\))?$ ]] || { echo "   \"$one\" isn't like us or de(nodeadkeys)"; return 1; }
+    name=${BASH_REMATCH[1]} kind=${BASH_REMATCH[3]}
+    if [[ -r $known ]] && ! sed -n '/^! layout/,/^$/p' "$known" | grep -q "^  $name "; then
+      echo "   X has no layout called $name (they are in $known)"; return 1
+    fi
+    all+=,$name some+=,$kind
+  done
+  [[ -n $all ]] || return 1
+  LAYOUTS=${all#,} LAYOUT_VARIANTS=${some#,}
+  [[ $LAYOUT_VARIANTS =~ [^,] ]] || LAYOUT_VARIANTS=
+}
+
+program_row() { # key, name, command: in PROGRAMS, in place of the key's own
+  local i
+  for i in "${!PROGRAMS[@]}"; do
+    [[ ${PROGRAMS[i]} =~ ^\ *$1\ *\| ]] && { PROGRAMS[i]="$1 | $2 | $3"; return; }
+  done
+  PROGRAMS+=("$1 | $2 | $3")
+}
+has_key() { local r; for r in "${PROGRAMS[@]}"; do [[ $r =~ ^\ *$1\ *\| ]] && return 0; done; return 1; }
+
+have_font() { [[ $(fc-list 2>/dev/null) == *'JetBrainsMono Nerd Font'* ]]; }
+
+swatch() { # colours, as blocks on the terminal
+  local c
+  for c; do printf '\e[48;2;%d;%d;%dm   \e[0m' $((16#${c:1:2})) $((16#${c:3:2})) $((16#${c:5:2})); done
+}
+
+questions() {
+  local place=$LOCATION e c n i zone extras=() had=$THEME mine=
+  local -A about=(
+    [net-panel]="The net panel (Alt+Ctrl+/) shows which program talks to whom. For that anyone in
+   the group sudo may run one small reading program as root, without a password. Add it?"
+    [login-screen]="Show your wallpaper, blurred, on the login screen (for everyone on this computer)?"
+    [battery-off]="At 1% battery power off, rather than hibernate?"
+    [amd]="Load the AMD graphics driver before the disk password? Only if you know a black
+   screen there; it rebuilds the boot image."
+    [kbd-light]="Light the keyboard while you type the disk password? It rebuilds the boot image.")
+  zone=$(readlink -f "$root/etc/localtime" 2>/dev/null) || zone=
+  cat <<EOF
+
+This installs a light xmonad desktop beside Ubuntu's own, version $(cat "$src/VERSION").
+A few questions first: Enter takes what is in the brackets. Nothing is changed
+before you have seen the list at the end.
+
+EOF
+  while :; do
+    ask "1. Keyboard layouts, the first one first, such as us,de(nodeadkeys)?" "$(layouts_shown)"
+    layouts_read "$REPLY" && break
+  done
+  e=n; [[ $XKB_OPTIONS == *lv3:ralt_alt* ]] && e=y
+  XKB_OPTIONS=${XKB_OPTIONS//,lv3:ralt_alt/}; XKB_OPTIONS=${XKB_OPTIONS//lv3:ralt_alt/}
+  if yes_to "   Right Alt as a second Alt? No if you type letters with it (AltGr)." "$e"; then
+    XKB_OPTIONS=${XKB_OPTIONS:+$XKB_OPTIONS,}lv3:ralt_alt
+  fi
+  while :; do
+    ask "2. Where you are, latitude:longitude, for the night light (${zone#*/zoneinfo/})?" "$place"
+    [[ ${REPLY// /} =~ $place_like ]] && { LOCATION=${REPLY// /}; break; }
+    echo "   that isn't like 52.5:13.4"
+  done
+
+  local -a browsers=()
+  for e in 'Firefox|firefox' 'LibreWolf|librewolf' 'Chromium|chromium' 'Chrome|google-chrome' 'Brave|brave-browser' 'Vivaldi|vivaldi'; do
+    command -v "${e#*|}" >/dev/null && browsers+=("$e")
+  done
+  if ((${#browsers[@]} > 1)); then
+    echo "3. Browser on Super+W?"
+    for i in "${!browsers[@]}"; do echo "   $((i + 1)) ${browsers[i]%|*}"; done
+    while :; do
+      ask "  " 1
+      [[ $REPLY =~ ^[1-9]$ ]] && ((REPLY <= ${#browsers[@]})) && break
+    done
+    c=${browsers[REPLY - 1]}
+    program_row w "${c%|*}" "${c#*|}"
+  elif ((${#browsers[@]} == 1)); then
+    program_row w "${browsers[0]%|*}" "${browsers[0]#*|}"
+    echo "3. Browser on Super+W: ${browsers[0]%|*}, the only one here"
+  else
+    echo "3. Browser on Super+W: none found, it stays x-www-browser"
+  fi
+  if ! has_key t && command -v telegram-desktop >/dev/null; then program_row t Telegram telegram-desktop; fi
+  if ! has_key c && command -v claude-desktop >/dev/null; then program_row c Claude xm-claude; fi
+
+  echo "4. Colours?"
+  for e in purple blue green red; do THEME=$e; read_theme; printf '   %-7s %s\n' "$e" "$(swatch "${theme[@]}")"; done
+  if [[ ! $had =~ ^(purple|blue|green|red)$ ]]; then   # four colours
+    mine=$had had=yours; THEME=$mine; read_theme; printf '   %-7s %s\n' yours "$(swatch "${theme[@]}")"
+  fi
+  while :; do
+    ask "  " "$had"
+    if [[ $REPLY =~ ^(purple|blue|green|red)$ ]]; then THEME=$REPLY; read_theme; break
+    elif [[ $REPLY == yours && -n $mine ]]; then THEME=$mine; read_theme; break; fi
+  done
+
+  echo "5. Optional, none of it needed:"
+  for e in net-panel login-screen battery-off amd kbd-light; do
+    fits "$e" || continue
+    n=n; [[ " ${EXTRAS[*]} " != *" $e "* ]] || n=y
+    if yes_to " - ${about[$e]}" "$n"; then extras+=("$e"); fi
+  done
+  EXTRAS=("${extras[@]}")
+
+  if ! have_font && yes_to "6. Get the icon font (JetBrainsMono Nerd Font, 6 MB, from its GitHub releases)?" y; then font=1; fi
+  if [[ $(session_now) != xmonad ]] && yes_to "7. Log in to this desktop from now on? (Ubuntu's own stays behind the gear on the login screen.)" y; then session=1; fi
+
+  cat <<EOF
+
+What it will do:
+ - install ${#packages[@]} packages with apt, and what they need
+ - copy the settings into ~/.config and ~/.local/bin, a line into ~/.bashrc and
+   five photos into ~/Pictures/Wallpapers; a file of yours in the way is kept
+   as NAME.bak-DATE
+ - put the keyboard, touchpad and two device rules into /etc, and you into group video
+EOF
+  ((!${#EXTRAS[@]})) || echo " - add: ${EXTRAS[*]}"
+  ((!font)) || echo " - get the icon font into ~/.local/share/fonts"
+  ((!session)) || echo " - make XMonad the session you log in to"
+  echo "./install.sh --uninstall takes all of it out again. Your answers are kept in config/settings."
+  echo
+  yes_to "Go on? sudo asks for your password next." y || stop "nothing was changed"
+
+  # what the system says anyway stays empty: it follows a change there
+  [[ $LOCATION != "$(timezone_place)" ]] || LOCATION=
+  if [[ $LAYOUTS == "$(system_keyboard XKBLAYOUT)" && $LAYOUT_VARIANTS == "$(system_keyboard XKBVARIANT | sed 's/^,*$//')" ]]; then
+    LAYOUTS='' LAYOUT_VARIANTS=''
+  fi
+  save_settings
+  [[ -e $manifest ]] || first_login=1
+}
+first_login=0
+
+# The answers into config/settings, its comments kept.
+save_settings() {
+  local file=$cfg/settings rows
+  [[ -e $file ]] || cp "$cfg/settings.example" "$file"
+  printf -v rows '  "%s"\n' "${PROGRAMS[@]}"
+  Q_LAYOUTS=$LAYOUTS Q_LAYOUT_VARIANTS=$LAYOUT_VARIANTS Q_XKB_OPTIONS=$XKB_OPTIONS Q_LOCATION=$LOCATION \
+  Q_THEME=$([[ $THEME == *" "* ]] && echo "\"$THEME\"" || echo "$THEME") Q_EXTRAS="(${EXTRAS[*]})" Q_ROWS=$rows perl -0pi -e '
+    for my $k (qw(LAYOUTS LAYOUT_VARIANTS XKB_OPTIONS LOCATION THEME EXTRAS)) { s/^$k=.*$/$k=$ENV{"Q_$k"}/m }
+    s/^PROGRAMS=\(\n.*?^\)$/PROGRAMS=(\n$ENV{Q_ROWS})/ms' "$file"
+}
+
+# Whether an optional part has anything to do on this machine.
+fits() {
+  case $1 in
+    amd) [[ -e $sysfs/bus/pci/drivers/amdgpu ]] ;;
+    kbd-light) [[ -e $sysfs/class/leds/asus::kbd_backlight ]] ;;
+    login-screen) [[ -d $root/etc/gdm3 ]] ;;
+    battery-off) compgen -G "$sysfs/class/power_supply/BAT*" >/dev/null ;;
+  esac
+}
+
+# The icon font: this very file, or none.
+font_url=https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/JetBrainsMono.tar.xz
+font_sum=${XM_FONT_SUM:-04d5e8f903693f9dd13e16f867e994834e681eb3c72c0d337a770dcda09010cf}   # XM_: for the tests
+get_font() {
+  local dir=~/.local/share/fonts/JetBrainsMonoNerdFont tmp ok=0
+  have_font && return 0
+  echo ":: the icon font"
+  tmp=$(mktemp -d)
+  if command -v curl >/dev/null; then curl -fsSL --retry 2 -o "$tmp/font" "$font_url" && ok=1
+  else wget -q -O "$tmp/font" "$font_url" && ok=1; fi
+  if ((!ok)); then echo "!! could not get $font_url; ./install.sh --font tries again"
+  elif ! echo "$font_sum  $tmp/font" | sha256sum -c --quiet 2>/dev/null; then
+    echo "!! $font_url isn't the file it should be (its checksum differs): not installed"
+  else
+    mkdir -p "$dir"
+    list "$dir"
+    tar -xJf "$tmp/font" -C "$dir" --wildcards 'JetBrainsMonoNerdFont-Regular.ttf' 'JetBrainsMonoNerdFont-Bold.ttf' \
+      'JetBrainsMonoNerdFont-Italic.ttf' 'JetBrainsMonoNerdFont-BoldItalic.ttf' 'OFL.txt' &&
+      fc-cache -f "$dir" && echo "   $dir"
+  fi
+  rm -rf "$tmp"
+}
+
+# The session GDM starts for you: AccountsService keeps it. Yours to change
+# without sudo. The one before is noted for --uninstall.
+session_before=${XDG_STATE_HOME:-$HOME/.local/state}/xm-session-before
+account() { busctl --system "$1" org.freedesktop.Accounts "/org/freedesktop/Accounts/User$EUID" org.freedesktop.Accounts.User "${@:2}" 2>/dev/null; }
+session_now() { local s; s=$(account get-property Session) || true; s=${s#s \"}; echo "${s%\"}"; }
+use_session() {
+  local now
+  now=$(session_now)
+  [[ $now != xmonad ]] || return 0
+  if account call SetSession s xmonad >/dev/null; then
+    mkdir -p "${session_before%/*}"; echo "${now:-ubuntu}" >"$session_before"
+    echo ":: XMonad is the session you log in to (the gear on the login screen has the others)"
+  else
+    echo "!! could not make XMonad your session: pick it with the gear on the login screen"
+  fi
+}
 
 # --- files -------------------------------------------------------------------
 
@@ -237,11 +495,12 @@ copies() {
     "$cfg/x11/Xresources" ~/.Xresources \
     "$cfg/x11/xsessionrc" ~/.xsessionrc \
     "$cfg/x11/xinputrc" ~/.xinputrc \
-    "$cfg/terminator/config" ~/.config/terminator/config \
+    "$(pick config/terminator/config)" ~/.config/terminator/config \
     "$cfg/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf \
     "$cfg/x11/cursor-index.theme" ~/.icons/default/index.theme
+  printf '%s\t%s\n' "$made/plain" ~/.local/share/xm-theme   # for xm-theme
   for d in dunst picom gammastep; do printf '%s\t%s\n' "$(pick config/$d)" ~/.config/"$d"; done
-  for f in "$src"/xmonad/bin/xm-*; do printf '%s\t%s\n' "$f" ~/.local/bin/"${f##*/}"; done
+  for f in "$src"/xmonad/bin/xm-*; do printf '%s\t%s\n' "$(pick "xmonad/bin/${f##*/}")" ~/.local/bin/"${f##*/}"; done
 }
 
 # The photos that come with it: from, to. Not in copies: they are yours to delete.
@@ -483,6 +742,13 @@ uninstall_home() {
     rm -f "$tmp"
     echo "   ~/.bashrc: our line taken out"
   fi
+  if [[ -r $session_before ]]; then
+    if [[ $(session_now) == xmonad ]] && account call SetSession s "$(<"$session_before")" >/dev/null; then
+      echo "   you log in to $(<"$session_before") again"
+    fi
+    rm -f "$session_before"
+  fi
+  rm -f ~/.local/state/xm-first-login
   # the compiled xmonad.hs would go on running without its source
   for bin in "${XDG_DATA_HOME:-$HOME/.local/share}" "${XDG_CACHE_HOME:-$HOME/.cache}"; do
     rm -f "$bin"/xmonad/xmonad-*-linux "$bin"/xmonad/xmonad.errors
@@ -531,11 +797,23 @@ if [[ $mode == install ]] && ((!apt)) && ! command -v xmonad >/dev/null; then
 fi
 
 settings
+# A first install in a terminal, or --setup: the questions. Not with --no-apt,
+# and never where nobody can answer (a script): config/settings.example then.
+if [[ $mode == install ]] && ((apt)) &&
+   { ((setup)) || { [[ ! -e $cfg/settings && -t 0 && -t 1 ]]; }; }; then
+  questions
+  settings
+fi
 make_yours
 case $mode in
   check) check; exit ;;
   uninstall) uninstall; exit ;;
 esac
+
+if [[ ! -e $cfg/settings ]]; then
+  cp "$cfg/settings.example" "$cfg/settings"
+  echo ":: config/settings made from config/settings.example: your layouts, place, programs"
+fi
 
 if ((apt)); then
   echo ":: installing packages"
@@ -549,7 +827,8 @@ mkdir -p ~/.config   # a fresh account has none yet
 touch "$manifest"
 
 put() { # source destination
-  local from=$1 to=$2
+  local from=$1 to=$2 new=0
+  if [[ -f $to && -f $from ]] && ! cmp -s "$from" "$to"; then new=1; fi
   if listed "$to"; then
     :   # ours
   elif [[ -d $to && ! -L $to ]] && rmdir "$to" 2>/dev/null; then
@@ -560,8 +839,12 @@ put() { # source destination
   fi
   rm -rf "$to"
   cp -rp "$from" "$to"   # keep timestamps: unchanged files don't trigger rebuilds
+  # changed, but older than what was built from the one before (the first theme
+  # again): xmonad kept the old colours
+  ((!new)) || touch "$to"
   list "$to"
-  echo "   ${from/#"$made"/$src} -> $to"
+  # after the questions the list has been seen: no line for each of ~80 files
+  ((first_login)) || echo "   ${from/#"$made"/$src} -> $to"
 }
 
 echo ":: copying"
@@ -612,22 +895,17 @@ while IFS=$'\t' read -r from to; do
   if listed "$to" || [[ -e $to ]]; then continue; fi
   cp -p "$from" "$to"
   list "$to"
-  echo "   $from -> $to"
+  ((first_login)) || echo "   $from -> $to"
 done < <(wallpapers)
 
 # the login screen's image (does nothing until the sudo part made its folder)
 ~/.local/bin/xm-login-image || echo "!! the login screen's image could not be made"
 
 # neither the bar nor the pop-ups have a picture without it
-# (not fc-list | grep -q: grep leaves at the first match, and with pipefail the
-# cut-off fc-list then reads as "not found")
-if [[ $(fc-list 2>/dev/null) != *'JetBrainsMono Nerd Font'* ]]; then
-  cat <<'EOF'
-!! The font "JetBrainsMono Nerd Font" isn't installed: the bar's and the pop-ups'
-   icons would be empty boxes. Get JetBrainsMono.zip from
-   https://github.com/ryanoasis/nerd-fonts/releases, unpack it into
-   ~/.local/share/fonts/ and run: fc-cache -f
-EOF
+if ((font)); then get_font; fi
+if ! have_font; then
+  echo '!! The font "JetBrainsMono Nerd Font" is missing: the icons on the bar and in the pop-ups'
+  echo '   would be empty boxes. ./install.sh --font gets it (6 MB, from its GitHub releases).'
 fi
 for p in "${missing_programs[@]}"; do echo "!! $p: install it, or change PROGRAMS in config/settings"; done
 
@@ -648,8 +926,13 @@ fi
 
 echo
 echo "Version $(cat "$src/VERSION") (what changed: CHANGELOG.md)."
+if ((session)); then use_session; fi
+if ((first_login)); then
+  mkdir -p ~/.local/state; touch ~/.local/state/xm-first-login   # xmonad opens the help window once
+fi
+if [[ $(session_now) == xmonad ]]; then echo "Done. Log out and in again."
+else echo 'Done. Log out, pick "XMonad" on the login screen (gear icon), log in.'; fi
 cat <<'EOF'
-Done. Log out, pick "XMonad" on the login screen (gear icon), log in.
 Wallpaper: Super+S picks one, Super+] is the next; put your own in ~/Pictures/Wallpapers.
 Shortcuts: Alt+/ (again to close). Net panel: Alt+Ctrl+/. Programs: Super+letter. Keyboard layout: Super+Space (last used first). Window layouts: Alt+Space.
 Monitors: Alt+Shift+D. Save a layout there and autorandr reapplies it on plug-in.

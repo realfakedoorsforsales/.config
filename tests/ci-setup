@@ -1,0 +1,23 @@
+#!/bin/bash
+# Readies a bare Ubuntu 26.04 for tests/run, as root: install.sh's packages, the
+# icon font, a user (install.sh refuses root). For .github/workflows/tests.yml
+# and a clean virtual machine; it changes the system, so not on yours.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+((EUID == 0)) && [[ -n ${CI:-} ]] || { echo "tests/ci-setup: only as root on a throwaway machine (CI=1)" >&2; exit 2; }
+
+# the list from install.sh, and what a desktop brings but a container doesn't
+packages=()
+eval "$(sed -n '/^packages=(/,/^)/p' install.sh)"
+apt-get update -q
+apt-get install -y -q "${packages[@]}" ca-certificates curl dbus fontconfig git iproute2 \
+  libglib2.0-bin perl procps python3-dbus tzdata wget xauth xkb-data xz-utils yaru-theme-gtk zenity
+
+id tester >/dev/null 2>&1 || useradd -m -s /bin/bash tester
+eval "$(grep -E '^font_(url|sum)=' install.sh)"
+# shellcheck disable=SC2154  # font_url and font_sum: just read from install.sh
+curl -fsSL --retry 3 -o /tmp/font "$font_url" && echo "$font_sum  /tmp/font" | sha256sum -c --quiet
+mkdir -p /usr/local/share/fonts/jetbrains-nerd
+tar -xJf /tmp/font -C /usr/local/share/fonts/jetbrains-nerd --wildcards 'JetBrainsMonoNerdFont-*.ttf'
+fc-cache -f
+chown -R tester: .

@@ -8,6 +8,8 @@
 #   xm-bar sync                    hide or show them as $XDG_RUNTIME_DIR/xm-bar.state
 #                                  says (xmonad writes it and runs this when a
 #                                  fullscreen window comes and goes)
+#   xm-bar config                  the file for xmobar to read: ~/.config/xmobar/xmobarrc,
+#                                  or on a small screen a shorter one made from it
 set -u
 
 # Closing puffs like a program (xm-loading), and the windows take the freed
@@ -71,7 +73,36 @@ sync() {
   if [[ -r $state && $(<"$state") == fullscreen ]]; then ( sleep 2; apply ) & fi
 }
 
+# The whole bar needs ~1850 px; on less its right end (the clock) fell off.
+#   under 1850   no address, the Wi-Fi's icon without its name
+#   under 1550   also no graphics card, temperature or headset battery, a short date
+#   under 1450   also no network speeds (Alt+Ctrl+/ has them)
+# Made again at every start of the bar: a monitor change restarts it.
+config() {
+  local rc=${XDG_CONFIG_HOME:-$HOME/.config}/xmobar/xmobarrc width edits=()
+  local re='([0-9]+)/[0-9]+x[0-9]+/[0-9]+\+' small=$run/xmobarrc
+  # the main monitor ("+*"), or the first where none is
+  width=$(xrandr --listactivemonitors 2>/dev/null)
+  width=$(grep -m1 '+\*' <<<"$width" || grep -m1 ' 0: ' <<<"$width")
+  [[ $width =~ $re ]] && width=${BASH_REMATCH[1]} || width=9999
+  if ((width < 1850)); then
+    edits+=(-e '/Run Com "xm-ip"/d' -e '/%ip%/d' -e '/Run Com "xm-wifi"/s/"bar"/"icon"/')
+  fi
+  if ((width < 1550)); then
+    edits+=(-e '/Run Com "xm-gpu"/d' -e 's/%gpu%//' -e '/Run Com "xm-temp"/d' -e 's/%temp%//'
+            -e '/Run Com "xm-bt"/s/"bar"/"icon"/' -e '/Run Date/s/%a %d %b  /%a %d  /')
+  fi
+  if ((width < 1450)); then
+    edits+=(-e '/Run Com "xm-net"/d' -e 's/  <action=`xm-netwatch`>%net%<\/action>//')
+  fi
+  if ((${#edits[@]})) && sed "${edits[@]}" "$rc" >"$small.new" && mv -f "$small.new" "$small"; then
+    rc=$small
+  fi
+  echo "$rc"
+}
+
 case ${1:-toggle} in
+  config) config ;;
   hide) hide ;;
   show) show ;;
   fullscreen|windowed)
@@ -79,5 +110,5 @@ case ${1:-toggle} in
     sync ;;
   sync) sync ;;
   toggle) if pgrep -x xmobar >/dev/null; then hide; else show; fi ;;
-  *) echo "usage: xm-bar toggle|hide|show|fullscreen|windowed|sync" >&2; exit 2 ;;
+  *) echo "usage: xm-bar toggle|hide|show|fullscreen|windowed|sync|config" >&2; exit 2 ;;
 esac

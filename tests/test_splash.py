@@ -150,6 +150,10 @@ class Splash(SplashCase):
         start = time.monotonic()
         xm.restart()   # Alt+Q: no welcome screen, no wait
         wait_for(lambda: started("xmobar"), 2, what="the bar after a restart")
+        # xmonad stops only a bar its own command started: one from before an
+        # update stayed under the new one
+        ran = [c for c in self.sb.calls() if "xmobar" in c.split("/")[0]]
+        self.assertLess(ran.index("pkill -x xmobar"), next(i for i, c in enumerate(ran) if c.startswith("xmobar ")))
         self.assertLess(time.monotonic() - start, 3)
 
     def test_a_welcome_screen_that_dies_does_not_keep_the_bar_away(self):

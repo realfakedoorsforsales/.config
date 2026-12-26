@@ -1,4 +1,4 @@
-# .config — light xmonad/xmobar setup
+# frostmonad — a light, frosted-glass xmonad desktop (this folder: ~/dev/.config)
 
 Asus Zenbook UM535QE (AMD + NVIDIA, PRIME on-demand), Ubuntu 26.04, X11.
 Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
@@ -9,7 +9,7 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   Never mix Mod+Shift into the program scheme.
 - Super+Space = keyboard layout, last used first (xm-kbd; not XKB's grp: toggle);
   Alt+Space = window layout. Alt+/ = help window, Alt+Ctrl+/ = net panel, Alt+Ctrl+Z = night
-  light panel (all toggle; Claude takes Ctrl+Shift+/).
+  light panel, Alt+Ctrl+T = theme panel (all toggle; Claude takes Ctrl+Shift+/).
   Volume, brightness and keyboard light are on the Fn keys.
 - Removed on purpose, don't bring back: Alt+1..9, Alt+Shift+1..9, Alt+J/K/M,
   Alt+Shift+J/K, Alt+X, Alt+F1 / Alt+Shift+/ (terminal cheat sheet).
@@ -27,7 +27,7 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   opens, a frost puff where it closed (xm-loading; the bar and tray, nearly
   black, open through such a puff too: frosted they were grey); the space it frees is
   taken only once its puff is gone (closingSlot in xmonad.hs). Only glass windows (help,
-  net panel, night light, workspaces) and the welcome/goodbye screens (xm-splash: a blur over the whole
+  net panel, night light, theme, workspaces) and the welcome/goodbye screens (xm-splash: a blur over the whole
   screen, like the lock) fade in and out instead. Hidden is not closed: a workspace
   switch or fullscreen video hiding something shows no effect either way
   (only Alt+Tab does: the window grows over the video and shrinks away).
@@ -66,13 +66,21 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   login-screen file is linked from /etc/gdm3 into /usr/share/gdm/dconf);
   tests/; hooks/ (git core.hooksPath); .claude/ = Claude's review agents, the
   adversarial-diff-review skill and reviews/ (one record per review);
-  .github/ = the release workflow. At the top: install.sh, VERSION,
-  CHANGELOG.md, README.md, LICENSE. A new file goes in one of these.
+  .github/ = GitHub's workflows (tests, release). At the top: install.sh, get.sh
+  (the README's one command), VERSION, CHANGELOG.md, README.md, LICENSE. A new
+  file goes in one of these.
 - Other people install this too. What is personal (layouts, place, programs)
   goes in config/settings (git ignores it; its shared form is
   config/settings.example) and install.sh puts it into the files, never
   straight into a tracked file. What changes the system beyond this desktop is
   an EXTRAS part, off by default. Whatever install.sh adds, --uninstall takes out.
+  What a newcomer must choose is a question in install.sh (questions), with the
+  answer ready, so that Enter all the way gives a working desktop.
+- Colours of the theme are written "#rrggbb" and only as the four purples (or
+  their shades, SHADES in xm-theme): xm-theme swaps those for THEME, for install.sh and for
+  its panel. A new file with colours: add it to paint in install.sh.
+- The bar must fit from 1280 px: a new field says in xm-bar config from which width
+  it shows. Glass windows fit the monitor (fitted in xm-keys-hold).
 
 ## Workflow
 - Edit in this repo, never in ~/.config or ~/.local/bin directly.
@@ -94,6 +102,10 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   back ("Testing the dim, settings back at 14:35"). Put them back after the test,
   also when it fails or is interrupted; if it runs late, show a new time.
 - Don't commit or push unless asked.
+- Ask before deleting anything big or slow to get back (an OS image, a virtual
+  machine's disk, a dataset, a build cache of gigabytes), also when Claude
+  downloaded or made it, and at a task's clean-up: say its size and what getting it
+  back takes. The clean Ubuntu for testing install.sh stays in ~/.cache/xm-vm-test/.
 - Versions: VERSION (X.Y.Z: last for fixes, middle for features or keys, first
   for big changes) with a CHANGELOG.md entry; when asked to release, commit
   and tag vX.Y.Z (annotated). A full review ends with a stamp: a record in

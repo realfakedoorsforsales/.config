@@ -1,0 +1,33 @@
+# tests/run for every push to main and every pull request, on a bare Ubuntu 26.04
+# (a container) with install.sh's own packages. Without the checks that time
+# things: GitHub's machines are slow and shared, they'd fail now and then.
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: tests/ci-setup
+      - name: tests/run
+        run: runuser -u tester -- env HOME=/home/tester XM_TEST_TIMING=0 XM_TEST_JOBS=3 tests/run
+      - name: What failed
+        if: failure()
+        run: tail -n 400 /home/tester/.cache/xm-tests/last-run.log

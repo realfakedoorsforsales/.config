@@ -6,6 +6,27 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.16.0 — 2026-12-26
+
+The setup has a name, **frostmonad**, and one command that installs it:
+
+- `get.sh` gets the latest release, and `install.sh` asks a few questions the first
+  time (layouts, place, browser, colours, optional parts, font, session), each with
+  its answer ready. It lists what it will do before it changes anything. `--setup`
+  asks again; without a terminal, with `--no-apt` or with settings of your own there
+  are no questions.
+- `--font` gets the icon font, checked against a known checksum. `--session` makes
+  XMonad the session you log in to; `--uninstall` puts both back.
+- After those questions the help window opens by itself at the first login, once.
+- `THEME` in `config/settings`: purple (as before), blue, green, red, or four colours
+  of your own, for the borders, bar, pop-ups, terminal and our windows.
+- **Alt+Ctrl+T**, a panel for it, like the night light's: a ready-made theme, or your own
+  colour with a slider. Enter changes the whole desktop in ~3 s (`xm-theme set` does it).
+- Small screens, from 1280×800: the bar leaves out what doesn't fit (it cut off the
+  clock) and the help window shrinks to fit (it was cut off).
+- The tests run on GitHub for every push and pull request.
+- The README has a short film (`tests/shoot_tour.py`), and says what Wayland means for it.
+
 ## 1.15.0 — 2026-12-26
 
 - Five wallpapers come with the setup: photos by Wolfgang Hasselmann (Unsplash),

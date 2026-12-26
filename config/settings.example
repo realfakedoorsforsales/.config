@@ -1,8 +1,8 @@
 # shellcheck shell=bash disable=SC2034
 # What is yours rather than the setup's. install.sh copies this file to
-# config/settings (which git ignores) the first time it runs, and puts what it
-# says into the installed files. Change config/settings, then run
-# ./install.sh again. It is read by bash: no spaces around the =.
+# config/settings (which git ignores) the first time it runs, with your answers
+# to its questions, and puts what it says into the installed files. Change
+# config/settings, then run ./install.sh again; ./install.sh --setup asks again. It is read by bash: no spaces around the =.
 
 # Keyboard layouts, first one first: "us,de". Super+Space switches between
 # them. Empty: the ones the system has (/etc/default/keyboard).
@@ -17,6 +17,12 @@ XKB_OPTIONS=grp_led:scroll
 # Where you are, for the night light's sunset and sunrise: "LATITUDE:LONGITUDE",
 # "52.2:21.0". Empty: your time zone's city.
 LOCATION=
+
+# The colours of the borders, the bar and our windows: purple, blue, green or
+# red; or four of your own, from the darkest: "#453a62 #5e5086 #8f4e8b #c678dd"
+# (separators, frames, headings, the focused window's border). Alt+Ctrl+T has a
+# panel that changes it, here too.
+THEME=purple
 
 # Super+key starts a program: "key | name in the help window | command".
 # One letter or digit; s is taken (the wallpaper picker).

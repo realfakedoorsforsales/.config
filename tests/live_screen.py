@@ -244,6 +244,7 @@ class BarAndTray(Live):
         bars, trays = find("xmobar"), find("panel")
         if not bars or not trays:
             self.skipTest("bar or tray not running")
+        self.assertEqual(len(bars), 1, "an old bar is still under the new one")
         bar = self.s.info(int(bars[0]))
         tray = max((self.s.info(int(t)) for t in trays), key=lambda i: i["width"])
         img = self.grab((0, 0, *self.size))
@@ -368,12 +369,13 @@ class KeyboardLayout(Live):
 
 
 class ToggledWindows(Live):
-    """Alt+/ (help window) and Alt+Ctrl+/ (net panel): a tap opens it,
+    """Alt+/ (help window), Alt+Ctrl+/ (net panel) and Alt+Ctrl+T (theme): a tap opens it,
     centred and in front, on glass (picom blurs what's behind); it stays
     after you let go; the next tap closes it. It fades in once drawn (no
     frame shows the focus border around nothing: that empty frame showed
     while GTK started) and fades out (no jump to the desktop)."""
-    WINDOWS = [("xm-keys", ["Alt_L", "slash"], 800), ("xm-netwatch", ["Control_L", "Alt_L", "slash"], 900)]
+    WINDOWS = [("xm-keys", ["Alt_L", "slash"], 800), ("xm-netwatch", ["Control_L", "Alt_L", "slash"], 900),
+               ("xm-theme-panel", ["Control_L", "Alt_L", "t"], 400)]
 
     def find(self, cls):
         return self.s._run("xdotool", "search", "--onlyvisible", "--classname", f"^{cls}$").stdout.split()

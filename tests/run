@@ -7,6 +7,8 @@
 #   tests/run xmonad          one file: static, xmonad, overview, glass, sign, wallpaper, lock, scripts, hardware, wireless, perf
 #   tests/run -k Fullscreen   only tests whose name contains this
 #   XM_TEST_JOBS=4 tests/run  at most 4 at once (default: half the cores)
+#   XM_TEST_TIMING=0 tests/run  without the checks that time things (QUIET below): for
+#                             a slow or shared machine (GitHub's)
 #   tests/run -v              list every test (each class's list once it's done)
 #   tests/run --live          checks on your real screen (asks first, then a pop-up says
 #                             when your settings are back; see live_screen.py)
@@ -40,7 +42,7 @@ if [[ ${1:-} == --live ]]; then
   echo "  - switch to two empty workspaces and open test windows there (magenta, dark green)" >&2
   [[ ${XM_LIVE_WALLPAPER:-} == 1 ]] && echo "  - change the wallpaper to the next one and fade back to yours" >&2
   echo "  - show two test pop-ups" >&2
-  echo "  - switch the keyboard layout and back (pop-ups), open and close the help window and the net panel" >&2
+  echo "  - switch the keyboard layout and back (pop-ups), open and close the help window, the net panel and the theme panel" >&2
   echo "  - open a Terminator, btop and a slow window (frosted while it loads) for a few seconds" >&2
   echo "  - Alt+Tab from a dark-green fullscreen test window and back" >&2
   echo "  - measure the CPU the bar and background scripts use (~1 min; the bar is hidden for 10 s)" >&2
@@ -158,7 +160,7 @@ fi
 # window (the zoom got 12 under load, and picom fewer frames), and the bar
 # scripts' CPU budget (5% of a core) came out at 5.1% under load. The glass
 # windows' fades (test_glass) are watched frame by frame too.
-QUIET="test_splash.ClosesWindows.test_every_window_puffs_then_the_screen_then_the_power_off test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_workspace_zoom.ZoomThroughPicom test_workspace_zoom.GrowIntoFullscreen test_workspace_zoom.OverFullscreen test_workspace_zoom.JumpZoom test_perf.BarScripts test_splash.SplashTiming test_glass.Help test_glass.NetPanel test_glass.NightLight test_glass.Workspaces"
+QUIET="test_splash.ClosesWindows.test_every_window_puffs_then_the_screen_then_the_power_off test_wallpaper.Fade.test_passes_through_blended_frames test_xmonad.FlashThroughPicom test_workspace_zoom.ZoomThroughPicom test_workspace_zoom.GrowIntoFullscreen test_workspace_zoom.OverFullscreen test_workspace_zoom.JumpZoom test_perf.BarScripts test_splash.SplashTiming test_glass.Help test_glass.NetPanel test_glass.NightLight test_glass.Theme test_glass.Workspaces"
 times=$(dirname "$log")/unit-times
 jobs=${XM_TEST_JOBS:-$(( $(nproc) / 2 > 2 ? $(nproc) / 2 : 2 ))}
 mapfile -t units < <(for u in "${units[@]}"; do
@@ -166,6 +168,11 @@ mapfile -t units < <(for u in "${units[@]}"; do
   q=0; [[ " $QUIET " == *" $u "* ]] && q=1
   echo "$q ${t:-999} $u"        # new ones first: their time is unknown
 done | LC_ALL=C sort -s -k1,1n -k2,2rn | cut -d' ' -f3)
+
+if [[ ${XM_TEST_TIMING:-1} == 0 ]]; then
+  for i in "${!units[@]}"; do [[ " $QUIET " != *" ${units[i]} "* ]] || unset "units[i]"; done
+  echo "tests/run: the checks that time things are left out (XM_TEST_TIMING=0)" >&2
+fi
 
 declare -A rcs=()
 names=() pids=()
