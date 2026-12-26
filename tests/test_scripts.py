@@ -584,7 +584,7 @@ class NightLight(ScriptCase):
         """The [general] keys gammastep reads."""
         c = configparser.ConfigParser()
         c.read(self.ini)
-        self.assertEqual(c["manual"]["lat"], "52.2", "the place is gone")
+        self.assertEqual(c["manual"]["lat"], "51.5", "the place is gone")
         return dict(c["general"])
 
     def test_nothing_kept_yet_runs_the_config_as_it_is(self):
@@ -1581,7 +1581,42 @@ class NumLock(ScriptCase):
         self.assertIn('spawnOnce "xm-kbd numlock"', (REPO / "xmonad/xmonad.hs").read_text())
 
 
-class InstallScript(ScriptCase):
+class InstallBase(ScriptCase):
+    """install.sh on a copy of the repo, into a throwaway home."""
+
+    def setUp(self):
+        super().setUp()
+        self.repo = self.sb.root / "repo"
+        shutil.copytree(REPO, self.repo, ignore=shutil.ignore_patterns(".git", "tests", "docs", "__pycache__", "settings"))
+        self.sb.stub("git", LOG_STUB + "exit 1\n")   # not a repo: leaves git's hooks setting alone
+        # everything outside the home it reads or writes: a fake /
+        self.fake = self.sb.root / "fake"
+        (self.fake / "etc").mkdir(parents=True)
+        (self.fake / "etc/os-release").write_text('ID=ubuntu\nVERSION_ID="26.04"\n')
+        self.sb.env["XM_ROOT"] = str(self.fake)
+        self.settings()
+
+    def settings(self, **changed):
+        """config/settings: what the repo's own files say, but for what is given."""
+        lines = {"LAYOUTS": "gb,by,ru", "LAYOUT_VARIANTS": "", "XKB_OPTIONS": "grp_led:scroll,lv3:ralt_alt",
+                 "LOCATION": "51.5:0.0", "EXTRAS": "()",
+                 "PROGRAMS": '("t | Telegram | telegram-desktop" "c | Claude | xm-claude" '
+                             '"w | LibreWolf | librewolf" "f | Files | nautilus")', **changed}
+        (self.repo / "config/settings").write_text("".join(f"{k}={v}\n" for k, v in lines.items()))
+
+    def script(self, *args):
+        return self.sb.run("bash", self.repo / "install.sh", *args, timeout=60)
+
+    def install(self, *args):
+        r = self.script(*(args or ("--no-apt",)))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def installed(self, path):
+        return (self.sb.home / path).read_text()
+
+
+class InstallScript(InstallBase):
     """install.sh --no-apt on a copy of the repo, into a throwaway home: every
     file lands where the session reads it (the folders moved once), and a
     script it installed before that the repo no longer has is removed."""
@@ -1608,17 +1643,6 @@ class InstallScript(ScriptCase):
         "config/x11/xinputrc": ".xinputrc",
         "config/x11/cursor-index.theme": ".icons/default/index.theme",
     }
-
-    def setUp(self):
-        super().setUp()
-        self.repo = self.sb.root / "repo"
-        shutil.copytree(REPO, self.repo, ignore=shutil.ignore_patterns(".git", "tests", "docs", "__pycache__"))
-        self.sb.stub("git", LOG_STUB + "exit 1\n")   # not a repo: leaves git's hooks setting alone
-
-    def install(self):
-        r = self.sb.run("bash", self.repo / "install.sh", "--no-apt", timeout=60)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        return r.stdout
 
     def test_every_file_lands_where_the_session_reads_it(self):
         self.install()
@@ -1701,9 +1725,6 @@ class InstallScript(ScriptCase):
         self.assertTrue(mine.exists(), "a script of your own, never installed by install.sh")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
     def test_bash_history_is_hooked_into_bashrc_once(self):
         """One line at the end of your ~/.bashrc, nothing else in it touched."""
         rc = self.sb.home / ".bashrc"
@@ -1727,6 +1748,295 @@ if __name__ == "__main__":
         new.write_text("#0\nmine\n")
         self.install()
         self.assertEqual(new.read_text(), "#0\nmine\n", "written over")
+
+
+class InstallFont(InstallBase):
+    def test_the_font_is_missed_only_when_it_is_missing(self):
+        """Found early in a long list, it was called missing: grep -q left at
+        the first match, and fc-list, cut off, failed the pipe."""
+        warning = 'The font "JetBrainsMono Nerd Font" isn\'t installed'
+        for there in (True, False):
+            with self.subTest(there=there):
+                first = "echo '/f/a.ttf: JetBrainsMono Nerd Font:style=Bold'\n" if there else ""
+                self.sb.stub("fc-list", "#!/bin/bash\n" + first +
+                             "for ((i = 0; i < 20000; i++)); do echo \"/f/$i.ttf: Other Font $i:style=Regular\"; done\n")
+                (self.assertNotIn if there else self.assertIn)(warning, self.install())
+
+
+class InstallSettings(InstallBase):
+    """What is yours, from config/settings, in the installed files."""
+
+    def test_the_first_run_makes_it_from_the_example(self):
+        """Layouts from the system, the place from its time zone."""
+        (self.repo / "config/settings").unlink()
+        (self.fake / "etc/default").mkdir()
+        (self.fake / "etc/default/keyboard").write_text('XKBLAYOUT="us,de"\nXKBVARIANT=",nodeadkeys"\n')
+        (self.fake / "etc/localtime").symlink_to("/usr/share/zoneinfo/America/New_York")
+        out = self.install()
+        self.assertIn("config/settings made", out)
+        self.assertEqual((self.repo / "config/settings").read_text(), (REPO / "config/settings.example").read_text())
+        self.assertIn('Run Kbd [("us", "US"), ("de(nodeadkeys)", "DE"), ("de", "DE")]', self.installed(".config/xmobar/xmobarrc"))
+        self.assertRegex(self.installed(".config/gammastep/config.ini"), r"(?m)^lat=40\.7\nlon=-74\.0$")
+        hs = self.installed(".config/xmonad/xmonad.hs")
+        self.assertRegex(hs, r'\[ \("M4-w", run "Browser" +"x-www-browser"\)')
+        self.assertNotIn("telegram-desktop\")", hs)
+        self.assertIn('"xm-wallpaper pick"', hs)
+
+    def test_no_time_zone_is_greenwich(self):
+        self.settings(LOCATION="")
+        self.install()
+        self.assertIn("lat=51.5\nlon=0.0\n", self.installed(".config/gammastep/config.ini"))
+
+    def test_programs_of_your_own_build(self):
+        """The real compiler reads what it wrote."""
+        self.settings(PROGRAMS='("w | Web (fast) | x-www-browser --new-window" "1 | Notes | sh")')
+        out = self.install()
+        self.assertIn("Super+W (Web (fast)): x-www-browser isn't installed" if not shutil.which("x-www-browser")
+                      else "Done.", out)
+        hs = self.sb.home / ".config/xmonad/xmonad.hs"
+        self.assertIn('("M4-1", run "Notes"', hs.read_text())
+        if os.access("/usr/bin/ghc", os.X_OK):
+            r = subprocess.run(["/usr/bin/ghc", "-fno-code", "-v0", str(hs)], capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_program_that_is_missing_is_named(self):
+        self.settings(PROGRAMS='("w | Browser | no-such-browser")')
+        self.assertIn("Super+W (Browser): no-such-browser isn't installed", self.install())
+
+    def test_a_mistake_installs_nothing(self):
+        for wrong in ({"LAYOUTS": "'us de'"}, {"LOCATION": "Warsaw"}, {"EXTRAS": "(amd64)"},
+                      {"PROGRAMS": "()"}, {"PROGRAMS": '("s | Shop | sh")'}, {"PROGRAMS": '("w | Browser")'},
+                      {"PROGRAMS": '("w | A | sh" "w | B | sh")'}, {"XKB_OPTIONS": "'a/b'"}):
+            with self.subTest(wrong=wrong):
+                self.settings(**wrong)
+                r = self.script("--no-apt")
+                self.assertEqual(r.returncode, 1, r.stdout)
+                self.assertIn("config/settings: ", r.stderr)
+                self.assertFalse((self.sb.home / ".local/bin").exists())
+
+    def test_the_battery_goes_by_its_own_name(self):
+        supply = self.sb.root / "sys/class/power_supply"
+        (supply / "BAT1").mkdir(parents=True)
+        self.install()
+        self.assertIn('BatteryP ["BAT1"]', self.installed(".config/xmobar/xmobarrc"))
+        (supply / "BAT1").rmdir()   # a desktop computer
+        self.install()
+        self.assertNotIn("%battery%", self.installed(".config/xmobar/xmobarrc"))
+
+    def test_a_file_keeps_its_time_so_xmonad_is_not_rebuilt(self):
+        self.install()
+        hs = self.sb.home / ".config/xmonad/xmonad.hs"
+        first = hs.stat().st_mtime_ns
+        self.install()
+        self.assertEqual(hs.stat().st_mtime_ns, first)
+
+
+class InstallSystem(InstallBase):
+    """install.sh with sudo, on a fake / ($XM_ROOT): sudo is a stub that does
+    only what touches files there, and logs the rest."""
+
+    SUDO = LOG_STUB.rstrip("\n") + """
+case $1 in
+  install) shift; [ "$1 $2 $3 $4 $5" = "-D -o root -g root" ] && { shift 5; set -- -D "$@"; }; exec install "$@" ;;
+  cmp|test|grep|mv|rm|ln) exec "$@" ;;
+  update-initramfs) exit "${XM_TEST_INITRAMFS:-0}" ;;
+esac
+exit 0
+"""
+    EXTRA = {"amd": ["etc/dracut.conf.d/xm-amdgpu.conf"],
+             "kbd-light": ["etc/udev/rules.d/89-xm-kbdlight.rules", "etc/dracut.conf.d/xm-kbdlight.conf"],
+             "login-screen": ["etc/gdm3/xm-login-screen.dconf", "etc/gdm3/xm-login-logo.png",
+                              "usr/share/gdm/dconf/95-xm-login-screen", "var/lib/xm-login"],
+             "net-panel": ["usr/local/sbin/xm-netwatch-feed", "etc/sudoers.d/xm-netwatch"],
+             "battery-off": ["etc/UPower/UPower.conf.d/70-xm-critical.conf"]}
+    BASE = ["etc/X11/xorg.conf.d/00-keyboard.conf", "etc/X11/xorg.conf.d/30-touchpad.conf",
+            "etc/udev/rules.d/91-kbd-backlight-video.rules", "etc/udev/rules.d/92-battery-limit-video.rules"]
+
+    def setUp(self):
+        super().setUp()
+        self.sb.stub("sudo", self.SUDO)
+        for d in ("etc/gdm3", "usr/share/gdm/dconf"):
+            (self.fake / d).mkdir(parents=True)
+        (self.sb.root / "sys/bus/pci/drivers/amdgpu").mkdir(parents=True)
+        (self.sb.root / "sys/class/leds/asus::kbd_backlight").mkdir(parents=True)
+
+    def there(self, paths):
+        return [p for p in paths if os.path.lexists(self.fake / p)]
+
+    def test_a_plain_install_leaves_the_risky_parts_out(self):
+        out = self.install("--force")
+        self.assertEqual(self.there(self.BASE), self.BASE)
+        for part, files in self.EXTRA.items():
+            self.assertEqual(self.there(files), [], part)
+            self.assertIn(f"left out (config/settings says what it does): --{part}", out)
+        calls = "\n".join(self.sb.calls())
+        self.assertIn("sudo apt-get install -y xmonad", calls)
+        for never in ("update-initramfs", "generate-config", "visudo", "restart upower"):
+            self.assertNotIn(never, calls)
+
+    def test_each_option_adds_its_part_alone(self):
+        for part, files in self.EXTRA.items():
+            with self.subTest(part=part):
+                self.install(f"--{part}")
+                self.assertEqual(self.there(files), files)
+                others = [f for p, fs in self.EXTRA.items() if p != part for f in fs]
+                self.assertEqual(self.there(others), [])
+                self.assertEqual(self.script("--uninstall").returncode, 0)
+                self.assertEqual(self.there(files + self.BASE), [])
+
+    def test_extras_in_settings_do_the_same_and_a_second_run_changes_nothing(self):
+        self.settings(EXTRAS=f"({' '.join(self.EXTRA)})")
+        self.install("--force")
+        every = [f for fs in self.EXTRA.values() for f in fs]
+        self.assertEqual(self.there(every), every)
+        self.assertEqual((self.fake / "etc/sudoers.d/xm-netwatch").stat().st_mode & 0o777, 0o440)
+        calls = self.sb.calls()
+        self.assertIn("sudo update-initramfs -u -k all", calls)
+        self.assertIn("sudo systemctl restart upower", calls)
+        self.sb.clear_calls()
+        self.install("--force")
+        again = "\n".join(self.sb.calls())
+        for never in ("sudo install", "sudo mv", "update-initramfs", "restart upower", "generate-config"):
+            self.assertNotIn(never, again)
+
+    def test_a_failed_initramfs_is_tried_again(self):
+        self.sb.env["XM_TEST_INITRAMFS"] = "1"
+        r = self.script("--amd")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("initramfs rebuild failed", r.stderr)
+        self.assertEqual(self.there(self.EXTRA["amd"]), [])
+
+    def test_amd_without_such_a_card_is_left_out(self):
+        (self.sb.root / "sys/bus/pci/drivers/amdgpu").rmdir()
+        self.assertIn("no card here uses the amdgpu driver", self.install("--amd"))
+        self.assertEqual(self.there(self.EXTRA["amd"]), [])
+
+    def test_the_keyboard_light_rebuilds_the_initramfs(self):
+        """After its files are there, again after a failure, and once they're
+        gone; a failure leaves the other part's file, already built in, alone."""
+        def rebuilds():
+            return self.sb.calls().count("sudo update-initramfs -u -k all")
+        conf = self.EXTRA["kbd-light"][1:]
+        self.install("--amd")
+        self.sb.clear_calls()
+        self.sb.env["XM_TEST_INITRAMFS"] = "1"
+        self.assertEqual(self.script("--kbd-light").returncode, 1)
+        self.assertEqual(self.there(conf + self.EXTRA["amd"]), self.EXTRA["amd"])
+        self.sb.env["XM_TEST_INITRAMFS"] = "0"
+        self.sb.clear_calls()
+        self.install("--kbd-light")
+        self.assertEqual(self.there(conf), conf)
+        self.assertEqual(rebuilds(), 1)
+        calls = self.sb.calls()
+        self.assertGreater(calls.index("sudo update-initramfs -u -k all"),
+                           max(i for i, c in enumerate(calls) if "kbdlight" in c and c.startswith("sudo install")))
+        self.assertNotIn("sudo udevadm control --reload", calls)   # its rule does nothing here
+        self.sb.clear_calls()
+        self.assertEqual(self.script("--uninstall").returncode, 0)
+        self.assertEqual(rebuilds(), 1)
+
+    def test_the_keyboard_light_without_one_is_left_out(self):
+        (self.sb.root / "sys/class/leds/asus::kbd_backlight").rmdir()
+        self.assertIn("no ASUS keyboard light here", self.install("--kbd-light"))
+        self.assertEqual(self.there(self.EXTRA["kbd-light"]), [])
+
+    def test_a_system_file_of_yours_comes_back(self):
+        """localectl writes a file of the very same name."""
+        mine = self.fake / "etc/X11/xorg.conf.d/00-keyboard.conf"
+        mine.parent.mkdir(parents=True)
+        mine.write_text("# Written by systemd-localed(8)\n")
+        self.install("--force")
+        self.assertIn("XkbLayout", mine.read_text())
+        self.settings(LAYOUTS="us")   # ours by now: replaced without a second backup
+        self.install("--force")
+        self.assertEqual(len(list(mine.parent.glob("*.bak-*"))), 1)
+        self.assertEqual(self.script("--uninstall").returncode, 0)
+        self.assertEqual(mine.read_text(), "# Written by systemd-localed(8)\n")
+        self.assertEqual(list(mine.parent.glob("*.bak-*")), [])
+
+
+class InstallGuards(InstallBase):
+    def test_another_system_is_refused_and_nothing_changes(self):
+        (self.fake / "etc/os-release").write_text("ID=ubuntu\nVERSION_ID=24.04\n")
+        (self.repo / "config/settings").unlink()
+        r = self.script()
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("this is ubuntu 24.04", r.stderr)
+        self.assertEqual(list(self.sb.home.iterdir()), [])
+        self.assertFalse((self.repo / "config/settings").exists())
+        self.assertEqual(self.sb.calls(), [])
+        self.install("--no-apt", "--force")
+
+    def test_no_apt_before_the_packages_are_there_changes_nothing(self):
+        """It copied everything, then failed to build."""
+        self.sb.env["PATH"] = str(self.sb.root / "few")
+        (self.sb.root / "few").mkdir()
+        for prog in ("bash", "dirname", "date"):   # not xmonad, real or stub
+            (self.sb.root / "few" / prog).symlink_to(shutil.which(prog))
+        r = self.script("--no-apt")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("xmonad isn't installed yet", r.stderr)
+        self.assertEqual(list(self.sb.home.iterdir()), [])
+
+    def test_a_part_that_needs_sudo_with_no_apt_is_refused(self):
+        r = self.script("--no-apt", "--amd")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("needs sudo", r.stderr)
+
+
+class Uninstall(InstallBase):
+    def tree(self):
+        return {str(p.relative_to(self.sb.home)): p.read_text() if p.is_file() else None
+                for p in self.sb.home.rglob("*")}
+
+    def uninstall(self, *args):
+        r = self.script("--uninstall", "--no-apt", *args)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout
+
+    def test_the_home_is_as_before(self):
+        """Files of yours, a link and ~/.bashrc included; folders it made for
+        your pictures and the shared history stay."""
+        home = self.sb.home
+        (home / ".config/dunst").mkdir(parents=True)
+        (home / ".config/dunst/dunstrc").write_text("mine\n")
+        (home / "dotfiles").mkdir()
+        (home / "dotfiles/Xresources").write_text("mine too\n")
+        (home / ".Xresources").symlink_to("dotfiles/Xresources")
+        (home / ".bashrc").write_text("alias l=ls\n")
+        before = self.tree()
+        self.install()
+        self.assertNotEqual(self.tree(), before)
+        self.install()
+        self.uninstall()
+        left = {p: t for p, t in self.tree().items() if p not in before}
+        self.assertEqual({p for p in left if not p.startswith("Pictures")} - {".config/.xm-installed"},
+                         {p for p in left if p in (".local", ".local/bin", ".icons")})
+        self.assertEqual({p: t for p, t in self.tree().items() if p in before}, before)
+        self.assertTrue((home / ".Xresources").is_symlink())
+
+    def test_what_you_changed_in_place_is_kept(self):
+        self.install()
+        rc = self.sb.home / ".config/picom/picom.conf"
+        rc.write_text("my own work\n")
+        self.uninstall()
+        (kept,) = (self.sb.home / ".config").glob("picom.changed-*")
+        self.assertEqual((kept / "picom.conf").read_text(), "my own work\n")
+
+    def test_not_from_inside_the_session(self):
+        self.install()
+        self.sb.env["XDG_CURRENT_DESKTOP"] = "xmonad"
+        r = self.script("--uninstall", "--no-apt")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("log in to Ubuntu's own", r.stderr)
+        self.assertTrue((self.sb.home / ".local/bin/xm-kbd").exists())
+
+    def test_nothing_installed_nothing_removed(self):
+        mine = self.sb.home / ".Xresources"
+        mine.write_text("mine\n")
+        r = self.script("--uninstall")
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(mine.read_text(), "mine\n")
 
 
 class Terminal:

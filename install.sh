@@ -13,25 +13,60 @@
 #   config/x11/xinputrc                    -> ~/.xinputrc (no IBus in X sessions)
 #   config/xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
 #   config/system/xorg.conf.d/*            -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
-#   config/system/upower/*.conf            -> /etc/UPower/UPower.conf.d/ (at 2% battery; sudo)
-#   config/system/sbin/xm-netwatch-feed    -> /usr/local/sbin/ (net panel's root half; sudo)
-#   config/system/sudoers.d/xm-netwatch    -> /etc/sudoers.d/ (runs it without a password; sudo)
-#   config/system/dracut/*.conf            -> /etc/dracut.conf.d/ (amdgpu from boot on; sudo)
-#   config/system/gdm/xm-login-screen      -> /etc/gdm3/, linked into GDM's settings (login
-#                                             screen: blurred wallpaper, logo; sudo), /var/lib/xm-login/
-#   config/system/gdm/xm-login-logo.png    -> /etc/gdm3/ (the login screen's logo; sudo)
+#   config/system/udev/*                   -> /etc/udev/rules.d/ (keyboard light, charge limit; sudo)
 #   hooks/                                 this repo's git hooks: tests before every push
+# and, only when asked for (EXTRAS in config/settings, or the option):
+#   --battery-off   config/system/upower/*.conf   -> /etc/UPower/UPower.conf.d/ (off at 1% battery)
+#   --net-panel     config/system/sbin/*          -> /usr/local/sbin/ (net panel's root half)
+#                   config/system/sudoers.d/*     -> /etc/sudoers.d/ (runs it without a password)
+#   --amd           config/system/dracut/*amdgpu* -> /etc/dracut.conf.d/ (amdgpu from boot on)
+#   --kbd-light     config/system/dracut/*kbd*    -> /etc/dracut.conf.d/, /etc/udev/rules.d/ (keyboard
+#                                                    light on at the disk password)
+#   --login-screen  config/system/gdm/*           -> /etc/gdm3/, linked into GDM's settings (login
+#                                                    screen: blurred wallpaper, logo), /var/lib/xm-login/
+# What is yours (layouts, place, programs, extras) comes from config/settings,
+# made from config/settings.example the first time.
 # An existing, different file or folder is moved to NAME.bak-DATE first.
-# Edit here in ~/dev/.config, then run again to update the copies.
-#   ./install.sh            packages + copy + recompile
-#   ./install.sh --no-apt   copy + recompile only
-#   ./install.sh --check    only say which installed files differ from this folder
-#                           and which of the session's programs aren't running
+# Edit here, in the repo, then run again to update the copies.
+#   ./install.sh              packages + copy + recompile
+#   ./install.sh --no-apt     copy + recompile only (no sudo)
+#   ./install.sh --check      only say which installed files differ from this folder
+#                             and which of the session's programs aren't running
+#   ./install.sh --uninstall  take it all out again and put the .bak-DATE files back
+#                             (with --no-apt: only what is in your home, no sudo)
+#   --force                   on another system than Ubuntu 26.04, or uninstalling from
+#                             inside the session: try anyway
 set -euo pipefail
 
 src=$(cd "$(dirname "$0")" && pwd)
 cfg=$src/config
 stamp=$(date +%Y%m%d-%H%M%S)
+root=${XM_ROOT:-}        # the tests' fake / for everything outside your home
+sysfs=${XM_SYS:-/sys}    # and their fake /sys
+manifest=~/.config/.xm-installed   # paths this script installed: replaced without a backup
+
+usage() {
+  echo "usage: ./install.sh [--no-apt] [--amd] [--kbd-light] [--login-screen] [--net-panel] [--battery-off] [--force]
+       ./install.sh --check
+       ./install.sh --uninstall [--no-apt] [--force]"
+}
+stop() { echo "!! $1" >&2; exit "${2:-1}"; }
+
+mode=install apt=1 force=0 asked=()
+for arg; do
+  case $arg in
+    --no-apt) apt=0 ;;
+    --check) mode=check ;;
+    --uninstall) mode=uninstall ;;
+    --amd|--kbd-light|--login-screen|--net-panel|--battery-off) asked+=("${arg#--}") ;;
+    --force) force=1 ;;
+    -h|--help) usage; exit ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+if ((${#asked[@]})) && { ((!apt)) || [[ $mode != install ]]; }; then
+  stop "--${asked[0]} needs sudo: leave out --no-apt, --check and --uninstall" 2
+fi
 
 packages=(
   xmonad libghc-xmonad-contrib-dev    # the window manager, and the GHC + libraries xmonad.hs builds with
@@ -51,13 +86,147 @@ packages=(
   xvfb shellcheck python3-pyflakes    # tests/run: a hidden X screen, script checks (bash, Python)
 )
 
-# Every copied file or folder: from (in the repo), to.
+
+# --- what is yours: config/settings -----------------------------------------
+
+LAYOUTS='' LAYOUT_VARIANTS='' XKB_OPTIONS='' LOCATION='' PROGRAMS=() EXTRAS=()
+
+bad() { stop "config/settings: $1"; }
+
+settings() {
+  local file=$cfg/settings e
+  if [[ ! -e $file ]]; then
+    if [[ $mode == install ]]; then
+      cp "$cfg/settings.example" "$file"
+      echo ":: config/settings made from config/settings.example: your layouts, place, programs"
+    else
+      file=$cfg/settings.example
+    fi
+  fi
+  # shellcheck source=config/settings.example
+  . "$file"
+
+  if [[ -z $LAYOUTS ]]; then   # the system's
+    LAYOUTS=$(system_keyboard XKBLAYOUT) LAYOUT_VARIANTS=$(system_keyboard XKBVARIANT)
+    LAYOUTS=${LAYOUTS:-us}
+  fi
+  [[ $LAYOUTS =~ ^[a-z]+(,[a-z]+)*$ ]] || bad "LAYOUTS=$LAYOUTS isn't like us,de"
+  [[ $LAYOUT_VARIANTS =~ ^[A-Za-z0-9_,-]*$ ]] || bad "LAYOUT_VARIANTS=$LAYOUT_VARIANTS isn't like ,nodeadkeys"
+  [[ $XKB_OPTIONS =~ ^[A-Za-z0-9_:,-]*$ ]] || bad "XKB_OPTIONS=$XKB_OPTIONS isn't like grp_led:scroll,lv3:ralt_alt"
+  [[ -n $LOCATION ]] || LOCATION=$(timezone_place)
+  [[ $LOCATION =~ ^-?[0-9]{1,2}(\.[0-9]+)?:-?[0-9]{1,3}(\.[0-9]+)?$ ]] || bad "LOCATION=$LOCATION isn't like 52.2:21.0"
+  for e in "${EXTRAS[@]}"; do
+    [[ $e =~ ^(amd|kbd-light|login-screen|net-panel|battery-off)$ ]] || bad "EXTRAS has no part called $e"
+  done
+}
+
+# A value from /etc/default/keyboard; nothing where there is no such file.
+system_keyboard() {
+  local file=$root/etc/default/keyboard
+  [[ ! -r $file ]] || sed -n "s/^$1=\"\?\([^\"]*\)\"\?\$/\1/p" "$file" | tail -n 1
+}
+
+# The time zone's city, from the system's own table ("+5215+02100", degrees
+# and minutes, sometimes seconds). Unknown (UTC): Greenwich.
+timezone_place() {
+  local zone table=/usr/share/zoneinfo/zone.tab
+  zone=$(readlink -f "$root/etc/localtime" 2>/dev/null) || zone=
+  awk -v zone="${zone#*/zoneinfo/}" '
+    function degrees(s,   sign, d, m) {   # +DDMM[SS] or +DDDMM[SS]
+      sign = substr(s, 1, 1) == "-" ? -1 : 1; s = substr(s, 2)
+      d = length(s) % 2 ? 3 : 2; m = substr(s, d + 1, 2)
+      return sprintf("%.1f", sign * (substr(s, 1, d) + m / 60))
+    }
+    $3 == zone && match(substr($2, 2), /[+-]/) {
+      print degrees(substr($2, 1, RSTART)) ":" degrees(substr($2, RSTART + 1)); found = 1; exit
+    }
+    END { if (!found) print "51.5:0.0" }' "$table" 2>/dev/null || echo 51.5:0.0
+}
+
+# The files that hold something of yours are made here, laid out as in the
+# repo; pick says which copy of a file to install.
+made=
+trap '[[ -z $made ]] || rm -rf "$made"' EXIT
+pick() { if [[ -e $made/$1 ]]; then echo "$made/$1"; else echo "$src/$1"; fi; }
+
+make_yours() {
+  local f i layout variant kbd='' seen=' ' rows='' row key name cmd used=' ' sep='[' bat bats xmobarrc
+  local -a layouts variants
+  made=$(mktemp -d)
+  mkdir -p "$made"/xmonad "$made"/config/{gammastep,system/xorg.conf.d}
+  cp -rp "$src/xmonad/xmobar" "$made/xmonad/"
+
+  # keyboard: X's layouts, and their names on the bar
+  sed -e "s/\(Option \"XkbLayout\"\) .*/\1 \"$LAYOUTS\"/" \
+      -e "s/\(Option \"XkbVariant\"\) .*/\1 \"$LAYOUT_VARIANTS\"/" \
+      -e "s/\(Option \"XkbOptions\"\) .*/\1 \"$XKB_OPTIONS\"/" \
+    "$cfg/system/xorg.conf.d/00-keyboard.conf" >"$made/config/system/xorg.conf.d/00-keyboard.conf"
+  IFS=, read -ra layouts <<<"$LAYOUTS"
+  IFS=, read -ra variants <<<"$LAYOUT_VARIANTS"
+  for i in "${!layouts[@]}"; do
+    layout=${layouts[i]} variant=${variants[i]:-}
+    if [[ -n $variant ]]; then kbd+=", (\"$layout($variant)\", \"${layout^^}\")"; fi
+    [[ $seen == *" $layout "* ]] || kbd+=", (\"$layout\", \"${layout^^}\")"
+    seen+="$layout "
+  done
+  xmobarrc=$made/xmonad/xmobar/xmobarrc
+  sed -i "s/Run Kbd \[.*\]/Run Kbd [${kbd#, }]/" "$xmobarrc"
+
+  # the battery's own name; no battery, no field
+  bats=("$sysfs"/class/power_supply/BAT*)
+  if [[ -e ${bats[0]} ]]; then
+    bat=${bats[0]##*/}
+    sed -i "s/\"BAT0\"/\"$bat\"/" "$xmobarrc"
+  elif [[ -d $sysfs/class/power_supply ]]; then
+    sed -i '/<action=`xm-battery`/d' "$xmobarrc"
+  fi
+
+  # the night light's place
+  sed -e "s/^lat=.*/lat=${LOCATION%:*}/" -e "s/^lon=.*/lon=${LOCATION#*:}/" \
+    "$cfg/gammastep/config.ini" >"$made/config/gammastep/config.ini"
+
+  # Super+key programs, between the two marks in xmonad.hs
+  for row in "${PROGRAMS[@]}"; do
+    [[ $row =~ ^\ *([a-z0-9])\ *\|\ *([^|\"\\]*[^|\"\\\ ])\ *\|\ *([^|\"\\]*[^|\"\\\ ])\ *$ ]] ||
+      bad "PROGRAMS: \"$row\" isn't like \"w | Browser | x-www-browser\""
+    key=${BASH_REMATCH[1]} name=${BASH_REMATCH[2]} cmd=${BASH_REMATCH[3]}
+    [[ $key != s ]] || bad "PROGRAMS: Super+S is the wallpaper picker, pick another key for $name"
+    [[ $used != *" $key "* ]] || bad "PROGRAMS: Super+$key is there twice"
+    used+="$key "
+    printf -v row '        %s ("M4-%s", run %-27s "%s")\n' "$sep" "$key" "\"$name\"" "$cmd"
+    rows+=$row sep=,
+    if [[ ! -x $src/xmonad/bin/${cmd%% *} ]] && ! command -v "${cmd%% *}" >/dev/null; then
+      missing_programs+=("Super+${key^^} ($name): ${cmd%% *} isn't installed")
+    fi
+  done
+  [[ -n $rows ]] || bad "PROGRAMS needs at least one program"
+  ROWS=$rows awk '
+    /^ *-- end of programs$/ { skip = 0 }
+    !skip { print }
+    /^ *-- programs: install.sh/ { printf "%s", ENVIRON["ROWS"]; skip = 1 }' \
+    "$src/xmonad/xmonad.hs" >"$made/xmonad/xmonad.hs"
+
+  # The repo's time where nothing changed, else the newer of the two: xmonad
+  # rebuilds when its source is newer than the program.
+  while IFS= read -r f; do
+    if ! cmp -s "$made/$f" "$src/$f" && [[ $cfg/settings -nt $src/$f ]]; then
+      touch -r "$cfg/settings" "$made/$f"
+    else
+      touch -r "$src/$f" "$made/$f"
+    fi
+  done < <(cd "$made" && find . -type f -printf '%P\n')
+}
+missing_programs=()
+
+# --- files -------------------------------------------------------------------
+
+# Every file or folder copied into your home: from, to.
 copies() {
   local d f
   printf '%s\t%s\n' \
-    "$src/xmonad/xmonad.hs" ~/.config/xmonad/xmonad.hs \
+    "$(pick xmonad/xmonad.hs)" ~/.config/xmonad/xmonad.hs \
     "$src/xmonad/build" ~/.config/xmonad/build \
-    "$src/xmonad/xmobar" ~/.config/xmobar \
+    "$(pick xmonad/xmobar)" ~/.config/xmobar \
     "$cfg/autostart/picom.desktop" ~/.config/autostart/picom.desktop \
     "$cfg/gtk-3.0/settings.ini" ~/.config/gtk-3.0/settings.ini \
     "$cfg/gtk-4.0/settings.ini" ~/.config/gtk-4.0/settings.ini \
@@ -69,30 +238,52 @@ copies() {
     "$cfg/terminator/config" ~/.config/terminator/config \
     "$cfg/xdg-desktop-portal/xmonad-portals.conf" ~/.config/xdg-desktop-portal/xmonad-portals.conf \
     "$cfg/x11/cursor-index.theme" ~/.icons/default/index.theme
-  for d in dunst picom gammastep; do printf '%s\t%s\n' "$cfg/$d" ~/.config/"$d"; done
+  for d in dunst picom gammastep; do printf '%s\t%s\n' "$(pick config/$d)" ~/.config/"$d"; done
   for f in "$src"/xmonad/bin/xm-*; do printf '%s\t%s\n' "$f" ~/.local/bin/"${f##*/}"; done
 }
 
-# The system files (the sudo part above), for --check.
-system_copies() {
+# Every system file: the part it belongs to (base: always), from, to, its mode.
+system_files() {
   local f
-  for f in "$cfg"/system/xorg.conf.d/*.conf; do printf '%s\t%s\n' "$f" "/etc/X11/xorg.conf.d/${f##*/}"; done
-  for f in "$cfg"/system/upower/*.conf; do printf '%s\t%s\n' "$f" "/etc/UPower/UPower.conf.d/${f##*/}"; done
-  printf '%s\t%s\n' \
-    "$cfg/system/dracut/xm-amdgpu.conf" /etc/dracut.conf.d/xm-amdgpu.conf \
-    "$cfg/system/gdm/xm-login-screen" /etc/gdm3/xm-login-screen.dconf \
-    "$cfg/system/gdm/xm-login-logo.png" /etc/gdm3/xm-login-logo.png \
-    "$cfg/system/sbin/xm-netwatch-feed" /usr/local/sbin/xm-netwatch-feed
+  for f in "$cfg"/system/xorg.conf.d/*.conf; do
+    printf '%s\t' base "$(pick "config/system/xorg.conf.d/${f##*/}")" "$root/etc/X11/xorg.conf.d/${f##*/}"; echo 644
+  done
+  for f in "$cfg"/system/udev/*.rules; do
+    printf '%s\t' base "$f" "$root/etc/udev/rules.d/${f##*/}"; echo 644
+  done
+  for f in "$cfg"/system/upower/*.conf; do
+    printf '%s\t' battery-off "$f" "$root/etc/UPower/UPower.conf.d/${f##*/}"; echo 644
+  done
+  printf '%s\t%s\t%s\t%s\n' \
+    amd "$cfg/system/dracut/xm-amdgpu.conf" "$root/etc/dracut.conf.d/xm-amdgpu.conf" 644 \
+    kbd-light "$cfg/system/dracut/89-xm-kbdlight.rules" "$root/etc/udev/rules.d/89-xm-kbdlight.rules" 644 \
+    kbd-light "$cfg/system/dracut/xm-kbdlight.conf" "$root/etc/dracut.conf.d/xm-kbdlight.conf" 644 \
+    login-screen "$cfg/system/gdm/xm-login-logo.png" "$root/etc/gdm3/xm-login-logo.png" 644 \
+    login-screen "$cfg/system/gdm/xm-login-screen" "$root/etc/gdm3/xm-login-screen.dconf" 644 \
+    net-panel "$cfg/system/sbin/xm-netwatch-feed" "$root/usr/local/sbin/xm-netwatch-feed" 755 \
+    net-panel "$cfg/system/sudoers.d/xm-netwatch" "$root/etc/sudoers.d/xm-netwatch" 440
 }
+
+wanted() { # part
+  local p
+  [[ $1 == base ]] && return 0
+  for p in "${EXTRAS[@]}" "${asked[@]}"; do [[ $p == "$1" ]] && return 0; done
+  return 1
+}
+
+listed() { grep -qsxF -- "$1" "$manifest"; }
+list() { listed "$1" || echo "$1" >>"$manifest"; }
 
 # The line in ~/.bashrc that loads the history settings.
 # shellcheck disable=SC2016  # $HOME is for ~/.bashrc to fill in
-bash_line='. "$HOME/.config/bash/history.bash"   # one history for every terminal, Ctrl+R (~/dev/.config)'
+bash_line='. "$HOME/.config/bash/history.bash"   # one history for every terminal, Ctrl+R (xmonad setup)'
 
-# --check: what differs from this repo, and what should be running and isn't.
+# --- --check -----------------------------------------------------------------
+
+# What differs from this repo, and what should be running and isn't.
 # Changes nothing. Exits 1 if it found something.
 check() {
-  local from to found=0 p
+  local from to part _ found=0 p
   echo ":: installed files (./install.sh --no-apt copies them again)"
   while IFS=$'\t' read -r from to; do
     if [[ ! -e $to ]]; then echo "   missing: $to"
@@ -104,12 +295,15 @@ check() {
     echo "   ~/.bashrc doesn't load ~/.config/bash/history.bash"; found=1
   fi
   echo ":: system files (./install.sh copies them, with sudo)"
-  while IFS=$'\t' read -r from to; do
-    if [[ ! -e $to ]]; then echo "   missing: $to"
+  while IFS=$'\t' read -r part from to _; do
+    [[ $part == net-panel && $to == */sudoers.d/* ]] && continue   # only root can look
+    if [[ ! -e $to ]]; then
+      wanted "$part" || continue
+      echo "   missing: $to"
     elif ! cmp -s "$from" "$to"; then echo "   differs: $to"
     else continue; fi
     found=1
-  done < <(system_copies)
+  done < <(system_files)
   echo ":: programs xmonad starts (Alt+Q or a new login brings them back)"
   for p in xm-events xm-xwatch xm-loading xm-overview xm-gestures xm-wifi-agent \
            picom dunst xss-lock xmobar trayer copyq udiskie; do
@@ -119,72 +313,71 @@ check() {
   echo "All as in the repo, version $(cat "$src/VERSION")."
 }
 
-case ${1:-} in
-  ''|--no-apt) ;;
-  --check) check; exit ;;
-  *) echo "usage: ./install.sh [--no-apt | --check]" >&2; exit 2 ;;
-esac
+# --- the system part (sudo) --------------------------------------------------
 
-if [[ ${1:-} != --no-apt ]]; then
-  echo ":: installing packages"
-  sudo apt-get install -y "${packages[@]}"
+# A system file as this script puts it: noted in the manifest, or from a
+# version before it noted them (they all name install.sh).
+system_ours() { listed "$1" || sudo grep -qsF install.sh "$1"; }
 
+install_system() {
+  local part from to perm changed=' ' f p link=$root/usr/share/gdm/dconf/95-xm-login-screen
+  local login_dir=$root/var/lib/xm-login
+  mkdir -p ~/.config; touch "$manifest"
+
+  # fd 3: sudo must not read the list
+  while IFS=$'\t' read -r -u 3 part from to perm; do
+    wanted "$part" || continue
+    if [[ $part == amd && ! -e $sysfs/bus/pci/drivers/amdgpu ]]; then
+      echo "!! amd: no card here uses the amdgpu driver, left out"; continue
+    elif [[ $part == kbd-light && ! -e $sysfs/class/leds/asus::kbd_backlight ]]; then
+      echo "!! kbd-light: no ASUS keyboard light here, left out"; continue
+    elif [[ $part == login-screen && ! -d $root/etc/gdm3 ]]; then
+      echo "!! login-screen: GDM isn't installed, left out"; continue
+    fi
+    if sudo cmp -s "$from" "$to"; then list "$to"; continue; fi
+    # a file in sudoers.d that doesn't parse breaks sudo itself: check first
+    if [[ $to == */sudoers.d/* ]] && ! sudo visudo -c -f "$from" >/dev/null; then
+      echo "!! $from doesn't parse (visudo -c -f): not installed, the net panel can't read"; continue
+    fi
+    if sudo test -e "$to" && ! system_ours "$to"; then
+      sudo mv "$to" "$to.bak-$stamp"
+      echo "   moved old $to to $to.bak-$stamp"
+    fi
+    sudo install -D -o root -g root -m "$perm" "$from" "$to"
+    list "$to"
+    changed+="$part:${to##*/} "
+    echo "   ${from/#"$made"/$src} -> $to"
+  done 3< <(system_files)
+
+  if [[ $changed =~ \ base:[^\ ]*\.rules ]]; then   # kbd-light's is for the initramfs only
+    echo ':: keyboard light and battery charge limit: writable by group video'
+    sudo udevadm control --reload
+    sudo udevadm trigger --action=add --subsystem-match=leds --subsystem-match=power_supply
+  fi
   # Brightness without sudo. Ubuntu's brightnessctl writes the files directly:
   # the screen backlight is writable by group video, the keyboard light by
   # group input. Joining input would let any program read raw keystrokes, so
   # the keyboard light is handed to video instead and only video is needed.
-  rule=/etc/udev/rules.d/91-kbd-backlight-video.rules
-  if [[ ! -f $rule ]]; then
-    echo ':: keyboard light: writable by group video'
-    echo 'ACTION=="add", SUBSYSTEM=="leds", KERNEL=="*kbd_backlight*", RUN+="/bin/chgrp video /sys/class/leds/%k/brightness", RUN+="/bin/chmod g+w /sys/class/leds/%k/brightness"' |
-      sudo tee "$rule" >/dev/null
-    sudo udevadm control --reload
-    sudo udevadm trigger --action=add --subsystem-match=leds
-  fi
-  # Battery charge limit (80% / 100%, right click on the battery): also
-  # writable by group video, through the same kind of rule.
-  rule=/etc/udev/rules.d/92-battery-limit-video.rules
-  if [[ ! -f $rule ]]; then
-    echo ':: battery charge limit: writable by group video'
-    echo 'ACTION=="add|change", SUBSYSTEM=="power_supply", KERNEL=="BAT*", RUN+="/bin/chgrp video /sys/class/power_supply/%k/charge_control_end_threshold", RUN+="/bin/chmod g+w /sys/class/power_supply/%k/charge_control_end_threshold"' |
-      sudo tee "$rule" >/dev/null
-    sudo udevadm control --reload
-    sudo udevadm trigger --action=add --subsystem-match=power_supply
-  fi
   if ! id -nG "$USER" | grep -qw video; then
     sudo usermod -aG video "$USER"
     echo '!! added you to group video: log out and back in for brightness keys'
   fi
-
   # Touchpad and keyboard layouts for X11 sessions (GNOME on Wayland keeps its own).
-  for f in "$cfg"/system/xorg.conf.d/*.conf; do
-    dest=/etc/X11/xorg.conf.d/$(basename "$f")
-    if ! cmp -s "$f" "$dest"; then
-      sudo install -D -m 644 "$f" "$dest"
-      echo "   $f -> $dest (applies at next login)"
-    fi
-  done
+  if [[ $changed == *keyboard.conf* || $changed == *touchpad.conf* ]]; then
+    echo '   touchpad and layouts apply at the next login'
+  fi
+  # UPower reads its drop-in folder at start
+  if [[ $changed == *" battery-off:"* ]]; then sudo systemctl restart upower; fi
 
-  # Critical battery: power off (UPower reads its drop-in folder at start)
-  for f in "$cfg"/system/upower/*.conf; do
-    dest=/etc/UPower/UPower.conf.d/$(basename "$f")
-    if ! cmp -s "$f" "$dest"; then
-      sudo install -D -m 644 "$f" "$dest"
-      sudo systemctl restart upower
-      echo "   $f -> $dest"
-    fi
-  done
-
-  # amdgpu in the initramfs (see the file). Ubuntu builds it with dracut:
+  # amdgpu, the keyboard light in the initramfs (see the files). Ubuntu builds it with dracut:
   # update-initramfs is dracut's wrapper and /etc/initramfs-tools is unused.
-  f=$cfg/system/dracut/xm-amdgpu.conf dest=/etc/dracut.conf.d/xm-amdgpu.conf
-  if ! cmp -s "$f" "$dest"; then
-    sudo install -D -m 644 "$f" "$dest"
-    echo "   $f -> $dest (rebuilding the initramfs of every installed kernel)"
+  if [[ $changed == *" amd:"* || $changed == *" kbd-light:"* ]]; then
+    echo '   rebuilding the initramfs of every installed kernel'
     if ! sudo update-initramfs -u -k all; then
-      sudo rm -f "$dest"   # so the next run tries again (it skipped a file already in place)
-      echo "!! the initramfs rebuild failed (is /boot full?); run ./install.sh again" >&2
-      exit 1
+      for f in xm-amdgpu.conf xm-kbdlight.conf; do   # so the next run tries again
+        [[ $changed != *":$f "* ]] || sudo rm -f "$root/etc/dracut.conf.d/$f"
+      done
+      stop "the initramfs rebuild failed (is /boot full?); run ./install.sh again"
     fi
   fi
 
@@ -193,63 +386,174 @@ if [[ ${1:-} != --no-apt ]]; then
   # and is linked in there, as Debian's own 90-debian-settings is. The image
   # goes in a folder of yours that GDM can read, so xm-login-image can keep
   # it current without sudo.
-  f=$cfg/system/gdm/xm-login-screen dest=/etc/gdm3/xm-login-screen.dconf
-  link=/usr/share/gdm/dconf/95-xm-login-screen
-  logo=$cfg/system/gdm/xm-login-logo.png
-  if ! cmp -s "$logo" /etc/gdm3/xm-login-logo.png; then
-    sudo install -D -m 644 "$logo" /etc/gdm3/xm-login-logo.png
-    echo "   $logo -> /etc/gdm3/xm-login-logo.png (the login screen's logo)"
-  fi
-  if ! cmp -s "$f" "$dest" || [[ $(readlink "$link") != "$dest" ]]; then
-    sudo install -D -m 644 "$f" "$dest"
-    sudo ln -sfn "$dest" "$link"
-    sudo /usr/share/gdm/generate-config
-    echo "   $f -> $dest (the login screen, from the next time it shows)"
-  fi
-  if [[ ! -O /var/lib/xm-login ]]; then
-    sudo install -d -o "$USER" -g "$(id -gn)" -m 755 /var/lib/xm-login
-    echo "   /var/lib/xm-login: the login screen's image, yours, readable by GDM"
-  fi
-
-  # The net panel's root half (xm-netwatch, Alt+Ctrl+/): owned by root so only
-  # root can change what it runs, and the one command the sudo group may run
-  # without a password (it takes no arguments and only reads).
-  f=$cfg/system/sbin/xm-netwatch-feed dest=/usr/local/sbin/xm-netwatch-feed
-  if ! cmp -s "$f" "$dest"; then
-    sudo install -D -o root -g root -m 755 "$f" "$dest"
-    echo "   $f -> $dest"
-  fi
-  f=$cfg/system/sudoers.d/xm-netwatch dest=/etc/sudoers.d/xm-netwatch
-  if ! sudo cmp -s "$f" "$dest"; then
-    # a file in sudoers.d that doesn't parse breaks sudo itself: check first
-    if sudo visudo -c -f "$f" >/dev/null; then
-      sudo install -o root -g root -m 440 "$f" "$dest"
-      echo "   $f -> $dest"
-    else
-      echo "!! $f doesn't parse (visudo -c -f): not installed, the net panel can't read"
+  if wanted login-screen && [[ -d $root/etc/gdm3 ]]; then
+    f=$root/etc/gdm3/xm-login-screen.dconf
+    if [[ $changed == *xm-login-screen.dconf* || $(readlink "$link") != "$f" ]]; then
+      sudo ln -sfn "$f" "$link"
+      sudo "$root/usr/share/gdm/generate-config"
+      echo "   the login screen changes the next time it shows"
+    fi
+    if [[ ! -O $login_dir ]]; then
+      sudo install -d -o "$USER" -g "$(id -gn)" -m 755 "$login_dir"
+      echo "   $login_dir: the login screen's image, yours, readable by GDM"
     fi
   fi
+
+  for p in amd kbd-light login-screen net-panel battery-off; do
+    wanted "$p" || echo "   left out (config/settings says what it does): --$p"
+  done
+}
+
+# --- --uninstall -------------------------------------------------------------
+
+# Puts back what was there before PATH was installed: the newest .bak-DATE.
+# $2: sudo, for a system file.
+restore() {
+  local baks=("$1".bak-*)
+  if [[ -e ${baks[-1]} || -L ${baks[-1]} ]]; then
+    ${2:-} mv "${baks[-1]}" "$1"
+    echo "   $1: yours is back (${baks[-1]##*/})"
+  fi
+}
+
+uninstall_system() {
+  local part from to _ gone=' ' link=$root/usr/share/gdm/dconf/95-xm-login-screen
+  echo ":: system files"
+  while IFS=$'\t' read -r -u 3 part from to _; do
+    sudo test -e "$to" || continue
+    if ! sudo cmp -s "$from" "$to" && ! system_ours "$to"; then
+      echo "   kept, not from here: $to"; continue
+    fi
+    sudo rm -f "$to"
+    echo "   removed $to"
+    gone+="$part:${to##*/} "
+    restore "$to" sudo
+  done 3< <(system_files)
+  if [[ $gone == *.rules* ]]; then sudo udevadm control --reload; fi
+  if [[ $gone == *" battery-off:"* ]]; then sudo systemctl restart upower; fi
+  if [[ $gone == *" amd:"* || $gone == *" kbd-light:"* ]]; then
+    echo '   rebuilding the initramfs of every installed kernel'
+    sudo update-initramfs -u -k all || echo "!! the initramfs rebuild failed (is /boot full?): sudo update-initramfs -u -k all" >&2
+  fi
+  if [[ -L $link && $(readlink "$link") == "$root/etc/gdm3/xm-login-screen.dconf" ]]; then
+    sudo rm -f "$link"
+    sudo "$root/usr/share/gdm/generate-config"
+    echo "   the login screen is Ubuntu's again"
+  fi
+  if [[ -d $root/var/lib/xm-login ]]; then
+    sudo rm -rf "$root/var/lib/xm-login"
+    echo "   removed $root/var/lib/xm-login"
+  fi
+}
+
+uninstall_home() {
+  local from to path tmp bin
+  local -A ours=()
+  echo ":: your home"
+  while IFS=$'\t' read -r from to; do ours[$to]=$from; done < <(copies)
+  while IFS= read -r path; do
+    [[ $path == "$HOME"/?* && $path != *..* ]] || continue   # system files: above
+    if [[ -e $path || -L $path ]]; then
+      if [[ -n ${ours[$path]:-} ]] && ! diff -rq "${ours[$path]}" "$path" >/dev/null 2>&1; then
+        mv "$path" "$path.changed-$stamp"
+        echo "   $path isn't as in the repo: kept as ${path##*/}.changed-$stamp"
+      else
+        rm -rf "$path"
+        echo "   removed $path"
+      fi
+    fi
+    restore "$path"
+    case ${path%/*} in
+      ~|~/.config|~/.local/bin) ;;
+      *) rmdir --ignore-fail-on-non-empty "${path%/*}" 2>/dev/null || true ;;
+    esac
+  done <"$manifest"
+  if grep -qsF .config/bash/history.bash ~/.bashrc; then
+    tmp=$(mktemp)
+    perl -0pe 's/\n?^[^\n]*\.config\/bash\/history\.bash[^\n]*\n//mg' ~/.bashrc >"$tmp"
+    cat "$tmp" >~/.bashrc   # written in place: it may be a link
+    rm -f "$tmp"
+    echo "   ~/.bashrc: our line taken out"
+  fi
+  # the compiled xmonad.hs would go on running without its source
+  for bin in "${XDG_DATA_HOME:-$HOME/.local/share}" "${XDG_CACHE_HOME:-$HOME/.cache}"; do
+    rm -f "$bin"/xmonad/xmonad-*-linux "$bin"/xmonad/xmonad.errors
+  done
+  rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/xmonad/build"
+  rmdir "${XDG_DATA_HOME:-$HOME/.local/share}/xmonad" "${XDG_CACHE_HOME:-$HOME/.cache}/xmonad" 2>/dev/null || true
+  rm -f "$manifest"
+}
+
+uninstall() {
+  if [[ ${XDG_CURRENT_DESKTOP:-} == xmonad ]] && ((!force)); then
+    stop "you are in the session this takes away (its log out would go too): log in to Ubuntu's own, then run it there (--force: do it anyway)"
+  fi
+  [[ -e $manifest ]] || stop "nothing here was installed by install.sh (no $manifest)"
+  if ((apt)); then uninstall_system; fi
+  uninstall_home
+  if [[ $(git -C "$src" config --get core.hooksPath 2>/dev/null) == hooks ]]; then
+    git -C "$src" config --unset core.hooksPath
+  fi
+  echo
+  if ((!apt)); then echo "The system files are still there: ./install.sh --uninstall needs sudo for them."; fi
+  cat <<EOF
+Left as they are:
+  the packages (sudo apt remove xmonad takes "XMonad" off the login screen;
+    the list is in install.sh)
+  your commands since: ~/.local/state/bash/history (~/.bash_history is as before)
+  what the scripts remember: ~/.local/state/xm-*
+  your account's membership of group video, and config/settings in this folder
+EOF
+  if ((!apt)); then touch "$manifest"; fi   # so that a second run can do the rest
+}
+
+# --- into place --------------------------------------------------------------
+
+((EUID)) || stop "run it as yourself, without sudo: it asks for sudo where it needs it"
+
+if [[ $mode == install ]] && ((!force)); then
+  # shellcheck disable=SC1091
+  system=$(. "$root/etc/os-release" 2>/dev/null; echo "${ID:-unknown} ${VERSION_ID:-}")
+  [[ $system == 'ubuntu 26.04' ]] ||
+    stop "this is $system; the setup is made for and tested on Ubuntu 26.04 only. Nothing was changed (--force: try anyway)"
 fi
 
-# Paths this script installed before: replaced without a backup.
-manifest=~/.config/.xm-installed
+if [[ $mode == install ]] && ((!apt)) && ! command -v xmonad >/dev/null; then
+  stop "xmonad isn't installed yet: run ./install.sh first, without --no-apt. Nothing was changed"
+fi
+
+settings
+make_yours
+case $mode in
+  check) check; exit ;;
+  uninstall) uninstall; exit ;;
+esac
+
+if ((apt)); then
+  echo ":: installing packages"
+  sudo apt-get update || echo "!! apt-get update failed, going on with the package lists there are"
+  sudo apt-get install -y "${packages[@]}"
+  echo ":: system files"
+  install_system
+fi
+
 mkdir -p ~/.config   # a fresh account has none yet
 touch "$manifest"
 
 put() { # source destination
   local from=$1 to=$2
-  if [[ -L $to ]]; then
-    rm "$to"
-  elif [[ -d $to ]] && rmdir "$to" 2>/dev/null; then
+  if listed "$to"; then
+    :   # ours
+  elif [[ -d $to && ! -L $to ]] && rmdir "$to" 2>/dev/null; then
     :   # was an empty folder
-  elif [[ -e $to ]] && ! grep -qxF "$to" "$manifest" && ! diff -rq "$from" "$to" >/dev/null 2>&1; then
+  elif [[ -L $to ]] || { [[ -e $to ]] && ! diff -rq "$from" "$to" >/dev/null 2>&1; }; then
     mv "$to" "$to.bak-$stamp"
     echo "   moved old $to to $to.bak-$stamp"
   fi
   rm -rf "$to"
   cp -rp "$from" "$to"   # keep timestamps: unchanged files don't trigger rebuilds
-  grep -qxF "$to" "$manifest" || echo "$to" >>"$manifest"
-  echo "   $from -> $to"
+  list "$to"
+  echo "   ${from/#"$made"/$src} -> $to"
 }
 
 echo ":: copying"
@@ -298,6 +602,19 @@ mkdir -p ~/Pictures/Screenshots ~/Pictures/Wallpapers
 
 # the login screen's image (does nothing until the sudo part made its folder)
 ~/.local/bin/xm-login-image || echo "!! the login screen's image could not be made"
+
+# neither the bar nor the pop-ups have a picture without it
+# (not fc-list | grep -q: grep leaves at the first match, and with pipefail the
+# cut-off fc-list then reads as "not found")
+if [[ $(fc-list 2>/dev/null) != *'JetBrainsMono Nerd Font'* ]]; then
+  cat <<'EOF'
+!! The font "JetBrainsMono Nerd Font" isn't installed: the bar's and the pop-ups'
+   icons would be empty boxes. Get JetBrainsMono.zip from
+   https://github.com/ryanoasis/nerd-fonts/releases, unpack it into
+   ~/.local/share/fonts/ and run: fc-cache -f
+EOF
+fi
+for p in "${missing_programs[@]}"; do echo "!! $p: install it, or change PROGRAMS in config/settings"; done
 
 echo ":: compiling xmonad"
 if xmonad --recompile; then

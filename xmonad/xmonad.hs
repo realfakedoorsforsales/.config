@@ -72,14 +72,16 @@ myKeys c = keymap
     keymap =
       section "Keyboard"
         [ ("M-/",        cheatSheet keymap)
-        , ("M4-<Space>", run "Layout gb/by/ru, last used first" "xm-kbd next")
+        , ("M4-<Space>", run "Keyboard layout, last used first" "xm-kbd next")
         ]
 
       ^++^ section "Programs"
+        -- programs: install.sh puts yours here (PROGRAMS in config/settings)
         [ ("M4-t", run "Telegram"                  "telegram-desktop")
         , ("M4-c", run "Claude"                    "xm-claude")
         , ("M4-w", run "LibreWolf"                 "librewolf")
         , ("M4-f", run "Files"                     "nautilus")
+        -- end of programs
         , ("M4-s", run "Wallpaper picker"          "xm-wallpaper pick")
         , ("M4-[", run "Previous / next wallpaper" "xm-wallpaper prev")
         , ("M4-]", run "Previous / next wallpaper" "xm-wallpaper next")
@@ -636,7 +638,9 @@ myStartupHook :: X ()
 myStartupHook = do
   spawnOnce "xrdb -merge ~/.Xresources; xsetroot -cursor_name left_ptr"
   spawnOnce "autorandr --change >/dev/null 2>&1; xm-wallpaper restore; xm-nightlight restore"
-  spawnOnce "picom -b --config ~/.config/picom/picom.conf"
+  -- in a virtual machine without OpenGL: with it the help window never showed
+  -- there. No frost or blur then, all else the same
+  spawnOnce "picom -b --config ~/.config/picom/picom.conf $(systemd-detect-virt -qv && echo --backend xrender)"
   spawnOnce "dunst"
   -- every start and restart (Alt+Q), so a listener that died comes back: the
   -- bar's volume, mic, bell and power icon follow changes made elsewhere

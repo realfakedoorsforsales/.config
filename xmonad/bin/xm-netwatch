@@ -589,7 +589,7 @@ class Panel:
             err = self.proc.stderr.read().decode(errors="replace").strip()
             self.proc.wait()
             if not self.seen_line:
-                self.net.errors.append("sudo didn't run the root helper: run ./install.sh (it needs sudo)"
+                self.net.errors.append("sudo didn't run the root helper: run ./install.sh --net-panel (it needs sudo)"
                                        + (f" ({err.splitlines()[-1]})" if err else ""))
             else:
                 self.net.errors.append("the root helper stopped")

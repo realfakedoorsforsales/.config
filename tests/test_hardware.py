@@ -297,23 +297,33 @@ class Gpu(Case):
         }
         shown = {k: visible(v) for k, v in out.items()}
         self.assertEqual(len({len(v) for v in shown.values()}), 1, shown)
+        for v in out.values():   # the space before the next field: the bar has none
+            self.assertTrue(v.endswith("  \n"), v)
+        shown = {k: v.rstrip() for k, v in shown.items()}
         self.assertEqual(shown["amd 7%, nvidia asleep"], "AMD   7%  NV  zzz")
         self.assertEqual(shown["amd 100%, nvidia awake"], "AMD 100%  NV   on")
         self.assertIn("#76b900", out["amd 100%, nvidia awake"])   # green while awake
         self.assertEqual(shown["no amd driver, nouveau"], "AMD  off  NV nouv")
         self.assertTrue(shown["vfio"].endswith("NV vfio"))
         self.assertTrue(shown["nvidia with no driver"].endswith("NV  off"))
-        self.assertTrue(shown["no nvidia card"].endswith("NV  off"))
+        self.assertTrue(shown["no nvidia card"].endswith("NV  off"), "switched off, prime-select is installed")
+
+    def test_a_make_this_machine_lacks_is_not_shown(self):
+        self.sb.env["PATH"] = str(self.sb.realbin)   # no prime-select, stub or real
+        self.assertEqual(visible(self.gpu("7")).rstrip(), "AMD   7%")
+        (self.sys / "bus/pci/devices" / AMD / "vendor").write_text("0x8086\n")   # Intel
+        r = self.sb.run("xm-gpu")
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "\n", ""))
 
 
 class Temperature(Case):
-    """The bar's CPU temperature: the AMD sensor, yellow from 70 °C, red from 85 °C."""
+    """The bar's CPU temperature: AMD's sensor or Intel's, yellow from 70 °C, red from 85 °C."""
     real = ("xm-temp",)
 
-    def temp(self, millidegrees):
+    def temp(self, millidegrees, sensor="k10temp"):
         self.write("class/hwmon/hwmon0/name", "acpitz")         # another sensor, first
         self.write("class/hwmon/hwmon0/temp1_input", "99000")
-        self.write("class/hwmon/hwmon3/name", "k10temp")
+        self.write("class/hwmon/hwmon3/name", sensor)
         self.write("class/hwmon/hwmon3/temp1_input", millidegrees)
         return self.sb.run("xm-temp").stdout
 
@@ -325,6 +335,9 @@ class Temperature(Case):
                 out = self.temp(t)
                 self.assertEqual(visible(out), shown)
                 self.assertIn(colour, out)
+
+    def test_intel(self):
+        self.assertEqual(visible(self.temp(51000, "coretemp")), " 51°")
 
     def test_no_sensor(self):
         r = self.sb.run("xm-temp")

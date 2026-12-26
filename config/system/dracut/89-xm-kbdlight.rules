@@ -1,0 +1,4 @@
+# Keyboard light on at the disk-password prompt: level 1 of 3 (33%). Only in the
+# initramfs (/etc/initrd-release); after the unlock systemd-backlight puts back
+# the level you last had.
+ACTION=="add", SUBSYSTEM=="leds", KERNEL=="*kbd_backlight*", TEST=="/etc/initrd-release", ATTR{brightness}="1"

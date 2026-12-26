@@ -6,6 +6,36 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.14.0 — 2026-12-26
+
+Made for other people to use, too:
+
+- What is yours is in one file, `config/settings` (git ignores it; made from
+  `config/settings.example`): keyboard layouts, XKB options, the night light's
+  place, the programs on Super+letter. Empty: the system's layouts, the time
+  zone's city.
+- `install.sh` leaves out what changes the system beyond this desktop, unless
+  `EXTRAS` in `config/settings` or an option asks for it: `--amd` (amdgpu in the
+  initramfs), `--login-screen`, `--net-panel` (sudo without a password for its
+  helper), `--battery-off` (UPower at 1%).
+- New, optional: the keyboard light is on (33%) while you type the disk password
+  (`--kbd-light`, ASUS laptops). Its driver loaded only after the unlock.
+- `./install.sh --uninstall` takes everything out and puts the `.bak-DATE` files
+  back. A system file of yours is backed up too now (localectl writes one of the
+  same name), and so is a link, which was deleted.
+- It stops before changing anything on another system than Ubuntu 26.04
+  (`--force` tries anyway), and names a missing font or program.
+- The bar leaves out a make of graphics card this machine doesn't have, and the
+  battery on a computer without one; the CPU temperature works on Intel too.
+- The bar no longer stays empty on a computer without Bluetooth (`bluetoothctl`
+  waited for good, and the bar with it).
+- In a virtual machine picom runs without OpenGL (no frost or blur): with it
+  new windows such as the help window never showed. No radio, no error in the journal
+  every 5 s.
+- Licence: BSD-3-Clause. The README starts with a picture (`tests/shoot_desktop.py`),
+  how to install and how to undo it. A pushed version tag becomes a GitHub release.
+- Tests: two about the bash history had never run (they came after the file's end).
+
 ## 1.13.1 — 2026-12-26
 
 - After a screenshot with Flameshot the keys go to the focused window again.

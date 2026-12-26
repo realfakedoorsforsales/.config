@@ -111,6 +111,22 @@ class BluetoothMenu(Case):
         self.assertEqual(r.returncode, 0, r.stderr)
         return self.sb.calls()
 
+    def test_no_bluetooth_in_the_machine_never_waits(self):
+        """bluetoothctl waits for its service for good there: the whole bar
+        stayed empty (seen in a virtual machine)."""
+        (self.sb.root / "sys/class/bluetooth").rmdir()
+        self.sb.stub("bluetoothctl", LOG_STUB + "sleep 60\n")
+        r = self.sb.run("xm-bt", "bar", timeout=5)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("\U000F00B2", r.stdout)   # the "off" icon
+        self.sb.run("xm-bt", "toggle", timeout=5)
+        self.assertIn("could not turn on", " ".join(self.popups()))
+        self.assertNotIn("bluetoothctl", " ".join(self.sb.calls()))
+
+    def test_a_service_that_hangs_is_given_3_s(self):
+        self.sb.stub("bluetoothctl", LOG_STUB + "sleep 60\n")
+        self.assertIn("\U000F00B2", self.sb.run("xm-bt", "bar", timeout=8).stdout)
+
     def test_marks_the_connected_one(self):
         self.pick("")
         self.assertEqual(self.menu()[:3], ["● My Headset", "○ Mouse", "○ Broken"])

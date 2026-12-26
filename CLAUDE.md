@@ -65,9 +65,14 @@ Light on purpose: ~/dev/dotfiles is reference only, don't port its weight.
   (into /etc, and the net panel's root helper into /usr/local/sbin; GDM's
   login-screen file is linked from /etc/gdm3 into /usr/share/gdm/dconf);
   tests/; hooks/ (git core.hooksPath); .claude/ = Claude's review agents, the
-  adversarial-diff-review skill and reviews/ (one record per review). At the
-  top: install.sh, VERSION, CHANGELOG.md, README.md. A new file goes in one
-  of these.
+  adversarial-diff-review skill and reviews/ (one record per review);
+  .github/ = the release workflow. At the top: install.sh, VERSION,
+  CHANGELOG.md, README.md, LICENSE. A new file goes in one of these.
+- Other people install this too. What is personal (layouts, place, programs)
+  goes in config/settings (git ignores it; its shared form is
+  config/settings.example) and install.sh puts it into the files, never
+  straight into a tracked file. What changes the system beyond this desktop is
+  an EXTRAS part, off by default. Whatever install.sh adds, --uninstall takes out.
 
 ## Workflow
 - Edit in this repo, never in ~/.config or ~/.local/bin directly.

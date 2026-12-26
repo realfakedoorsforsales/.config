@@ -5,6 +5,9 @@
 #          back to sleep yet)
 #   zzz    driver loaded, card powered down to save battery
 #   off    disabled: no driver loaded, or card not on the PCI bus
+# A make this machine doesn't have isn't shown at all (nothing for Intel alone).
+# An NVIDIA card switched off (prime-select intel) leaves the PCI bus: where
+# prime-select is installed there is one, so it stays, as "off".
 # NVIDIA's load would need nvidia-smi, which opens the card: run every 2 s it
 # kept the card from ever going back to sleep (awake a whole session on
 # battery, with nothing using it). For its load, run nvidia-smi yourself.
@@ -59,4 +62,8 @@ else
   state nv off
 fi
 
-echo "$amd_label $amd  $nv_label $nv"
+# Two spaces after each: the bar has none of its own round this field.
+out=
+[[ -z $amd_dev ]] || out="$amd_label $amd  "
+if [[ -n $nv_dev ]] || command -v prime-select >/dev/null; then out+="$nv_label $nv  "; fi
+echo "$out"

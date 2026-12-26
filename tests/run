@@ -113,7 +113,8 @@ trap 'rm -rf "$out"' EXIT
 python3 - "${files[@]}" >"$out/units" <<'EOF' || { echo "tests/run: could not list the tests" >&2; exit 1; }
 import sys
 import unittest
-PER_TEST = {"test_xmonad.FirstStarts", "test_xmonad.RealClaude", "test_wallpaper.Fade", "test_splash.ClosesWindows", "test_overview.Overview", "test_sign.SlowStart", "test_sign.EveryProgram", "test_sign.Ghosts"}
+PER_TEST = {"test_xmonad.FrostedPlaceholder", "test_xmonad.ClosePuff", "test_splash.Splash", "test_hardware.Events",
+            "test_xmonad.FirstStarts", "test_xmonad.RealClaude", "test_wallpaper.Fade", "test_splash.ClosesWindows", "test_overview.Overview", "test_sign.SlowStart", "test_sign.EveryProgram", "test_sign.Ghosts"}
 
 def tests(suite):
     for t in suite:

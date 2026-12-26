@@ -85,6 +85,8 @@ class Sandbox:
         self.log = self.root / "calls.log"
         for d in (self.home, self.stubs, self.realbin, self.run_dir):
             d.mkdir(parents=True)
+        # this machine has Bluetooth; one without: remove it
+        (self.root / "sys/class/bluetooth").mkdir(parents=True)
         self.run_dir.chmod(0o700)
         self.log.touch()
         for name in ALWAYS_STUBBED + [s for s in repo_scripts() if s not in real]:

@@ -120,9 +120,12 @@ follow_dbus() { # system|session name handler
 # BlueZ says when a device's Connected changes; the device list is asked
 # only then (bluetoothctl every 5 s was half of this listener's CPU).
 bt_last=
+bt_connected() {   # nothing on a machine without Bluetooth: there bluetoothctl waits for good
+  [[ ! -d $sys/class/bluetooth ]] || timeout 3 bluetoothctl devices Connected 2>/dev/null
+}
 bt_check() {
   local bt line
-  bt=$(bluetoothctl devices Connected 2>/dev/null)
+  bt=$(bt_connected)
   [[ $bt == "$bt_last" ]] && return
   settled || { bt_last=$bt; xm-bt refresh; return; }
   while read -r line; do
@@ -143,7 +146,7 @@ bt_signal() { # a device connecting or leaving; bluetoothd (re)started
   return 0
 }
 watch_bluetooth() {
-  bt_last=$(bluetoothctl devices Connected 2>/dev/null)
+  bt_last=$(bt_connected)
   follow_dbus system org.bluez bt_signal
 }
 
@@ -168,9 +171,10 @@ nvidia_users() {
 bt_radio() {
   local r out='' t
   for r in "$sys"/class/rfkill/rfkill*; do
-    read -r t <"$r/type" 2>/dev/null && [[ $t == bluetooth ]] || continue
-    read -r t <"$r/soft" 2>/dev/null; out+="$t "
-    read -r t <"$r/hard" 2>/dev/null; out+="$t "
+    # 2> first: no radio at all is no error (a line in the journal every 5 s)
+    read -r t 2>/dev/null <"$r/type" && [[ $t == bluetooth ]] || continue
+    read -r t 2>/dev/null <"$r/soft"; out+="$t "
+    read -r t 2>/dev/null <"$r/hard"; out+="$t "
   done
   REPLY=$out
 }
@@ -181,7 +185,7 @@ poll() {
   kbd=$(ls -d "$sys"/class/leds/*kbd_backlight* 2>/dev/null | head -1)
   bat=$(ls -d "$sys"/class/power_supply/BAT* 2>/dev/null | head -1)
   ac=$(ls -d "$sys"/class/power_supply/{AC,ADP}* 2>/dev/null | head -1)
-  temp=$(grep -lx k10temp "$sys"/class/hwmon/hwmon*/name 2>/dev/null | head -1)
+  temp=$(grep -lxE 'k10temp|coretemp' "$sys"/class/hwmon/hwmon*/name 2>/dev/null | head -1)
   temp=${temp:+${temp%/name}/temp1_input}
   for dev in "$sys"/bus/pci/devices/*; do
     [[ $(cat "$dev/vendor" 2>/dev/null) == 0x10de && $(cat "$dev/class" 2>/dev/null) == 0x03* ]] &&

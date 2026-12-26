@@ -1,0 +1,41 @@
+# shellcheck shell=bash disable=SC2034
+# What is yours rather than the setup's. install.sh copies this file to
+# config/settings (which git ignores) the first time it runs, and puts what it
+# says into the installed files. Change config/settings, then run
+# ./install.sh again. It is read by bash: no spaces around the =.
+
+# Keyboard layouts, first one first: "us,de". Super+Space switches between
+# them. Empty: the ones the system has (/etc/default/keyboard).
+LAYOUTS=
+# One per layout, or empty: ",nodeadkeys" gives us and de(nodeadkeys).
+# Used only with LAYOUTS set.
+LAYOUT_VARIANTS=
+# XKB options. lv3:ralt_alt makes Right Alt a normal Alt, for xmonad's keys;
+# leave it out if you type letters with AltGr.
+XKB_OPTIONS=grp_led:scroll
+
+# Where you are, for the night light's sunset and sunrise: "LATITUDE:LONGITUDE",
+# "52.2:21.0". Empty: your time zone's city.
+LOCATION=
+
+# Super+key starts a program: "key | name in the help window | command".
+# One letter or digit; s is taken (the wallpaper picker).
+PROGRAMS=(
+  "w | Browser | x-www-browser"
+  "f | Files   | nautilus"
+  # "t | Telegram | telegram-desktop"
+  # "c | Claude   | xm-claude"
+)
+
+# Parts that change the system beyond this desktop. None by default; each also
+# has an option (--amd) that adds it for one run of install.sh.
+#   amd            load the amdgpu driver at boot, before the disk password
+#                  (rebuilds the initramfs). Only for AMD graphics that start
+#                  with a black screen
+#   kbd-light      the keyboard light is on (33%) at the disk password prompt
+#                  (rebuilds the initramfs). Only for ASUS laptops
+#   login-screen   GDM shows your wallpaper, blurred, for every user
+#   net-panel      the net panel (Alt+Ctrl+/) reads connections through a root
+#                  helper that anyone in group sudo may run without a password
+#   battery-off    at 1% battery the laptop powers off, never hibernates
+EXTRAS=()

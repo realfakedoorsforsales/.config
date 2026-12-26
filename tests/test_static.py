@@ -14,8 +14,9 @@ from xmtest import Sandbox, BIN, MODS, REPO, bindings, cheat_sheet, key_dump, xm
 SHELL_SCRIPTS = sorted(
     p for p in [*BIN.glob("xm-*"), REPO / "xmonad/build", REPO / "config/autorandr/postswitch",
                 REPO / "install.sh", REPO / "config/x11/xsessionrc", REPO / "tests/run",
-                REPO / "hooks/pre-push", REPO / "config/bash/history.bash", REPO / "config/system/sbin/xm-netwatch-feed"]
-    if re.match(r"#!.*\b(ba)?sh\b", p.read_text().split("\n", 1)[0]) or p.name in ("xsessionrc", "history.bash"))
+                REPO / "hooks/pre-push", REPO / "config/bash/history.bash", REPO / "config/system/sbin/xm-netwatch-feed",
+                REPO / "config/settings.example"]
+    if re.match(r"#!.*\b(ba)?sh\b", p.read_text().split("\n", 1)[0]) or p.name in ("xsessionrc", "history.bash", "settings.example"))
 PY_SCRIPTS = sorted(p for p in BIN.glob("xm-*") if "python3" in p.read_text().split("\n", 1)[0])
 
 
@@ -74,6 +75,13 @@ class Scripts(unittest.TestCase):
         self.assertEqual(newest.group(1), version, "VERSION changed without a CHANGELOG.md entry")
         self.assertIn('$src/VERSION', text("install.sh"))
 
+    def test_a_licence_and_no_settings_of_yours_in_git(self):
+        self.assertIn("BSD 3-Clause License", text("LICENSE"))
+        self.assertIn("/config/settings\n", text(".gitignore"))
+        for name in ("LAYOUTS", "LAYOUT_VARIANTS", "XKB_OPTIONS", "LOCATION", "PROGRAMS", "EXTRAS"):
+            self.assertRegex(text("config/settings.example"), rf"(?m)^{name}=")
+        self.assertRegex(text("config/settings.example"), r"(?m)^EXTRAS=\(\)$", "a plain install adds a risky part")
+
     def test_install_sh_installs_what_the_tests_need(self):
         for pkg in ("xvfb", "shellcheck", "python3-pyflakes"):
             self.assertIn(pkg, install_packages())
@@ -90,10 +98,21 @@ class Scripts(unittest.TestCase):
         conf = text("config/system/dracut/xm-amdgpu.conf")
         self.assertIn('force_drivers+=" amdgpu "', conf)
         sh = text("install.sh")
-        self.assertIn("dest=/etc/dracut.conf.d/xm-amdgpu.conf", sh)
+        self.assertIn('"$root/etc/dracut.conf.d/xm-amdgpu.conf"', sh)
         self.assertIn("sudo update-initramfs -u -k all", sh)
         self.assertNotIn("/etc/initramfs-tools/modules", sh)
 
+    def test_the_keyboard_light_at_the_disk_password(self):
+        """Its driver loaded only after the unlock: the password was typed
+        blind. The rule may act in the initramfs only: in the running system
+        it would undo the level you chose."""
+        conf = text("config/system/dracut/xm-kbdlight.conf")
+        self.assertIn('force_drivers+=" asus_nb_wmi "', conf)
+        self.assertIn('install_items+=" /etc/udev/rules.d/89-xm-kbdlight.rules "', conf)
+        rules = [l for l in text("config/system/dracut/89-xm-kbdlight.rules").splitlines() if not l.startswith("#")]
+        self.assertEqual(len(rules), 1)
+        self.assertIn('TEST=="/etc/initrd-release"', rules[0])
+        self.assertIn('ATTR{brightness}="1"', rules[0], "33%: level 1 of 3")
 
     def test_install_sh_sets_up_the_login_screen(self):
         """GDM shows the file xm-login-image writes; GDM compiles its settings
@@ -105,10 +124,11 @@ class Scripts(unittest.TestCase):
         self.assertIn("[com/ubuntu/login-screen]", conf)
         self.assertIn("accent-color='pink'", conf, "the desktop's Yaru-magenta")
         sh = text("install.sh")
-        self.assertIn("dest=/etc/gdm3/xm-login-screen.dconf", sh)
-        self.assertIn("link=/usr/share/gdm/dconf/95-xm-login-screen", sh)
-        self.assertIn("sudo /usr/share/gdm/generate-config", sh)
-        self.assertIn(f'sudo install -d -o "$USER" -g "$(id -gn)" -m 755 {folder}', sh)
+        self.assertIn('"$root/etc/gdm3/xm-login-screen.dconf"', sh)
+        self.assertIn("link=$root/usr/share/gdm/dconf/95-xm-login-screen", sh)
+        self.assertIn('sudo "$root/usr/share/gdm/generate-config"', sh)
+        self.assertIn(f"login_dir=$root{folder}\n", sh)
+        self.assertIn('sudo install -d -o "$USER" -g "$(id -gn)" -m 755 "$login_dir"', sh)
 
     def test_login_screen_logo_is_see_through(self):
         """Ubuntu's ink-splash logo at the bottom of the login screen: white
@@ -117,7 +137,7 @@ class Scripts(unittest.TestCase):
         from PIL import Image
         conf = text("config/system/gdm/xm-login-screen")
         self.assertIn("[org/gnome/login-screen]\nlogo='/etc/gdm3/xm-login-logo.png'", conf)
-        self.assertIn('sudo install -D -m 644 "$logo" /etc/gdm3/xm-login-logo.png', text("install.sh"))
+        self.assertIn('"$root/etc/gdm3/xm-login-logo.png" 644', text("install.sh"))
         img = Image.open(REPO / "config/system/gdm/xm-login-logo.png")
         self.assertEqual(img.mode, "RGBA")
         self.assertLessEqual(img.height, 200)
@@ -244,10 +264,15 @@ class KeyBindings(unittest.TestCase):
                 self.assertEqual(len(keys), 1, f"{keys} all do {what}")
 
     def test_every_command_exists(self):
+        """Not the programs between the two marks: those are yours to choose
+        (PROGRAMS in config/settings), and install.sh names a missing one."""
+        block = re.search(r"-- programs: install\.sh.*?\n(.*?)-- end of programs\n", xmonad_source(), re.S).group(1)
+        chosen = set(re.findall(r'\("(M4-\w)"', block))
+        self.assertEqual(len(chosen), 4)
         path = os.pathsep.join([str(BIN), os.environ.get("PATH", ""),
                                 str(Path.home() / ".local/bin"), "/snap/bin"])
         for key, name, kind, cmd in bindings():
-            if kind == "run":
+            if kind == "run" and key not in chosen:
                 prog = cmd.split()[0]
                 with self.subTest(key=key, program=prog):
                     self.assertTrue(shutil.which(prog, path=path), f"{key} runs {prog}: not installed")
@@ -283,6 +308,8 @@ class ChosenSettings(unittest.TestCase):
         self.assertEqual(setting("unredir-if-possible"), "false")   # smooth fullscreen video
         self.assertEqual(setting("no-ewmh-fullscreen"), "true")     # Claude/Terminator keep shadows
         self.assertEqual(setting("vsync"), "true")
+        # in a virtual machine the help window never showed with OpenGL (tried in QEMU)
+        self.assertIn("$(systemd-detect-virt -qv && echo --backend xrender)", xmonad_source())
         no_shadow = re.findall(r'\{ match = "(.*?)"; shadow = false; \}', conf)
         self.assertTrue(any(m.startswith("argb && (window_type = 'popup_menu'") for m in no_shadow))   # menus' own shadow only
         self.assertIn("window_type = 'dock'", no_shadow)              # no shadow under the bar
@@ -593,9 +620,9 @@ class NetPanel(unittest.TestCase):
         rules = [l for l in text("config/system/sudoers.d/xm-netwatch").splitlines()
                  if l.strip() and not l.startswith("#")]
         self.assertEqual(rules, [f"%sudo ALL=(root) NOPASSWD: {feed}"])
-        self.assertIn(f"dest={feed}", install)
-        self.assertIn("-o root -g root -m 755", install)
-        self.assertLess(install.index("visudo -c -f"), install.index("-m 440"))
+        self.assertIn(f'"$root{feed}" 755', install)
+        self.assertIn('"$root/etc/sudoers.d/xm-netwatch" 440', install)
+        self.assertLess(install.index("sudo visudo -c -f"), install.index('sudo install -D -o root -g root -m "$perm"'))
         self.assertIn("nethogs", install_packages())
         self.assertIn('"sudo", "-n", FEED', panel)
 

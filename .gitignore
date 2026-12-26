@@ -1,1 +1,3 @@
 __pycache__/
+# yours: layouts, location, programs, optional parts (config/settings.example)
+/config/settings
