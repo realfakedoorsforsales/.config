@@ -255,6 +255,14 @@ class KeyBindings(unittest.TestCase):
         self.assertNotIn("grp:win_space_toggle", conf)
         self.assertIn('"gb,by,ru"', conf)
 
+    def test_the_lock_screen_s_fn_keys_are_xmonad_s(self):
+        """i3lock has the keyboard, so xm-lock-keys runs them there itself."""
+        section = re.search(r'section "Sound and light"\n(.*?)\n\s*\]', xmonad_source(), re.S)[1]
+        ours = dict(re.findall(r'\("<(XF86\w+)>",\s*run "[^"]*"\s*"([^"]*)"', section))
+        self.assertGreater(len(ours), 5)
+        block = re.search(r"^KEYS = \{\n(.*?)^\}", text("xmonad/bin/xm-lock-keys"), re.S | re.M)[1]
+        self.assertEqual(dict(re.findall(r'"(XF86\w+)": "([^"]*)"', block)), ours)
+
     def test_no_two_keys_do_the_same(self):
         seen = {}
         for key, name, kind, what in bindings():

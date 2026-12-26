@@ -45,6 +45,8 @@ Options:
     --popup                 a pop-up like dunst's: xmonad leaves it alone
     --takes-focus           take the keyboard focus itself, without asking the
                             window manager: Flameshot, with --popup
+    --at X,Y                where it opens (default 100,100)
+    --grabs-keyboard        take every key, as i3lock does
     --clipboard             own the CLIPBOARD selection, like a program you
                             copied from (for xm-xwatch's restore)
     --closes-after MS       answer a request to close (WM_DELETE_WINDOW, what
@@ -94,6 +96,7 @@ for name, res, args in [
     ("XMapWindow", I, [P, L]),
     ("XMapRaised", I, [P, L]),
     ("XSetInputFocus", I, [P, L, I, L]),
+    ("XGrabKeyboard", I, [P, L, I, I, I, L]),
     ("XSendEvent", I, [P, L, I, ctypes.c_long, ctypes.POINTER(XEvent)]),
     ("XSync", I, [P, I]),
     ("XDestroyWindow", I, [P, L]),
@@ -184,6 +187,8 @@ def main():
     ap.add_argument("--role", default=None)
     ap.add_argument("--popup", action="store_true")
     ap.add_argument("--takes-focus", action="store_true")
+    ap.add_argument("--at", default="100,100")
+    ap.add_argument("--grabs-keyboard", action="store_true")
     ap.add_argument("--map-raised", action="store_true")
     ap.add_argument("--clipboard", action="store_true")
     ap.add_argument("--closes-after", type=float, default=None)
@@ -203,7 +208,7 @@ def main():
         gc = x.XCreateGC(dpy, win, 0, None)
         colour |= 0xFF000000   # opaque
     else:
-        win = x.XCreateSimpleWindow(dpy, root, 100, 100, w, h, 0, 0, colour)
+        win = x.XCreateSimpleWindow(dpy, root, *map(int, a.at.split(",")), w, h, 0, 0, colour)
         gc = x.XDefaultGC(dpy, x.XDefaultScreen(dpy))
     hint = XClassHint(a.cls.encode(), a.cls.encode())
     x.XSetClassHint(dpy, win, ctypes.byref(hint))
@@ -275,6 +280,8 @@ def main():
     if a.takes_focus:   # as Qt does: once it is gone the focus is the root's
         x.XSetInputFocus(dpy, win, REVERT_TO_PARENT, 0)
         x.XSync(dpy, 0)
+    if a.grabs_keyboard and x.XGrabKeyboard(dpy, win, 1, 1, 1, 0) != 0:
+        sys.exit("xclient: the keyboard is another's")
     if a.fullscreen_at_map:
         ask_fullscreen(True)
     if a.clipboard:

@@ -103,21 +103,20 @@ class Lock(unittest.TestCase):
         self.assertLockedDirectly(calls, "i3lock -c 000000 -e -f -k")
 
 
-# i3lock's window, until the test writes to the fifo; no keyboard grab
+# i3lock's window, with the whole keyboard as it has it, until the test writes
+# to the fifo
 I3LOCK_WINDOW = LOG_STUB + f"""exec python3 {TESTS}/xclient.py --class i3lock \\
-  --size 1920x1080 --colour 204060 <"$XM_TEST_LOG.unlock" >/dev/null
+  --size 1920x1080 --at 0,0 --colour 204060 --grabs-keyboard <"$XM_TEST_LOG.unlock" >/dev/null
 """
 PURPLE, RED = (0x8F, 0x4E, 0x8B), (0xFF, 0x7B, 0x72)
 
 
-class Keyboard(unittest.TestCase):
-    """Locked in ru, the password failed six times, and Super+Space did
-    nothing: only a reboot helped. The lock starts in gb, switches with
-    Super+Space, and shows the layout, Caps Lock and Num Lock (xm-lock-keys).
-    On a hidden X server, with a window standing in for i3lock's."""
+class Locked(unittest.TestCase):
+    """Locked on a hidden X server, with a window standing in for i3lock's."""
+    real = ("xm-lock", "xm-lock-keys", "xm-kbd")
 
     def setUp(self):
-        self.sb = Sandbox(real=["xm-lock", "xm-lock-keys", "xm-kbd"])
+        self.sb = Sandbox(real=self.real)
         self.addCleanup(self.sb.cleanup)
         self.x = Xvfb(self.sb)
         self.addCleanup(self.x.stop)
@@ -140,16 +139,27 @@ class Keyboard(unittest.TestCase):
             self.proc.wait(10)
 
     def strip(self):
-        """(x, y, width, height) of the window inside i3lock's, or None."""
+        """(x, y, width, height) of the window in i3lock's lower half, or None."""
+        return next((w for w in self.inside() if w[1] > 540), None)
+
+    def inside(self):
+        """(x, y, width, height) of every window inside i3lock's that shows."""
         tree = self.x._run("xwininfo", "-root", "-tree").stdout
-        m = re.search(r'"i3lock"\).*\n\s+1 child:\n.*?(\d+)x(\d+)\+\d+\+\d+\s+\+(\d+)\+(\d+)', tree)
-        return m and (int(m[3]), int(m[4]), int(m[1]), int(m[2]))
+        block = re.search(r'"i3lock"\).*\n\s+\d+ child(?:ren)?:\n((?:\s+0x\w+ .*\n)+)', tree)
+        found = re.findall(r"(0x\w+) .*?(\d+)x(\d+)\+-?\d+\+-?\d+\s+\+(\d+)\+(\d+)", block[1]) if block else []
+        return [(int(x), int(y), int(w), int(h)) for wid, w, h, x, y in found if self.x.mapped(int(wid, 16))]
 
     def lit(self, colour):
         """Where on the strip a cell is lit in this colour: its left edge."""
         x, y, w, h = self.strip()
         row = ImageGrab.grab(bbox=(x, y + 9, x + w, y + 10), xdisplay=self.x.display).convert("RGB")
         return next((i for i in range(w) if row.getpixel((i, 0)) == colour), None)
+
+
+class Keyboard(Locked):
+    """Locked in ru, the password failed six times, and Super+Space did
+    nothing: only a reboot helped. The lock starts in gb, switches with
+    Super+Space, and shows the layout, Caps Lock and Num Lock (xm-lock-keys)."""
 
     def test_starts_in_the_first_layout_and_super_space_switches(self):
         self.assertEqual(self.xkb.get()[:2], (0, False), "still in ru, or with Caps Lock on")
@@ -177,6 +187,127 @@ class Keyboard(unittest.TestCase):
         self.assertEqual(self.xkb.get()[0], 0, "X still switches it, besides xm-kbd")
         time.sleep(0.2)
         self.assertNotIn("i3lock", self.x._run("xwininfo", "-root", "-tree").stdout)
+
+
+# The Fn keys as the keyboard sends them (evdev's keycodes)
+FN = {121: "xm-volume mute", 122: "xm-volume down", 123: "xm-volume up",
+      232: "xm-brightness down", 233: "xm-brightness up", 198: "xm-volume mic",
+      172: "xm-media play-pause", 173: "xm-media previous", 171: "xm-media next"}
+LETTER, ENTER = 38, 36
+
+
+class FnKeys(Locked):
+    """They did nothing while locked: i3lock has the whole keyboard."""
+
+    def ran(self):
+        return [c for c in self.sb.calls() if c.startswith(("xm-volume", "xm-brightness", "xm-media"))]
+
+    def hold(self, code, down):
+        self.xkb.xtst.XTestFakeKeyEvent(self.xkb.d, code, int(down), 0)
+        self.xkb.x.XSync(self.xkb.d, 0)
+
+    def test_each_does_what_it_does_unlocked(self):
+        for layout in (0, 2):   # in ru too
+            self.xkb.set(group=layout, caps=False)
+            for code, command in FN.items():
+                with self.subTest(command=command, layout=layout):
+                    self.sb.clear_calls()
+                    self.xkb.press(code)
+                    wait_for(self.ran, what=command)
+                    self.assertEqual(self.ran(), [command])
+
+    def test_a_password_runs_nothing(self):
+        for code in (LETTER, self.xkb.SPACE, ENTER):
+            self.xkb.press(code)
+        self.xkb.press(121)   # after them: they were read, too
+        wait_for(self.ran, what="the mute key")
+        self.assertEqual(self.ran(), ["xm-volume mute"])
+
+    def test_held_brightness_goes_on_until_let_go(self):
+        self.hold(233, True)
+        wait_for(lambda: len(self.ran()) >= 4, what="the held key repeating")
+        self.hold(233, False)
+        time.sleep(0.3)
+        n = len(self.ran())
+        time.sleep(0.5)
+        self.assertEqual(self.ran(), ["xm-brightness up"] * n, "it goes on after the key came up")
+
+    def test_held_mute_switches_once(self):
+        self.hold(121, True)
+        time.sleep(1.2)
+        self.hold(121, False)
+        self.assertEqual(self.ran(), ["xm-volume mute"])
+
+    def test_unlocked_they_are_xmonad_s_again(self):
+        self.unlock()
+        self.xkb.press(233)
+        time.sleep(0.3)
+        self.assertEqual(self.ran(), [])
+
+
+class PopUps(Locked):
+    """What the Fn keys change shows on the lock screen, not in dunst: paused,
+    it showed the pop-up after unlocking."""
+    real = (*Locked.real, "xm-brightness", "xm-notify")
+
+    def setUp(self):
+        super().setUp()
+        self.pipe = self.sb.run_dir / "xm-lock" / "pop-ups"
+        self.level(40)
+
+    def level(self, percent):
+        self.sb.stub("brightnessctl", LOG_STUB + f'case "$*" in *-m) echo x,backlight,1,{percent}%,100 ;; esac\n')
+
+    def pop(self):
+        """(x, y, width, height) of the pop-up, or None."""
+        return next((w for w in self.inside() if w[1] < 540), None)
+
+    def bar(self):
+        """How much of the pop-up's bar is filled, in percent."""
+        x, y, w, h = self.pop()
+        img = ImageGrab.grab(bbox=(x, y, x + w, y + h), xdisplay=self.x.display).convert("RGB")
+        return max(sum(img.getpixel((i, j)) == PURPLE for i in range(w)) for j in range(h)) * 100 // (w - 24)
+
+    def popped(self):
+        return [c for c in self.sb.calls() if c.startswith("notify-send")]
+
+    def test_brightness_shows_its_level_then_goes(self):
+        self.xkb.press(233)
+        x, y, w, h = wait_for(self.pop, what="the pop-up")
+        self.assertEqual((x + w, y), (1920 - 12, 12), "not where dunst's are")
+        self.assertAlmostEqual(wait_for(self.bar, what="its bar"), 40, delta=1)
+        self.level(75)
+        self.xkb.press(233)
+        wait_for(lambda: self.pop() and abs(self.bar() - 75) <= 1, what="the new level")
+        wait_for(lambda: self.pop() is None, what="the pop-up gone")
+        self.assertIsNotNone(self.strip(), "the strip went with it")
+        self.assertEqual(self.popped(), [], "it waits in dunst")
+
+    def test_a_change_made_elsewhere_shows_too(self):
+        """The keyboard light: the firmware switches it, xm-events tells."""
+        self.sb.run("xm-notify", "-v", "66", "kbdlight", "Keyboard light 66%", check=True)
+        wait_for(self.pop, what="the pop-up")
+        self.assertAlmostEqual(wait_for(self.bar, what="its bar"), 66, delta=1)
+
+    def test_other_pop_ups_wait_in_dunst(self):
+        self.sb.run("xm-notify", "network", "Wi-Fi connected", "home", check=True)
+        self.assertEqual(len(self.popped()), 1)
+        self.assertIsNone(self.pop())
+
+    def test_unlocked_they_are_dunst_s_again(self):
+        self.assertTrue(self.pipe.is_fifo())
+        self.unlock()
+        self.assertFalse(self.pipe.exists())
+        self.sb.run("xm-notify", "-v", "40", "volume", "Volume 40%", check=True)
+        self.assertEqual(len(self.popped()), 1)
+
+    def test_a_killed_strip_leaves_no_pipe_after_unlocking(self):
+        """xm-notify would have written every volume pop-up into it."""
+        self.sb.run("/usr/bin/pkill", "-9", "-f", f"{self.sb.realbin}/xm-lock-keys")
+        self.assertTrue(self.pipe.exists())
+        self.sb.run("xm-notify", "volume", "Volume 40%", check=True, timeout=5)   # doesn't hang
+        self.unlock()
+        self.assertFalse(self.pipe.exists())
 
 
 if __name__ == "__main__":

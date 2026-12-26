@@ -1,21 +1,34 @@
 #!/usr/bin/python3
-"""The keyboard on the lock screen: which layout you type in (GB BY RU), and
-whether Caps Lock and Num Lock are on. i3lock shows none of it until you type,
+"""The keyboard on the lock screen: which layout you type in (GB BY RU),
+whether Caps Lock and Num Lock are on, and the Fn keys (sound, brightness,
+media), which work as they do unlocked. i3lock shows none of it until you type,
 and never says what Super+Space does. Started by xm-lock, for one lock.
 
-A strip on every monitor, below i3lock's ring. Each is a child of i3lock's own
-window: it can't cover or take anything from the lock (i3lock raises itself
-over any window above it, but doesn't count its own children), takes no keys,
-and X removes it with i3lock's window. If this fails, the screen is still
-locked, just without the strip.
+A strip on every monitor, below i3lock's ring, and a pop-up in the corner where
+dunst's are. Each is a child of i3lock's own window: it can't cover or take
+anything from the lock (i3lock raises itself over any window above it, but
+doesn't count its own children), takes no keys, and X removes it with i3lock's
+window. If this fails, the screen is still locked, just without them.
 
-Sleeps until X reports a layout or lock change (XKB state events): no polling
-once i3lock's window is there.
+The Fn keys: i3lock has the whole keyboard, so xmonad never sees them. X tells
+of every press all the same (XInput 2.1's raw events), the password's too: only
+the keys in KEYS are looked at, the others are dropped at once, never kept or
+written anywhere. Raw events don't repeat, so a held key is repeated here.
+
+The pop-ups: dunst is paused, and behind the lock. xm-notify writes the ones
+about sound and light to a pipe instead, also those of a change made elsewhere
+(the keyboard light, which the firmware switches).
+
+Sleeps until X or the pipe has something: no polling once i3lock's window is
+there, but for a pop-up's end and a held key.
 """
 import ctypes
+import os
+import select
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -24,15 +37,30 @@ BELOW = 170          # px from a monitor's middle to the strip's (the ring reach
 FONT = "JetBrainsMono Nerd Font"
 SIZE = 17
 PAD_X, PAD_Y, GAP = 12, 9, 6
-BLACK, WHITE, GREY = (0, 0, 0), (255, 255, 255), (0x77, 0x77, 0x77)
+BLACK, WHITE, GREY, TRACK = (0, 0, 0), (255, 255, 255), (0x77, 0x77, 0x77), (0x2a, 0x2a, 0x2a)
 PURPLE, FRAME, RED = "#8f4e8b", "#5e5086", "#ff7b72"   # written so for install.sh's THEME
 HINT = "Super+Space"
+# as in xmonad.hs, "Sound and light" (test_static compares them)
+KEYS = {
+    "XF86AudioMute": "xm-volume mute",
+    "XF86AudioLowerVolume": "xm-volume down",
+    "XF86AudioRaiseVolume": "xm-volume up",
+    "XF86MonBrightnessDown": "xm-brightness down",
+    "XF86MonBrightnessUp": "xm-brightness up",
+    "XF86AudioMicMute": "xm-volume mic",
+    "XF86AudioPlay": "xm-media play-pause",
+    "XF86AudioPrev": "xm-media previous",
+    "XF86AudioNext": "xm-media next",
+}
+PIPE = Path(os.environ.get("XDG_RUNTIME_DIR") or "/tmp") / "xm-lock" / "pop-ups"   # xm-notify's end
+POP_W, POP_MARGIN, POP_BAR, POP_S = 300, 12, 6, 2.0   # as dunstrc has them: width, offset, bar, timeout
 CAPS_MASK, NUM_LOCK = 0x02, 0xFF7F
 
 P, L, I, U = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_uint
 CORE_KBD = 0x0100
 STATE_NOTIFY, MOD_LOCK, GROUP_STATE = 2, 1 << 3, 1 << 4
 STRUCTURE_NOTIFY, DESTROY_NOTIFY, CONFIGURE_NOTIFY = 1 << 17, 17, 22
+GENERIC_EVENT, XI_ALL_MASTER_DEVICES, XI_RAW_KEY_PRESS = 35, 1, 13
 VIEWABLE, ZPIXMAP = 2, 2
 
 
@@ -66,11 +94,27 @@ class XRRMonitorInfo(ctypes.Structure):
                 ("width", I), ("height", I), ("mwidth", I), ("mheight", I), ("outputs", P)]
 
 
+class XGenericEventCookie(ctypes.Structure):
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P),
+                ("extension", I), ("evtype", I), ("cookie", U), ("data", P)]
+
+
+class XIRawEvent(ctypes.Structure):   # up to the keycode
+    _fields_ = [("type", I), ("serial", L), ("send_event", I), ("display", P),
+                ("extension", I), ("evtype", I), ("time", L),
+                ("deviceid", I), ("sourceid", I), ("detail", I)]
+
+
+class XIEventMask(ctypes.Structure):
+    _fields_ = [("deviceid", I), ("mask_len", I), ("mask", ctypes.POINTER(ctypes.c_ubyte))]
+
+
 class XEvent(ctypes.Union):
-    _fields_ = [("type", I), ("pad", ctypes.c_long * 24)]
+    _fields_ = [("type", I), ("xcookie", XGenericEventCookie), ("pad", ctypes.c_long * 24)]
 
 
 x11 = ctypes.CDLL("libX11.so.6")
+xi = ctypes.CDLL("libXi.so.6")
 xrandr = ctypes.CDLL("libXrandr.so.2")
 for lib, name, res, args in [
     (x11, "XOpenDisplay", P, [ctypes.c_char_p]),
@@ -85,6 +129,7 @@ for lib, name, res, args in [
     (x11, "XSelectInput", I, [P, L, ctypes.c_long]),
     (x11, "XMoveWindow", I, [P, L, I, I]),
     (x11, "XMapWindow", I, [P, L]),
+    (x11, "XUnmapWindow", I, [P, L]),
     (x11, "XDestroyWindow", I, [P, L]),
     (x11, "XCreatePixmap", L, [P, L, U, U, U]),
     (x11, "XFreePixmap", I, [P, L]),
@@ -96,7 +141,17 @@ for lib, name, res, args in [
     (x11, "XSync", I, [P, I]),
     (x11, "XPending", I, [P]),
     (x11, "XNextEvent", I, [P, ctypes.POINTER(XEvent)]),
+    (x11, "XConnectionNumber", I, [P]),
     (x11, "XSetErrorHandler", P, [P]),
+    (x11, "XQueryExtension", I, [P, ctypes.c_char_p] + [ctypes.POINTER(I)] * 3),
+    (x11, "XGetEventData", I, [P, ctypes.POINTER(XGenericEventCookie)]),
+    (x11, "XFreeEventData", None, [P, ctypes.POINTER(XGenericEventCookie)]),
+    (x11, "XQueryKeymap", I, [P, ctypes.POINTER(ctypes.c_ubyte)]),
+    (x11, "XStringToKeysym", L, [ctypes.c_char_p]),
+    (x11, "XkbKeycodeToKeysym", L, [P, ctypes.c_ubyte, U, U]),
+    (x11, "XkbGetAutoRepeatRate", I, [P, U, ctypes.POINTER(U), ctypes.POINTER(U)]),
+    (xi, "XIQueryVersion", I, [P, ctypes.POINTER(I), ctypes.POINTER(I)]),
+    (xi, "XISelectEvents", I, [P, L, ctypes.POINTER(XIEventMask), I]),
     (x11, "XkbQueryExtension", I, [P] + [ctypes.POINTER(I)] * 5),
     (x11, "XkbGetState", I, [P, U, ctypes.POINTER(XkbStateRec)]),
     (x11, "XkbKeysymToModifiers", U, [P, L]),
@@ -151,9 +206,38 @@ def draw(names, group, caps, num, face):
     return img
 
 
-class Strip:
-    def __init__(self, dpy, lock):
-        self.dpy, self.lock, self.wins, self.size = dpy, lock, [], (0, 0)
+def draw_pop(percent, text, face):
+    """A pop-up as dunst draws ours: the text, and a bar when it has a level."""
+    ascent, descent = face.getmetrics()
+    tall = ascent + descent
+    img = Image.new("RGB", (POP_W, tall + 2 * PAD_Y + GAP + POP_BAR), BLACK)
+    pen = ImageDraw.Draw(img)
+    pen.rectangle((0, 0, img.width - 1, img.height - 1), outline=FRAME)
+    if percent is None:   # no bar: in the middle, the size is the same
+        pen.text((PAD_X, (img.height - tall) // 2), text, font=face, fill=WHITE)
+        return img
+    pen.text((PAD_X, PAD_Y - 1), text, font=face, fill=WHITE)
+    top, wide = img.height - PAD_Y - POP_BAR, POP_W - 2 * PAD_X
+    pen.rectangle((PAD_X, top, PAD_X + wide - 1, top + POP_BAR - 1), fill=TRACK)
+    if filled := wide * min(max(percent, 0), 100) // 100:
+        pen.rectangle((PAD_X, top, PAD_X + filled - 1, top + POP_BAR - 1), fill=PURPLE)
+    return img
+
+
+def below_the_ring(m, w, h):
+    return m.x + (m.width - w) // 2, m.y + m.height // 2 + BELOW - h // 2
+
+
+def top_right(m, w, _h):
+    return m.x + m.width - w - POP_MARGIN, m.y + POP_MARGIN
+
+
+class Picture:
+    """A picture on the lock screen, the same on every monitor, at the corner
+    `at` gives for one."""
+
+    def __init__(self, dpy, lock, at):
+        self.dpy, self.lock, self.at, self.wins, self.size = dpy, lock, at, [], (0, 0)
         attrs = XWindowAttributes()
         x11.XGetWindowAttributes(dpy, lock, ctypes.byref(attrs))
         self.depth, self.visual = attrs.depth, attrs.visual
@@ -162,20 +246,21 @@ class Strip:
         self.gc = x11.XDefaultGC(dpy, x11.XDefaultScreen(dpy))
 
     def places(self):
-        """The strip's corner on each monitor."""
+        """Its corner on each monitor."""
         n = I()
         ms = xrandr.XRRGetMonitors(self.dpy, x11.XDefaultRootWindow(self.dpy), 1, ctypes.byref(n))
         w, h = self.size
         try:
-            return [(m.x + (m.width - w) // 2, m.y + m.height // 2 + BELOW - h // 2)
-                    for m in (ms[i] for i in range(n.value))]
+            return [self.at(ms[i], w, h) for i in range(n.value)]
         finally:
             if ms:
                 xrandr.XRRFreeMonitors(ms)
 
     def place(self):
-        """One strip per monitor; again when i3lock's window changes size (a
-        monitor plugged in or out)."""
+        """One per monitor; again when i3lock's window changes size (a monitor
+        plugged in or out)."""
+        if self.size == (0, 0):   # never shown yet
+            return
         places = self.places()
         while len(self.wins) > len(places):
             x11.XDestroyWindow(self.dpy, self.wins.pop())
@@ -201,6 +286,89 @@ class Strip:
             x11.XClearWindow(self.dpy, win)
         x11.XFreePixmap(self.dpy, pixmap)
         x11.XSync(self.dpy, 0)
+
+    def hide(self):
+        for win in self.wins:
+            x11.XUnmapWindow(self.dpy, win)
+        x11.XSync(self.dpy, 0)
+
+
+class FnKeys:
+    """Runs what xmonad runs for the keys in KEYS, held ones again and again."""
+
+    def __init__(self, dpy):
+        self.dpy, self.opcode, self.held, self.again, self.last = dpy, I(), None, None, None
+        self.commands = {x11.XStringToKeysym(name.encode()): cmd for name, cmd in KEYS.items()}
+        event, error, major, minor = I(), I(), I(2), I(2)
+        if (not x11.XQueryExtension(dpy, b"XInputExtension", *map(ctypes.byref, (self.opcode, event, error)))
+                or xi.XIQueryVersion(dpy, ctypes.byref(major), ctypes.byref(minor)) != 0
+                or (major.value, minor.value) < (2, 1)):   # 2.0: nothing while i3lock has the keyboard
+            print("xm-lock-keys: no XInput 2.1, the Fn keys don't work here", file=sys.stderr)
+            return
+        bits = (ctypes.c_ubyte * 4)()
+        bits[XI_RAW_KEY_PRESS >> 3] = 1 << (XI_RAW_KEY_PRESS & 7)
+        mask = XIEventMask(XI_ALL_MASTER_DEVICES, len(bits), bits)
+        xi.XISelectEvents(dpy, x11.XDefaultRootWindow(dpy), ctypes.byref(mask), 1)
+        delay, pause = U(500), U(40)   # ms, the keyboard's own
+        x11.XkbGetAutoRepeatRate(dpy, CORE_KBD, ctypes.byref(delay), ctypes.byref(pause))
+        self.delay, self.pause = delay.value / 1000, pause.value / 1000
+
+    def event(self, ev):
+        cookie = ctypes.pointer(ev.xcookie)
+        if ev.xcookie.extension != self.opcode.value or not x11.XGetEventData(self.dpy, cookie):
+            return
+        code = ctypes.cast(ev.xcookie.data, ctypes.POINTER(XIRawEvent)).contents.detail
+        x11.XFreeEventData(self.dpy, cookie)
+        cmd = self.commands.get(x11.XkbKeycodeToKeysym(self.dpy, code, 0, 0))
+        self.held = self.again = None   # another key ends the repeating, as X does it
+        if not cmd:
+            return
+        self.start(cmd)
+        if cmd.endswith((" up", " down")):
+            self.held, self.again = (code, cmd), time.monotonic() + self.delay
+
+    def repeat(self):
+        """The held key's next go, when it is due and the last one is done."""
+        if self.again is None or time.monotonic() < self.again:
+            return
+        down, (code, cmd) = (ctypes.c_ubyte * 32)(), self.held
+        x11.XQueryKeymap(self.dpy, down)
+        if not down[code >> 3] & 1 << (code & 7):
+            self.held = self.again = None
+            return
+        if self.last is None or self.last.poll() is not None:
+            self.start(cmd)
+        self.again = time.monotonic() + self.pause
+
+    def start(self, cmd):
+        try:   # XM_LOCKED: xm-media doesn't say what plays
+            self.last = subprocess.Popen(cmd.split(), stdin=subprocess.DEVNULL,
+                                         env={**os.environ, "XM_LOCKED": "1"})
+        except OSError as e:
+            print(f"xm-lock-keys: {cmd}: {e}", file=sys.stderr)
+
+
+def open_pipe():
+    """xm-notify's pop-ups: "PERCENT<tab>TEXT" lines, PERCENT empty without a
+    level. None if it can't be made: they wait in dunst then."""
+    try:
+        PIPE.parent.mkdir(mode=0o700, exist_ok=True)
+        PIPE.unlink(missing_ok=True)   # left by one that was killed
+        os.mkfifo(PIPE, 0o600)
+        return os.open(PIPE, os.O_RDWR | os.O_NONBLOCK)   # RDWR: no end-of-file between two writers
+    except OSError as e:
+        print(f"xm-lock-keys: no pop-ups: {e}", file=sys.stderr)
+        return None
+
+
+def read_pop(pipe):
+    """(percent or None, text) of the newest one, or None."""
+    try:
+        lines = os.read(pipe, 65536).decode(errors="replace").splitlines()
+    except BlockingIOError:
+        return None
+    percent, tab, text = lines[-1].partition("\t") if lines else ("", "", "")
+    return (int(percent) if percent.isdecimal() else None, text) if tab else None
 
 
 def lock_window(dpy):
@@ -239,19 +407,46 @@ def main():
     x11.XkbSelectEventDetails(dpy, CORE_KBD, STATE_NOTIFY, MOD_LOCK | GROUP_STATE, MOD_LOCK | GROUP_STATE)
     if lock_window(dpy) != lock:   # unlocked before its end could be reported
         return
-    strip, shown, state, ev = Strip(dpy, lock), None, XkbStateRec(), XEvent()
+    pipe = open_pipe()
+    try:
+        watch(dpy, lock, pipe, names, face, num_mask)
+    finally:
+        if pipe is not None:   # from now on dunst's again
+            PIPE.unlink(missing_ok=True)
+
+
+def watch(dpy, lock, pipe, names, face, num_mask):
+    """Until i3lock's window is gone."""
+    strip, pop, keys = Picture(dpy, lock, below_the_ring), Picture(dpy, lock, top_right), FnKeys(dpy)
+    shown, pop_end, state, ev = None, None, XkbStateRec(), XEvent()
+    inputs = [x11.XConnectionNumber(dpy)] + ([pipe] if pipe is not None else [])
     while True:
+        while x11.XPending(dpy):
+            x11.XNextEvent(dpy, ctypes.byref(ev))
+            if ev.type == DESTROY_NOTIFY:
+                return   # unlocked
+            if ev.type == CONFIGURE_NOTIFY:
+                strip.place()
+                pop.place()
+                shown = None
+            elif ev.type == GENERIC_EVENT:
+                keys.event(ev)
         x11.XkbGetState(dpy, CORE_KBD, ctypes.byref(state))
         now = (state.group, bool(state.locked_mods & CAPS_MASK), bool(state.locked_mods & num_mask))
         if now != shown:
             shown = now
             strip.show(draw(names, *now, face))
-        x11.XNextEvent(dpy, ctypes.byref(ev))   # sleeps here
-        if ev.type == DESTROY_NOTIFY:
-            return   # unlocked
-        if ev.type == CONFIGURE_NOTIFY:
-            strip.place()
-            shown = None
+        keys.repeat()
+        if pop_end is not None and time.monotonic() >= pop_end:
+            pop.hide()
+            pop_end = None
+        if x11.XPending(dpy):   # came with an answer above: select wouldn't see it
+            continue
+        due = [t for t in (keys.again, pop_end) if t is not None]
+        ready = select.select(inputs, [], [], max(0, min(due) - time.monotonic()) if due else None)[0]
+        if pipe in ready and (new := read_pop(pipe)):
+            pop.show(draw_pop(*new, face))
+            pop_end = time.monotonic() + POP_S
 
 
 if __name__ == "__main__":

@@ -2,6 +2,9 @@
 # Pop-up helper for dunst. One pop-up per TAG: a new one replaces the old in place.
 #   xm-notify [-v PERCENT] [-u low|normal|critical] TAG TITLE [BODY]
 # -v draws a progress bar.
+# Locked, dunst is paused and behind the lock: what the Fn keys change shows on
+# the lock screen instead (xm-lock-keys, its pipe is there only meanwhile). In
+# dunst it waited, and came up after unlocking.
 set -euo pipefail
 
 urgency=low value=
@@ -14,6 +17,10 @@ while getopts 'v:u:' opt; do
 done
 shift $((OPTIND - 1))
 (($# >= 2)) || { echo "usage: xm-notify [-v N] [-u U] TAG TITLE [BODY]" >&2; exit 2; }
+
+lock=${XDG_RUNTIME_DIR:-/tmp}/xm-lock/pop-ups
+if [[ $1 =~ ^(volume|mic|brightness|kbdlight|media)$ && -p $lock ]] &&
+   printf '%s\t%s\n' "$value" "$2" 1<>"$lock"; then exit 0; fi   # <>: never waits for a reader
 
 args=(-a xmonad -u "$urgency" -h "string:x-dunst-stack-tag:$1")
 [[ -n $value ]] && args+=(-h "int:value:$value")

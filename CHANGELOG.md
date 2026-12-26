@@ -6,6 +6,18 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.17.0 — 2026-12-26
+
+- The Fn keys work on the lock screen: volume, mute, microphone, brightness (hold them to
+  go on) and play / pause / next / previous. i3lock takes the whole keyboard, so they did
+  nothing there.
+- Their pop-ups show on the lock screen, in the corner where they always are, the keyboard
+  light's too. That one came up only after unlocking. What is playing isn't
+  named while locked.
+- The README's film is of the real screen, with the frost and the blur
+  (`tests/shoot_tour.py`; it asks first, and paints over the address, the Wi-Fi's name
+  and the tray).
+
 ## 1.16.1 — 2026-12-26
 
 - `get.sh` no longer shows git's warning that the release's tag "is not a commit!"; a

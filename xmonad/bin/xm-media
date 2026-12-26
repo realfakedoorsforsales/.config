@@ -2,6 +2,7 @@
 # Media keys through playerctl (MPRIS: browsers, mpv, Spotify...), with a
 # pop-up saying what happened: "▶ Artist – Title", "Paused", "No player".
 #   xm-media play-pause|next|previous
+# XM_LOCKED (set by xm-lock-keys): not what plays, anyone can read a lock screen.
 set -uo pipefail
 
 play=$'\U000F040A' pause=$'\U000F03E4' none=$'\U000F075F'
@@ -27,6 +28,7 @@ status=$(playerctl status 2>/dev/null)
 artist=$(playerctl metadata artist 2>/dev/null)
 title=$(playerctl metadata title 2>/dev/null)
 player=$(playerctl metadata --format '{{playerName}}' 2>/dev/null)
+[[ -z ${XM_LOCKED:-} ]] || artist='' title=''
 track="${artist:+$artist – }$title"
 player=$(esc "${player^}")   # "firefox" -> "Firefox"; always the body
 

@@ -4,7 +4,8 @@
 # before the laptop suspends. The lock shows the screen as it was, blurred
 # (xm-lock-image), with the keyboard layout, Caps Lock and Num Lock below the
 # middle (xm-lock-keys). It starts in the first layout (gb) with Caps Lock off;
-# Super+Space switches the layout, Caps Lock and Num Lock work as always.
+# Super+Space switches the layout, Caps Lock and Num Lock work as always, and so
+# do the Fn keys (xm-lock-keys).
 # Pop-ups are paused while locked, and the screen goes off 30 s after locking.
 #   xm-lock now   lock right away (Alt+L): through xss-lock when it runs,
 #                 else directly, so the screen locks even if xss-lock died
@@ -61,6 +62,7 @@ pre_lock() {
 }
 post_lock() {
   [[ -n $keys_pid ]] && kill "$keys_pid" 2>/dev/null   # gone with i3lock's window already
+  rm -f "${XDG_RUNTIME_DIR:-/tmp}/xm-lock/pop-ups"   # killed, xm-lock-keys left it: xm-notify would go on writing there
   unlock_toggle
   dunstctl set-pause-level "${pause_level:-0}" 2>/dev/null
   if ((${#dpms_before[@]} == 3)); then xset dpms "${dpms_before[@]}"; fi
@@ -68,7 +70,7 @@ post_lock() {
   if [[ ${img:-} == "${XDG_RUNTIME_DIR:-/tmp}"/xm-lock/* ]]; then rm -f "$img"; fi
 }
 
-# The layout and locks on the lock screen: waits for i3lock's window. Not
+# The layout, locks and Fn keys on the lock screen: waits for i3lock's window. Not
 # holding the sleep lock's fd: suspend would wait for it.
 keys_pid=
 show_keys() {

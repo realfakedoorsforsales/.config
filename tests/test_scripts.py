@@ -1245,6 +1245,16 @@ class Media(ScriptCase):
         self.assertIn("Paused", line)
         self.assertIn("Simon &amp; Garfunkel – &lt;Mrs Robinson&gt;", line)
 
+    def test_locked_it_does_not_say_what_plays(self):
+        """Anyone can read the lock screen (xm-lock-keys sets XM_LOCKED)."""
+        self.sb.env["XM_LOCKED"] = "1"
+        for status in ("Playing", "Paused"):
+            self.sb.clear_calls()
+            self.sb.env["XM_STATUS"] = status
+            (line,) = self.popup("next")
+            self.assertIn(status, line)
+            self.assertNotIn("Robinson", line)
+
     def test_no_player(self):
         self.sb.env["XM_NO_PLAYER"] = "1"
         (line,) = self.popup("previous")
