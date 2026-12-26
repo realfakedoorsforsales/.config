@@ -6,6 +6,16 @@ the first for big changes (a new bar, another window manager). A full review
 is stamped with a `review/YYYY-MM-DD` tag on the commit it left behind, and
 recorded in `.claude/reviews/`: the next review starts from there.
 
+## 1.15.0 — 2026-12-26
+
+- Five wallpapers come with the setup: photos by Wolfgang Hasselmann (Unsplash),
+  scaled to 4K, in `config/wallpapers/`. `install.sh` puts the ones you don't have
+  into `~/Pictures/Wallpapers`; one you deleted doesn't come back.
+- The red tree is the default: a first login was black until you picked one.
+- The README starts with a picture of the real desktop (`docs/first-screen.jpg`, the
+  network's name and address blurred); the tiled windows (`docs/desktop.jpg`, was
+  `.png`) are under Windows.
+
 ## 1.14.0 — 2026-12-26
 
 Made for other people to use, too:

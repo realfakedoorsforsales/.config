@@ -1,6 +1,6 @@
 # Light xmonad + xmobar setup
 
-![The desktop: three terminals tiled over a purple wallpaper, the bar along the bottom](docs/desktop.png)
+![The empty desktop: a photo of a red tree under a grey sky, the bar along the bottom](docs/first-screen.jpg)
 
 A tiling desktop that stays out of the way: xmonad arranges the windows, xmobar is
 the bar, dunst shows a pop-up for every change, and a handful of small `xm-*`
@@ -47,6 +47,9 @@ screen, pick **XMonad**. Ubuntu's own session stays there beside it.
 - **Your own files are kept.** Whatever it replaces is moved to `NAME.bak-DATE` first.
 - **The font is yours to get:** the icons need *JetBrainsMono Nerd Font*. The installer says
   so if it's missing, and where to find it.
+- **Five photos** by [Wolfgang Hasselmann](https://unsplash.com/@wolfgang_hasselmann) go into
+  `~/Pictures/Wallpapers`; Super+S picks one, Super+] shows the next. Put your own beside them;
+  one you delete stays deleted.
 - **It adds** you to the group `video` (brightness keys without sudo) and one line to `~/.bashrc`
   ([bash history](#bash-history)).
 
@@ -113,6 +116,7 @@ config/                    other programs' settings (-> ~/.config, ~)
   gtk-3.0/  gtk-4.0/       theme, icons, cursor, font for GTK apps (Yaru-magenta)
   xdg-desktop-portal/      GTK portal for the xmonad session (snap apps need it)
   x11/                     Xresources, cursor theme, ~/.xsessionrc, ~/.xinputrc
+  wallpapers/              the photos that come with it, and whose they are
   system/                  installed with sudo, into /etc:
     xorg.conf.d/           touchpad, keyboard layouts
     udev/                  keyboard light and battery charge limit without sudo
@@ -242,6 +246,8 @@ python3 tests/shoot_help.py
 
 ## Windows
 
+![Three terminals tiled side by side, the focused one with a bright purple border](docs/desktop.jpg)
+
 - New windows open on the workspace you are on, always: no program has a workspace of
   its own, and a program asking to move itself (Firefox's session restore) is ignored.
 - New windows tile, tall layout first. While the program starts, its window is frosted
@@ -345,7 +351,7 @@ soon as it's done, with its time, and nothing is ever cut.
 | `xm-wifi-agent` | Wi-Fi password agent for NetworkManager (zenity dialog, no icon) |
 | `xm-usb`, `xm-usb-menu` | USB icon on the bar while a drive is in (bash answers "none" without starting Python); open / mount / eject menu |
 | `xm-wifi`, `xm-bt` | bar icons, dmenu pickers, on/off; the bar reads a cache that `xm-events` refreshes on every change (at most 30 s old) |
-| `xm-wallpaper`, `xm-wallpaper-fade` | feh + nsxiv: pick (m to mark, q to apply), next / prev, random, restore at login; changes crossfade; images in `~/Pictures/Wallpapers` |
+| `xm-wallpaper`, `xm-wallpaper-fade` | feh + nsxiv: pick (m to mark, q to apply), next / prev, random, restore at login; changes crossfade; images in `~/Pictures/Wallpapers`; the red tree until you pick one |
 | `xm-ip`, `xm-net` | active IP (click copies it); download/upload speed (click: the net panel) |
 | `xm-power` | power profile icon in the bar; click switches; plugging the charger in picks balanced, out power saver, also when that happened while the laptop was off (one pop-up; Alt+Shift+P overrides until the next plug change) |
 | `xm-gpu` | AMD load, NVIDIA state; never opens the NVIDIA card (polling `nvidia-smi` kept it awake all session) |
@@ -457,7 +463,8 @@ fewer than two empty workspaces, one wallpaper).
 
 ## Licence
 
-[BSD-3-Clause](LICENSE), as xmonad itself. The AMD, NVIDIA and Ubuntu logos
+[BSD-3-Clause](LICENSE), as xmonad itself. Not the wallpapers: they are Wolfgang Hasselmann's
+photos, under the [Unsplash License](config/wallpapers/README.md). The AMD, NVIDIA and Ubuntu logos
 (`xmonad/xmobar/icons/`, `config/system/gdm/`) are their owners' trademarks and not part of it;
 they only name the hardware and the system. Neither company nor Canonical has anything to do
 with this setup.

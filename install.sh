@@ -12,6 +12,8 @@
 #   config/x11/xsessionrc                  -> ~/.xsessionrc (names the session "xmonad")
 #   config/x11/xinputrc                    -> ~/.xinputrc (no IBus in X sessions)
 #   config/xdg-desktop-portal/*.conf       -> ~/.config/xdg-desktop-portal/ (GTK portal)
+#   config/wallpapers/*.jpg                -> ~/Pictures/Wallpapers/ (only new ones: yours, and what you
+#                                             deleted, stay as they are)
 #   config/system/xorg.conf.d/*            -> /etc/X11/xorg.conf.d/ (touchpad, layouts; sudo)
 #   config/system/udev/*                   -> /etc/udev/rules.d/ (keyboard light, charge limit; sudo)
 #   hooks/                                 this repo's git hooks: tests before every push
@@ -242,6 +244,12 @@ copies() {
   for f in "$src"/xmonad/bin/xm-*; do printf '%s\t%s\n' "$f" ~/.local/bin/"${f##*/}"; done
 }
 
+# The photos that come with it: from, to. Not in copies: they are yours to delete.
+wallpapers() {
+  local f
+  for f in "$cfg"/wallpapers/*.jpg; do printf '%s\t%s\n' "$f" ~/Pictures/Wallpapers/"${f##*/}"; done
+}
+
 # Every system file: the part it belongs to (base: always), from, to, its mode.
 system_files() {
   local f
@@ -450,7 +458,7 @@ uninstall_home() {
   local from to path tmp bin
   local -A ours=()
   echo ":: your home"
-  while IFS=$'\t' read -r from to; do ours[$to]=$from; done < <(copies)
+  while IFS=$'\t' read -r from to; do ours[$to]=$from; done < <(copies; wallpapers)
   while IFS= read -r path; do
     [[ $path == "$HOME"/?* && $path != *..* ]] || continue   # system files: above
     if [[ -e $path || -L $path ]]; then
@@ -599,6 +607,13 @@ if [[ -d ~/.xmonad ]]; then
 fi
 
 mkdir -p ~/Pictures/Screenshots ~/Pictures/Wallpapers
+while IFS=$'\t' read -r from to; do
+  # noted before: it's there, or you deleted it and it stays away
+  if listed "$to" || [[ -e $to ]]; then continue; fi
+  cp -p "$from" "$to"
+  list "$to"
+  echo "   $from -> $to"
+done < <(wallpapers)
 
 # the login screen's image (does nothing until the sudo part made its folder)
 ~/.local/bin/xm-login-image || echo "!! the login screen's image could not be made"
@@ -635,7 +650,7 @@ echo
 echo "Version $(cat "$src/VERSION") (what changed: CHANGELOG.md)."
 cat <<'EOF'
 Done. Log out, pick "XMonad" on the login screen (gear icon), log in.
-Wallpaper: put images in ~/Pictures/Wallpapers, then Super+S.
+Wallpaper: Super+S picks one, Super+] is the next; put your own in ~/Pictures/Wallpapers.
 Shortcuts: Alt+/ (again to close). Net panel: Alt+Ctrl+/. Programs: Super+letter. Keyboard layout: Super+Space (last used first). Window layouts: Alt+Space.
 Monitors: Alt+Shift+D. Save a layout there and autorandr reapplies it on plug-in.
 EOF

@@ -1,23 +1,24 @@
 #!/usr/bin/python3
-"""Redraws docs/desktop.png, the README's picture of the desktop.
+"""Redraws docs/desktop.jpg, the README's picture of tiled windows.
 
     python3 tests/shoot_desktop.py
 
 Your xmonad.hs with the real bar, picom and terminals, in a hidden X server
 (Xvfb): nothing appears on your screen, and nothing of yours is in the
 picture. The network, its name and the address are made up (stubs), the
-wallpaper is painted here, the terminals show files of this repo.
+wallpaper is the setup's default one, the terminals show files of this repo.
 Not a test (no test_ prefix): tests/run never runs it.
 """
 import shutil
 import subprocess
 import time
 
-from PIL import Image, ImageDraw, ImageFilter, ImageGrab
+from PIL import ImageGrab
 
-from xmtest import REPO, SCREEN, Sandbox, Xmonad, Xvfb, wait_for
+from xmtest import REPO, Sandbox, Xmonad, Xvfb, wait_for
 
-OUT = REPO / "docs" / "desktop.png"
+WALLPAPER = REPO / "config/wallpapers/wolfgang-hasselmann-oMzSc49KxvA-unsplash.jpg"
+OUT = REPO / "docs" / "desktop.jpg"
 SAYS = {   # what the bar's scripts print: their own icons and colours
     "xm-gpu": "<fc=#ff7b72>AMD</fc>   7%  <fc=#76b900>NV</fc> <fc=#555555> zzz</fc>  ",
     "xm-temp": "<fc=#bbbbbb> 48°</fc>",
@@ -36,19 +37,6 @@ ROOT = {   # and what the others put on the root window
 }
 SHOWN = ("sed -n '/^myKeys ::/,/^      ^++^ section \"Tools\"/p' xmonad/xmonad.hs",
          "cat xmonad/build", "cat config/picom/frost.glsl")
-
-
-def wallpaper(path):
-    """Soft hills in the theme's purples."""
-    w, h = SCREEN
-    img = Image.new("RGB", SCREEN)
-    draw = ImageDraw.Draw(img)
-    for y in range(h):
-        t = y / h
-        draw.line((0, y, w, y), tuple(round(a + (b - a) * t) for a, b in zip((0x45, 0x3A, 0x62), (0xC9, 0x8B, 0xB9))))
-    for x, y, r, colour in ((300, 1250, 700, "#5e5086"), (1100, 1500, 900, "#8f4e8b"), (1800, 1300, 650, "#453a62")):
-        draw.ellipse((x - r, y - r, x + r, y + r), fill=colour)
-    img.filter(ImageFilter.GaussianBlur(18)).save(path)
 
 
 def main():
@@ -70,8 +58,7 @@ def main():
                 (sb.home / ".local/share/fonts").mkdir(parents=True, exist_ok=True)
                 shutil.copy(f.strip(), sb.home / ".local/share/fonts")
         x = Xvfb(sb)
-        wallpaper(sb.root / "wallpaper.png")
-        sb.run("feh", "--no-fehbg", "--bg-fill", sb.root / "wallpaper.png", check=True)
+        sb.run("feh", "--no-fehbg", "--bg-fill", WALLPAPER, check=True)
         for name, value in ROOT.items():
             sb.run("xprop", "-root", "-f", name, "8u", "-set", name, value, check=True)
         sb.popen("/usr/bin/picom", "--config", REPO / "config/picom/picom.conf", "--backend", "xrender",
@@ -84,7 +71,7 @@ def main():
                      15, what=f"terminal {i}")
         time.sleep(4)   # the bar's first values, the last window's fade
         OUT.parent.mkdir(exist_ok=True)
-        ImageGrab.grab(xdisplay=x.display).convert("RGB").quantize(256).save(OUT, optimize=True)
+        ImageGrab.grab(xdisplay=x.display).convert("RGB").save(OUT, quality=90, optimize=True)
     finally:
         if wm:
             wm.stop()

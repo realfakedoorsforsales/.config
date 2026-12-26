@@ -1,6 +1,8 @@
 """xm-wallpaper (next / prev / pick / restore) and the crossfade."""
 import ctypes
 import fcntl
+import re
+import shutil
 import subprocess
 import threading
 import time
@@ -9,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from xmtest import LOG_STUB, SCREEN, Sandbox, Xvfb, wait_for
+from xmtest import BIN, LOG_STUB, REPO, SCREEN, Sandbox, Xvfb, wait_for
 
 RED, GREEN, BLUE = (220, 30, 30), (30, 220, 30), (30, 30, 220)
 
@@ -120,6 +122,15 @@ class Stepping(WallpaperCase):
         self.sb.stub("feh")
         self.wallpaper("restore")
         self.assertEqual([c for c in self.sb.calls() if c.startswith("xm-notify")], [])
+
+    def test_the_first_login_shows_the_default(self):
+        """Nothing picked yet: not the folder's first by name, nor black."""
+        default = re.search(r"(?m)^default=\$dir/(\S+)", (BIN / "xm-wallpaper").read_text()).group(1)
+        self.assertTrue((REPO / "config/wallpapers" / default).is_file(), "it doesn't come with the setup")
+        shutil.copy(self.b, self.dir / default)
+        r = self.wallpaper("restore")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.target(), self.dir / default)
 
     def test_restore_with_the_wallpaper_gone_falls_back_to_the_first(self):
         # feh fails on a deleted image: the desktop stayed black at every login

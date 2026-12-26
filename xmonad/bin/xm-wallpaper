@@ -5,7 +5,7 @@
 #   xm-wallpaper next      the next image in the folder, by name (Super+])
 #   xm-wallpaper prev      the previous one (Super+[)
 #   xm-wallpaper random    a random image from the folder
-#   xm-wallpaper restore   the last one set (run at login)
+#   xm-wallpaper restore   the last one set, or the default (run at login)
 #   xm-wallpaper FILE      set this image
 # Each change (and login) also remakes the login screen's background
 # (xm-login-image, in the background; it skips an unchanged wallpaper).
@@ -13,6 +13,7 @@ set -euo pipefail
 
 dir=${XDG_PICTURES_DIR:-$HOME/Pictures}/Wallpapers
 run=${XDG_RUNTIME_DIR:-/tmp}/xm-wallpaper
+default=$dir/wolfgang-hasselmann-oMzSc49KxvA-unsplash.jpg   # the red tree; comes with the setup
 mkdir -p "$dir" "$run"
 
 images() { find "$dir" -type f \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.webp' \) | sort; }
@@ -87,9 +88,12 @@ case ${1:-pick} in
     rm -f "$run/target"
     xm-wallpaper-fade --warm >/dev/null 2>&1 &   # screen-sized copies, for quick fades
     # ~/.fehbg names an image that was deleted or moved: feh fails, and the
-    # desktop stayed black at every login; the folder's first one instead
+    # desktop stayed black at every login; the default then, as at the very first
+    # login, or the folder's first one if you deleted that
     if [[ -x $HOME/.fehbg ]] && "$HOME/.fehbg" 2>/dev/null; then
       :
+    elif [[ -f $default ]]; then
+      set_wallpaper "$default" quiet
     elif first=$(images | head -1) && [[ -n $first ]]; then
       set_wallpaper "$first" quiet
     else

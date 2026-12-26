@@ -1668,6 +1668,20 @@ class InstallScript(InstallBase):
         self.install()   # its own copies are replaced without another backup
         self.assertEqual(len(list(self.sb.home.rglob("*.bak-*"))), 2)
 
+    def test_wallpapers_come_once_and_never_over_yours(self):
+        folder = self.sb.home / "Pictures/Wallpapers"
+        folder.mkdir(parents=True)
+        photos = sorted(p.name for p in (REPO / "config/wallpapers").glob("*.jpg"))
+        (folder / photos[0]).write_text("my own copy\n")
+        self.install()
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), photos)
+        self.assertEqual((folder / photos[0]).read_text(), "my own copy\n")
+        (folder / photos[1]).unlink()
+        self.install()
+        self.assertFalse((folder / photos[1]).exists(), "a deleted one came back")
+        self.assertEqual(self.script("--uninstall", "--no-apt").returncode, 0)
+        self.assertEqual([p.name for p in folder.iterdir()], photos[:1], "yours alone stays")
+
     def test_a_failed_build_stops_it(self):
         """It said "Done": the next login would have been a black screen."""
         self.sb.stub("xmonad", LOG_STUB + "exit 1\n")
@@ -1986,7 +2000,7 @@ class InstallGuards(InstallBase):
 
 class Uninstall(InstallBase):
     def tree(self):
-        return {str(p.relative_to(self.sb.home)): p.read_text() if p.is_file() else None
+        return {str(p.relative_to(self.sb.home)): p.read_bytes() if p.is_file() else None
                 for p in self.sb.home.rglob("*")}
 
     def uninstall(self, *args):
